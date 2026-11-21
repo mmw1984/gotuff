@@ -1,0 +1,1 @@
+{"data":[{"route_id":2006408,"route_seq":1,"stop_seq":1,"enabled":true,"eta":[{"eta_seq":1,"timestamp":"2099-11-21T18:00:00.000+08:00"},{"eta_seq":2,"timestamp":"2099-11-21T18:05:00.000+08:00"}]},{"route_id":2006408,"route_seq":2,"stop_seq":7,"enabled":true,"eta":[]},{"route_id":9999,"route_seq":1,"eta":[]}]}

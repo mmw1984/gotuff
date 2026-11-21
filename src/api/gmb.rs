@@ -134,6 +134,43 @@ pub struct Eta {
     pub remarks_tc: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct StopEtas {
+    #[serde(deserialize_with = "super::deserialize_string")]
+    pub route_id: String,
+    #[serde(deserialize_with = "super::deserialize_string")]
+    pub route_seq: String,
+    pub eta: Vec<Eta>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StopLocation {
+    pub coordinates: Coordinates,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Coordinates {
+    pub wgs84: Wgs84,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Wgs84 {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+pub async fn stop_location(stop_id: &str) -> Result<StopLocation, String> {
+    let response: super::DataResponse<StopLocation> =
+        get_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
+    Ok(response.data)
+}
+
+pub async fn stop_etas(stop_id: &str) -> Result<Vec<StopEtas>, String> {
+    let response: super::DataResponse<Vec<StopEtas>> =
+        get_json(&format!("{BASE}/eta/stop/{}", encode(stop_id))).await?;
+    Ok(response.data)
+}
+
 pub async fn routes(region: &str) -> Result<Vec<RouteSummary>, String> {
     let response: RouteListResponse = get_json(&format!("{BASE}/route/{region}")).await?;
     Ok(response

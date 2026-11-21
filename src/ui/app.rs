@@ -970,6 +970,7 @@ pub fn App() -> Element {
                                             let row_colour = match &departure.kind {
                                                 api::nearby::DepartureKind::Kmb { .. } => "#e8262a",
                                                 api::nearby::DepartureKind::Mtr { .. } => "#666666",
+                                                _ => departure.colour.as_str(),
                                             };
                                             rsx! {
                                                 button {
@@ -1029,10 +1030,69 @@ pub fn App() -> Element {
                                                                 },
                                                             );
                                                         }
+                                                        api::nearby::DepartureKind::Ctb { stop_id, route, direction } => {
+                                                            let direction = bus_direction_code(direction);
+                                                            let route = bus_routes_for_row.iter()
+                                                                .find(|candidate| candidate.company == BusCompany::Ctb
+                                                                    && candidate.route == *route
+                                                                    && candidate.direction == direction)
+                                                                .cloned()
+                                                                .unwrap_or_else(|| BusRoute {
+                                                                    route: route.clone(),
+                                                                    company: BusCompany::Ctb,
+                                                                    direction: direction.to_owned(),
+                                                                    service_type: String::new(),
+                                                                    origin: row_for_click.stop_name.clone(),
+                                                                    destination: row_for_click.destination.clone(),
+                                                                    origin_en: String::new(),
+                                                                    destination_en: String::new(),
+                                                                });
+                                                            selected_stop.set(None);
+                                                            stop_history.set(Vec::new());
+                                                            initial_stop.set(Some(stop_id.clone()));
+                                                            push_navigation(
+                                                                screen,
+                                                                navigation_stack,
+                                                                Screen::Route(RouteSelection::Bus(route)),
+                                                            );
+                                                        }
+                                                        api::nearby::DepartureKind::Gmb { stop_id, route_id, route_seq, region } => {
+                                                            let choice = GmbOption {
+                                                                region: region.clone(),
+                                                                route_code: row_for_click.route.clone(),
+                                                                route_id: route_id.clone(),
+                                                                route_seq: route_seq.clone(),
+                                                                origin: row_for_click.stop_name.clone(),
+                                                                destination: row_for_click.destination.clone(),
+                                                                description: String::new(),
+                                                                show_variant: false,
+                                                            };
+                                                            selected_stop.set(None);
+                                                            stop_history.set(Vec::new());
+                                                            initial_stop.set(Some(stop_id.clone()));
+                                                            push_navigation(
+                                                                screen,
+                                                                navigation_stack,
+                                                                Screen::Route(RouteSelection::Gmb {
+                                                                    alternatives: vec![choice.clone()],
+                                                                    choice,
+                                                                }),
+                                                            );
+                                                        }
+                                                        api::nearby::DepartureKind::Lrt { station_id, .. } => {
+                                                            push_navigation(
+                                                                screen,
+                                                                navigation_stack,
+                                                                Screen::LrtStation { station: station_id.clone() },
+                                                            );
+                                                        }
                                                         }
                                                     },
                                                     match &departure.kind {
-                                                        api::nearby::DepartureKind::Kmb { .. } => rsx! {
+                                                        api::nearby::DepartureKind::Kmb { .. }
+                                                        | api::nearby::DepartureKind::Ctb { .. }
+                                                        | api::nearby::DepartureKind::Gmb { .. }
+                                                        | api::nearby::DepartureKind::Lrt { .. } => rsx! {
                                                             strong {
                                                                 class: "nearby-route-number",
                                                                 style: "color: {row_colour};",
@@ -1334,8 +1394,12 @@ fn nearby_for_modes(
 ) -> Vec<api::nearby::NearbyDeparture> {
     rows.iter()
         .filter(|row| match &row.kind {
-            api::nearby::DepartureKind::Kmb { .. } => modes.contains(&HomeMode::Bus),
+            api::nearby::DepartureKind::Kmb { .. } | api::nearby::DepartureKind::Ctb { .. } => {
+                modes.contains(&HomeMode::Bus)
+            }
             api::nearby::DepartureKind::Mtr { .. } => modes.contains(&HomeMode::Mtr),
+            api::nearby::DepartureKind::Gmb { .. } => modes.contains(&HomeMode::Minibus),
+            api::nearby::DepartureKind::Lrt { .. } => modes.contains(&HomeMode::Lrt),
         })
         .cloned()
         .collect()

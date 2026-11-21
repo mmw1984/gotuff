@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +54,7 @@ struct CoordinateRow {
     lon: f64,
 }
 
-fn stop_coordinates() -> Result<HashMap<String, (f64, f64)>, String> {
+pub fn coordinates() -> Result<BTreeMap<String, (f64, f64)>, String> {
     csv::Reader::from_reader(COORDINATES.as_bytes())
         .deserialize()
         .map(|row| {
@@ -65,7 +65,7 @@ fn stop_coordinates() -> Result<HashMap<String, (f64, f64)>, String> {
 }
 
 pub fn stations() -> Result<Vec<Station>, String> {
-    let coordinates = stop_coordinates()?;
+    let coordinates = coordinates()?;
     let mut reader = csv::ReaderBuilder::new().from_reader(CSV.as_bytes());
     let headers = reader.headers().map_err(|error| error.to_string())?.clone();
     let col = |name: &str| {
@@ -98,6 +98,18 @@ pub fn stations() -> Result<Vec<Station>, String> {
     Ok(result)
 }
 
+pub fn arrival_minutes(time: &str) -> Option<i64> {
+    match time.trim() {
+        "即將抵達" | "即將到達" | "正在離開" => Some(0),
+        time => time
+            .strip_suffix("分鐘")?
+            .trim()
+            .parse()
+            .ok()
+            .filter(|minutes| *minutes >= 0),
+    }
+}
+
 #[cfg(test)]
 pub fn parse_schedule(json: &str) -> Result<Schedule, String> {
     serde_json::from_str(json)
@@ -126,6 +138,29 @@ fn filter_schedule(mut schedule: Schedule) -> Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_stations_have_plausible_coordinates() {
+        let stations = stations().unwrap();
+        let coordinates = coordinates().unwrap();
+        assert_eq!(stations.len(), 68);
+        assert_eq!(coordinates.len(), stations.len());
+        for station in stations {
+            let (lat, lon) = coordinates.get(&station.id).expect(&station.english);
+            assert!((22.35..22.48).contains(lat));
+            assert!((113.94..114.05).contains(lon));
+        }
+        assert!(!coordinates.contains_key("unknown"));
+    }
+
+    #[test]
+    fn parses_arrival_minutes_and_unknown_status() {
+        assert_eq!(arrival_minutes(" 5 分鐘 "), Some(5));
+        assert_eq!(arrival_minutes("即將抵達"), Some(0));
+        assert_eq!(arrival_minutes("正在離開"), Some(0));
+        assert_eq!(arrival_minutes(""), None);
+        assert_eq!(arrival_minutes("服務暫停"), None);
+    }
 
     #[test]
     fn parses_and_deduplicates_light_rail_stations() {
