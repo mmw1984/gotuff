@@ -80,7 +80,8 @@ pub fn lines() -> Result<Vec<Line>, String> {
     let mut seen = HashSet::new();
     for record in records.records() {
         let record = record.map_err(|error| error.to_string())?;
-        if record.get(dir_col) != Some("DT") {
+        let direction = record.get(dir_col).unwrap_or_default();
+        if direction != "DT" && !direction.ends_with("-DT") {
             continue;
         }
         let line = record.get(line_col).unwrap_or_default().to_owned();
@@ -179,6 +180,26 @@ mod tests {
                 .chinese,
             "將軍澳"
         );
+        let main_line_end = tko
+            .stations
+            .iter()
+            .position(|station| station.code == "TKO")
+            .unwrap();
+        let branch_station = tko
+            .stations
+            .iter()
+            .position(|station| station.code == "LHP")
+            .unwrap();
+        assert!(branch_station > main_line_end);
+        assert_eq!(tko.stations[branch_station].chinese, "康城");
+
+        let east_rail = lines.iter().find(|line| line.code == "EAL").unwrap();
+        let lok_ma_chau = east_rail
+            .stations
+            .iter()
+            .find(|station| station.code == "LMC")
+            .unwrap();
+        assert_eq!(lok_ma_chau.chinese, "落馬洲");
     }
 
     #[test]
