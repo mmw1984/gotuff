@@ -6,13 +6,13 @@ use std::{
 
 use dioxus::core::Task;
 use dioxus::prelude::*;
-use futures::{stream, StreamExt};
+use futures::{channel::oneshot, future, stream, StreamExt};
 use futures_timer::Delay;
 
 use crate::{
     api::{self, catalog, ctb, gmb, kmb, lrt, mtr},
     haptics::{haptic, Haptic},
-    i18n::Lang,
+    i18n::{text, Lang, Text},
     live_update,
     store::{self, Favourite},
 };
@@ -1681,7 +1681,8 @@ fn RouteDetail(
     on_swap: EventHandler<RouteSelection>,
 ) -> Element {
     let mut route_stops = use_signal(|| None::<Result<Vec<RouteStop>, String>>);
-    let mut eta_rows = use_signal(|| None::<Result<Vec<EtaDisplay>, String>>);
+    let mut eta_rows = use_signal(|| None::<Result<Vec<EtaDisplay>, ()>>);
+    let mut retry_eta = use_signal(|| None::<oneshot::Sender<()>>);
     let mut interchanges = use_signal(Vec::<kmb::InterchangeEta>::new);
     let mut expanded = use_signal(|| false);
     let mut retry_stops = use_signal(|| 0_u32);
@@ -1844,6 +1845,7 @@ fn RouteDetail(
         if let Some(previous) = refresh_task.write().take() {
             previous.cancel();
         }
+        retry_eta.set(None);
         map::select_stop(selected_id.as_deref());
         let Some(Ok(stops)) = loaded_stops else {
             eta_rows.set(None);
@@ -1879,9 +1881,22 @@ fn RouteDetail(
                 }
             };
             let refresh_etas = async {
+                let interval = Duration::from_secs(30);
                 loop {
-                    eta_rows.set(Some(fetch_route_etas(&route, &stop).await));
-                    Delay::new(Duration::from_secs(30)).await;
+                    match fetch_route_etas(&route, &stop).await {
+                        Ok(rows) => {
+                            eta_rows.set(Some(Ok(rows)));
+                            Delay::new(interval).await;
+                        }
+                        Err(_) => {
+                            let (retry, requested) = oneshot::channel();
+                            retry_eta.set(Some(retry));
+                            eta_rows.set(Some(Err(())));
+                            let _ = future::select(requested, Delay::new(interval)).await;
+                            retry_eta.set(None);
+                            eta_rows.set(None);
+                        }
+                    }
                 }
             };
             futures::join!(refresh_etas, load_interchanges);
@@ -2038,8 +2053,26 @@ fn RouteDetail(
                                     }
                                 }
                             },
-                            Some(Err(ref error)) => rsx! { div { class: "eta-message", "{error}" } },
-                            _ => rsx! { div { class: "eta-message", "暫時未有資料" } },
+                            Some(Err(())) => rsx! {
+                                div { class: "eta-message eta-message-with-action",
+                                    span { role: "status", {text(lang, Text::LiveArrivalsUnavailable)} }
+                                    button {
+                                        class: "route-eta-retry",
+                                        onclick: move |_| {
+                                            if let Some(retry) = retry_eta.write().take() {
+                                                let _ = retry.send(());
+                                            }
+                                        },
+                                        {text(lang, Text::Retry)}
+                                    }
+                                }
+                            },
+                            None if active_stop.is_some() => rsx! {
+                                div { class: "eta-message", role: "status", {text(lang, Text::LoadingArrivals)} }
+                            },
+                            _ => rsx! {
+                                div { class: "eta-message", {text(lang, Text::NoArrivalData)} }
+                            },
                         }
                     }
                 }

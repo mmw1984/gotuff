@@ -45,6 +45,7 @@ translations! {
     Favourites => "收藏", "Favourites";
     Loading => "載入中…", "Loading…";
     LoadingArrivals => "載入即時到站…", "Loading live arrivals…";
+    LiveArrivalsUnavailable => "暫時攞唔到即時到站時間", "Live arrivals unavailable";
     Retry => "再試一次", "Try again";
     NoData => "暫時未有資料", "No data available";
     NoStopData => "暫時未有車站資料", "No stop data available";

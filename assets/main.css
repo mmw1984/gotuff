@@ -1374,6 +1374,22 @@ button:disabled {
   font-size: 13px;
 }
 
+.eta-message-with-action {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.route-eta-retry {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  background: #fff;
+  color: #143032;
+  font-weight: 700;
+}
+
 .interchange-row {
   display: flex;
   flex: 0 0 auto;
