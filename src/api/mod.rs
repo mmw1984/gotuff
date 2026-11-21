@@ -18,8 +18,6 @@ pub mod search;
 #[allow(dead_code)]
 pub mod shape;
 
-pub type EtaView = (String, String);
-
 pub fn deserialize_string<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
@@ -48,6 +46,27 @@ where
             .map_err(|_| serde::de::Error::custom("expected a 32-bit unsigned integer")),
         other => Err(serde::de::Error::custom(format!(
             "expected a 32-bit unsigned integer, found {other}"
+        ))),
+    }
+}
+
+pub fn deserialize_option_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(value) => value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("expected a floating-point number")),
+        serde_json::Value::String(value) if value.trim().is_empty() => Ok(None),
+        serde_json::Value::String(value) => {
+            value.parse().map(Some).map_err(serde::de::Error::custom)
+        }
+        other => Err(serde::de::Error::custom(format!(
+            "expected a floating-point number, found {other}"
         ))),
     }
 }
@@ -141,6 +160,22 @@ mod tests {
         let response: DataResponse<Vec<serde_json::Value>> =
             serde_json::from_str(r#"{"data":[{"route":"1A"}]}"#).unwrap();
         assert_eq!(response.data[0]["route"], "1A");
+    }
+
+    #[test]
+    fn parses_coordinates_from_numbers_and_strings() {
+        #[derive(Deserialize)]
+        struct Coordinates {
+            #[serde(deserialize_with = "deserialize_option_f64")]
+            lat: Option<f64>,
+            #[serde(deserialize_with = "deserialize_option_f64")]
+            lon: Option<f64>,
+        }
+
+        let coordinates: Coordinates =
+            serde_json::from_str(r#"{"lat":"22.32","lon":114.17}"#).unwrap();
+        assert_eq!(coordinates.lat, Some(22.32));
+        assert_eq!(coordinates.lon, Some(114.17));
     }
 
     #[test]
