@@ -537,15 +537,14 @@ pub fn App() -> Element {
 
     use_future(move || async move {
         let mut main_css_ready = main_css_ready;
-        let mut evaluation = document::eval(
+        let evaluation = document::eval(
             r#"
-                const ready = () => dioxus.send({ id: "", kind: "main-css-ready" });
-                if (window.__hkMainCssReady) ready();
-                else window.addEventListener("hk-main-css-ready", ready, { once: true });
-                await new Promise(() => {});
+                window.__hkMainCssReady = true;
+                window.dispatchEvent(new Event("hk-main-css-ready"));
+                return true;
             "#,
         );
-        if evaluation.recv::<MapEvent>().await.is_ok() {
+        if evaluation.join::<bool>().await.unwrap_or(false) {
             main_css_ready.set(true);
         }
     });
@@ -753,6 +752,7 @@ pub fn App() -> Element {
         _ => {}
     };
 
+    let main_css = include_str!("../../assets/main.css");
     let critical_css = format!(
         r#"
             @font-face {{ font-family: "Geist"; src: url("{}") format("woff2"); font-weight: 100 900; font-style: normal; font-display: block; }}
@@ -771,13 +771,7 @@ pub fn App() -> Element {
     let favourites_open = matches!(screen(), Screen::Favourites);
     let is_home = matches!(screen(), Screen::Home | Screen::Favourites);
     rsx! {
-        style { "{critical_css}" }
-        document::Link {
-            id: "hk-main-css",
-            rel: "stylesheet",
-            href: asset!("/assets/main.css"),
-            onload: "window.__hkMainCssReady = true; window.dispatchEvent(new Event('hk-main-css-ready'))",
-        }
+        style { "{critical_css}{main_css}" }
         main {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: #000;",
@@ -3087,7 +3081,7 @@ fn BusIcon() -> Element {
 fn MtrIcon() -> Element {
     let src = asset!("/assets/logos/mtr.svg");
     rsx! {
-        img { class: "asset-image", src, alt: "MTR" }
+        img { class: "asset-image", src, alt: "MTR", width: "23", height: "23" }
     }
 }
 
@@ -3103,7 +3097,7 @@ fn MinibusIcon() -> Element {
 fn LrtIcon() -> Element {
     let src = asset!("/assets/logos/mtr.svg");
     rsx! {
-        img { class: "asset-image", src, alt: "" }
+        img { class: "asset-image", src, alt: "", width: "23", height: "23" }
     }
 }
 
