@@ -1342,6 +1342,9 @@ pub fn App() -> Element {
                                     }
                                 }
                             }
+                            div { class: "home-bottom-glass", aria_hidden: "true",
+                                div { class: "home-bottom-glass-blur" }
+                            }
                             div { class: "home-actions",
                                 button {
                                     class: "round-action",
