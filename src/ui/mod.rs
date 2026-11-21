@@ -1045,7 +1045,13 @@ fn LrtStationCard(station: lrt::Station, mut selected: Signal<Option<lrt::Statio
 
 #[component]
 fn FavouritesTab(favourites: Signal<Vec<Favourite>>) -> Element {
-    let items = favourites();
+    let items = favourites()
+        .into_iter()
+        .map(|item| {
+            let item_id = serde_json::to_string(&item).unwrap_or_default();
+            (item_id, item)
+        })
+        .collect::<Vec<_>>();
     let mut refresh = use_signal(|| 0_u64);
     use_effect(move || {
         spawn(async move {
@@ -1069,8 +1075,8 @@ fn FavouritesTab(favourites: Signal<Vec<Favourite>>) -> Element {
     rsx! {
         section { class: "section-heading", div { p { class: "eyebrow", "常用車站" } h1 { "收藏" } } span { class: "section-count", "{items.len()} 個車站" } }
         div { class: "route-list",
-            for item in items {
-                FavouriteCard { item, favourites, revision }
+            for (item_id, item) in items {
+                FavouriteCard { key: "{item_id}", item, favourites, revision }
             }
         }
     }
@@ -1083,10 +1089,9 @@ fn FavouriteCard(
     revision: u64,
 ) -> Element {
     let mut result = use_signal(|| None::<Result<Vec<api::EtaView>, String>>);
-    let item_for_refresh = item.clone();
-    use_effect(move || {
+    use_effect(use_reactive!(|item, revision| {
         let _revision = revision;
-        let favourite = item_for_refresh.clone();
+        let favourite = item.clone();
         spawn(async move {
             let value = match favourite {
                 Favourite::Bus {
@@ -1186,7 +1191,7 @@ fn FavouriteCard(
             };
             result.set(Some(value));
         });
-    });
+    }));
     let title = item.title();
     rsx! {
         article { class: "favorite-card",
