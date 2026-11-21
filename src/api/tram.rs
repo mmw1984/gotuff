@@ -167,7 +167,7 @@ impl From<&str> for MobileError {
 
 fn http_error(status: reqwest::StatusCode) -> MobileError {
     let message = format!("電車 ETA 服務錯誤：{status}");
-    if status.is_client_error() {
+    if status == reqwest::StatusCode::NOT_FOUND {
         MobileError::Rejected(message)
     } else {
         MobileError::Retryable(message)
@@ -606,6 +606,27 @@ mod tests {
             parse_mobile_departures("invalid JSON"),
             Err(MobileError::Retryable(_))
         ));
+    }
+
+    #[test]
+    fn transient_http_failures_use_legacy_then_stale() {
+        let rows = actual();
+        for status in [
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            reqwest::StatusCode::REQUEST_TIMEOUT,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(matches!(http_error(status), MobileError::Retryable(_)));
+            assert_eq!(
+                resolve_departures(Err(http_error(status)), Ok(rows.clone()), None),
+                Ok((rows.clone(), true))
+            );
+            assert_eq!(
+                resolve_departures(Err(http_error(status)), Ok(Vec::new()), Some(&rows)),
+                Ok((rows.clone(), false))
+            );
+        }
     }
 
     #[test]
