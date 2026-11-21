@@ -1,4 +1,5 @@
 mod api;
+mod i18n;
 mod store;
 mod ui;
 
