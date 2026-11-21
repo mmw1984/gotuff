@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -13,6 +14,7 @@ import android.os.Looper
 import kotlin.math.ceil
 
 class LiveUpdateNotifier private constructor(private val context: Context) {
+    val unpinEvents = UnpinEvents()
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private var pinned: RoutePin? = null
@@ -38,7 +40,7 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
     }
 
     fun pin(route: RoutePin) {
-        clear()
+        clear(notifyWebView = false)
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(
                 CHANNEL, "Pinned departure", NotificationManager.IMPORTANCE_LOW
@@ -48,10 +50,11 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
         refresh.run()
     }
 
-    fun clear() {
+    fun clear(notifyWebView: Boolean = true) {
         pinned = null
         main.removeCallbacks(refresh)
         manager.cancel(ID)
+        if (notifyWebView) unpinEvents.dispatch()
     }
 
     @Suppress("DEPRECATION")
@@ -63,6 +66,9 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
         val progress = (((route.windowMs - remaining).coerceIn(0, route.windowMs).toDouble() /
             route.windowMs) * 1000).toInt()
         val minutes = ceil(remaining / 60_000.0).toInt()
+        val cancel = PendingIntent.getBroadcast(context, 0,
+            Intent(context, UnpinRouteReceiver::class.java).setAction(UnpinRouteReceiver.ACTION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         builder.setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("${route.route} → ${route.destination}")
             .setContentText("${route.stop} · $minutes min")
@@ -74,6 +80,11 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
             .setShowWhen(true)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
+            .setDeleteIntent(cancel)
+            .addAction(Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
+                "取消釘選", cancel
+            ).build())
         context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
             builder.setContentIntent(PendingIntent.getActivity(context, 0, it,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))

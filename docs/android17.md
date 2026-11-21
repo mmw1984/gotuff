@@ -135,6 +135,28 @@ HkAndroid.pinRoute(JSON.stringify({
 HkAndroid.unpinRoute();
 ```
 
+The UI must expose an explicit **釘選班次 / 取消釘選** control. Live Updates
+never start without user action: only an explicit `HkAndroid.pinRoute(...)`
+call (or its pending permission grant) starts a timer/notification. Launch,
+receiver creation, and bridge attachment do not restore or auto-pin routes.
+
+The notification's **取消釘選** action sends an explicit, immutable broadcast
+PendingIntent to the non-exported `UnpinRouteReceiver`. It immediately cancels
+the notification, removes the refresh Handler callback and emits
+`window.dispatchEvent(new CustomEvent('hk-unpinned'))` into the attached WebView.
+The UI must listen for `hk-unpinned` and clear its pinned state. JS unpin,
+departure expiry and notification-permission loss also emit this event; replacing
+a pin does not. A pending pin permission result is discarded on unpin.
+Listeners detach when their Activity is destroyed; if there is no active
+WebView, there is no JS event delivery and no saved pin to restore on launch.
+
+The notification stays ongoing (preventing ordinary swipe dismissal on older
+Android versions) but always has the cancel action. Its delete PendingIntent
+uses the same unpin receiver: whenever the OS does allow dismissal, including
+swiping an ongoing notification on newer Android versions, it stops refreshing
+instead of reappearing. Programmatic cancellation does not trigger Android's
+delete PendingIntent; the notifier emits the event itself.
+
 One pinned departure is supported; pinning replaces it, unpinning is
 idempotent. Strings must be nonblank and at most 256 characters. JSON is
 limited to 8192 characters. Departure must be an integer future epoch in

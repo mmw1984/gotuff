@@ -23,6 +23,10 @@ class HkNativeBridge private constructor(
     private var closed = false
     private var pending: RoutePin? = null
     private var requesting = false
+    private val onUnpinned: () -> Unit = {
+        pending = null
+        if (!closed) webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('hk-unpinned'))", null)
+    }
     private val permission = activity.activityResultRegistry.register(
         "hk.notifications", ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -30,6 +34,10 @@ class HkNativeBridge private constructor(
         val route = pending
         pending = null
         if (!closed && granted && route != null) notifier.pin(route)
+    }
+
+    init {
+        notifier.unpinEvents.add(onUnpinned)
     }
 
     @JavascriptInterface
@@ -72,6 +80,7 @@ class HkNativeBridge private constructor(
         main.removeCallbacksAndMessages(null)
         back.close()
         permission.unregister()
+        notifier.unpinEvents.remove(onUnpinned)
         webView.removeJavascriptInterface("HkAndroid")
     }
 
