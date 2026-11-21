@@ -1144,6 +1144,7 @@ pub fn App() -> Element {
                         selected_stop,
                         stop_history,
                         initial_stop: initial_stop(),
+                        location: geolocation_available().then_some(current_location()),
                         on_close: move |_| {
                             request_navigation_back();
                         },
@@ -1678,6 +1679,7 @@ fn RouteDetail(
     selected_stop: Signal<Option<String>>,
     stop_history: Signal<Vec<String>>,
     initial_stop: Option<String>,
+    location: Option<(f64, f64)>,
     on_close: EventHandler<()>,
     on_swap: EventHandler<RouteSelection>,
 ) -> Element {
@@ -1731,10 +1733,17 @@ fn RouteDetail(
     }));
 
     let mut map_task = use_signal(|| None::<Task>);
+    let initial_location = use_hook(|| location);
+    let initial_stop_for_map = initial_stop.clone();
     let mut projected_map_stops = use_signal(Vec::<super::map::MapStop>::new);
     let route_colour = route.colour().to_owned();
     let route_for_map = route.clone();
-    use_effect(use_reactive!(|(route_for_map, route_colour, lang)| {
+    use_effect(use_reactive!(|(
+        route_for_map,
+        route_colour,
+        lang,
+        initial_stop_for_map,
+    )| {
         if let Some(previous) = map_task.write().take() {
             previous.cancel();
         }
@@ -1754,13 +1763,18 @@ fn RouteDetail(
                     .collect::<Vec<_>>();
                 map::set_stops(&map_stops);
                 projected_map_stops.set(map_stops.clone());
+                let focus = map::route_focus(
+                    &map_stops,
+                    initial_stop_for_map.as_deref(),
+                    initial_location,
+                );
 
                 let fallback = map_stops
                     .iter()
                     .map(|stop| [stop.lon, stop.lat])
                     .collect::<Vec<_>>();
                 map::set_route(&fallback, &route_colour);
-                map::fit(&fallback);
+                map::fit_route(&fallback, focus);
                 let first_stop = map_stops.first().map(|stop| (stop.lat, stop.lon));
                 let route = route_for_map.clone();
                 let colour = route_colour.clone();

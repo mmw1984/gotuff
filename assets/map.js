@@ -11,6 +11,8 @@
   let routeColour = "#0053B9";
   let selectedStop = null;
   let pendingFit = null;
+  let pendingFocus = null;
+  let focusGuardUntil = 0;
   let pinMarkers = [];
   let selectedMarker = null;
   let userMarker = null;
@@ -565,9 +567,13 @@
     });
   }
 
-  function fitCoordinates(coordinates) {
+  function fitCoordinates(coordinates, focus) {
     if (!loaded || !coordinates || coordinates.length === 0) return;
     resetCameraPadding();
+    if (focus) {
+      map.easeTo({ center: focus, zoom: 16, offset: [0, -80], duration: 500 });
+      return;
+    }
     if (coordinates.length === 1) {
       map.easeTo({ center: coordinates[0], zoom: Math.max(map.getZoom(), 14) });
       return;
@@ -652,8 +658,8 @@
           if (document.querySelector(".home-page")) {
             map.jumpTo({ center: userLocation, ...homePadding() });
           }
-          if (pendingFit) fitCoordinates(pendingFit);
-          if (selectedStop !== null) window.hkMap.selectStop(selectedStop);
+          if (pendingFit) fitCoordinates(pendingFit, pendingFocus);
+          if (selectedStop !== null) window.hkMap.selectStop(selectedStop, !pendingFit);
           scheduleLiveAnimation();
           signalMapReady();
         });
@@ -708,10 +714,9 @@
         data: JSON.stringify({ active_buses: config.vehicles || [] }),
       });
     },
-    selectStop(id) {
+    selectStop(id, center = true) {
       selectedStop = id === null || id === undefined ? null : String(id);
       if (loaded) {
-        if (!document.querySelector(".home-page")) resetCameraPadding();
         map.setPaintProperty("hk-stop-circles", "circle-radius", [
           "case",
           ["==", ["get", "id"], selectedStop || ""],
@@ -722,7 +727,8 @@
         const selected = stops.features.find(
           (feature) => feature.properties.id === selectedStop,
         );
-        if (selected) {
+        if (selected && center && Date.now() > focusGuardUntil) {
+          if (!document.querySelector(".home-page")) resetCameraPadding();
           map.easeTo({
             center: selected.geometry.coordinates,
             offset: [0, -80],
@@ -759,9 +765,11 @@
         map.getSource("hk-route").setData(route);
       }
     },
-    fit(coordinates) {
+    fit(coordinates, focus = null) {
       pendingFit = coordinates;
-      if (loaded) fitCoordinates(coordinates);
+      pendingFocus = focus;
+      focusGuardUntil = focus ? Date.now() + 1500 : 0;
+      if (loaded) fitCoordinates(coordinates, focus);
     },
     recenter() {
       if (loaded) {

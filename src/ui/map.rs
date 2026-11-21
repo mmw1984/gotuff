@@ -148,15 +148,36 @@ pub fn clear() {
     invoke("clear()");
 }
 
-pub fn fit(coordinates: &[[f64; 2]]) {
-    let Ok(coordinates) = serde_json::to_string(coordinates) else {
-        return;
-    };
-    invoke(&format!("fit({coordinates})"));
-}
-
 pub fn recenter() {
     invoke("recenter()");
+}
+
+pub fn route_focus(
+    stops: &[MapStop],
+    selected: Option<&str>,
+    location: Option<(f64, f64)>,
+) -> Option<[f64; 2]> {
+    let valid_stops = || {
+        stops
+            .iter()
+            .filter(|stop| stop.lat.is_finite() && stop.lon.is_finite())
+    };
+    let stop = selected
+        .and_then(|id| valid_stops().find(|stop| stop.id == id))
+        .or_else(|| {
+            let (lat, lon) = location.filter(|(lat, lon)| lat.is_finite() && lon.is_finite())?;
+            valid_stops().min_by(|a, b| {
+                crate::api::nearby::haversine_distance(lat, lon, a.lat, a.lon).total_cmp(
+                    &crate::api::nearby::haversine_distance(lat, lon, b.lat, b.lon),
+                )
+            })
+        })?;
+    Some([stop.lon, stop.lat])
+}
+
+pub fn fit_route(coordinates: &[[f64; 2]], focus: Option<[f64; 2]>) {
+    let payload = serde_json::json!([coordinates, focus]);
+    invoke(&format!("fit(...{payload})"));
 }
 
 pub fn set_user_location(lat: f64, lon: f64, center: bool) {
@@ -174,4 +195,42 @@ fn invoke(command: &str) {
             }}
         "#
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_camera_prefers_explicit_stop_then_nearest_location() {
+        let stops = [
+            MapStop {
+                id: "a".into(),
+                name: String::new(),
+                lat: 22.3,
+                lon: 114.1,
+                distance_along: None,
+            },
+            MapStop {
+                id: "b".into(),
+                name: String::new(),
+                lat: 22.4,
+                lon: 114.2,
+                distance_along: None,
+            },
+        ];
+        assert_eq!(
+            route_focus(&stops, None, Some((22.401, 114.2))),
+            Some([114.2, 22.4])
+        );
+        assert_eq!(
+            route_focus(&stops, Some("a"), Some((22.401, 114.2))),
+            Some([114.1, 22.3])
+        );
+        assert_eq!(route_focus(&stops, Some("b"), None), Some([114.2, 22.4]));
+        assert_eq!(route_focus(&stops, None, None), None);
+        assert_eq!(route_focus(&[], None, Some((22.3, 114.1))), None);
+        assert_eq!(route_focus(&stops, Some("missing"), None), None);
+        assert_eq!(route_focus(&stops, None, Some((f64::NAN, 114.1))), None);
+    }
 }
