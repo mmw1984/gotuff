@@ -1,0 +1,12 @@
+[application]
+name = "港行 HK Transit"
+default_platform = "android"
+out_dir = "dist"
+asset_dir = "assets"
+
+[web.app]
+title = "港行 HK Transit"
+
+[bundle]
+identifier = "com.mmw1984.hktransit"
+publisher = "mmw1984"

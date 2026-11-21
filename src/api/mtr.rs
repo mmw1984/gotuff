@@ -1,0 +1,235 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::get_json;
+
+const BASE: &str = "https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php";
+const CSV: &str = include_str!("../../data/mtr_lines_and_stations.csv");
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Station {
+    pub code: String,
+    pub chinese: String,
+    pub english: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Line {
+    pub code: String,
+    pub name: String,
+    pub colour: String,
+    pub stations: Vec<Station>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Train {
+    #[serde(default)]
+    pub dest: String,
+    #[serde(default)]
+    pub plat: String,
+    #[serde(default)]
+    pub time: String,
+    #[serde(default, deserialize_with = "super::deserialize_string")]
+    pub ttnt: String,
+}
+
+impl Train {
+    pub fn minutes(&self) -> Option<i64> {
+        self.ttnt
+            .parse::<i64>()
+            .ok()
+            .map(|minutes| minutes.max(0))
+            .or_else(|| super::minutes_until(Some(&self.time)))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Schedule {
+    #[serde(default, rename = "UP")]
+    pub up: Vec<Train>,
+    #[serde(default, rename = "DOWN")]
+    pub down: Vec<Train>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Response {
+    #[serde(default)]
+    data: HashMap<String, Schedule>,
+}
+
+pub fn lines() -> Result<Vec<Line>, String> {
+    let mut records: csv::Reader<&[u8]> = csv::ReaderBuilder::new().from_reader(CSV.as_bytes());
+    let headers = records
+        .headers()
+        .map_err(|error| error.to_string())?
+        .clone();
+    let column = |name: &str| {
+        headers.iter().position(|header| {
+            header
+                .trim_start_matches('\u{feff}')
+                .eq_ignore_ascii_case(name)
+        })
+    };
+    let line_col = column("Line Code").ok_or("找不到路線欄位")?;
+    let dir_col = column("Direction").ok_or("找不到方向欄位")?;
+    let code_col = column("Station Code").ok_or("找不到車站代碼欄位")?;
+    let zh_col = column("Chinese Name").ok_or("找不到中文站名欄位")?;
+    let en_col = column("English Name").ok_or("找不到英文站名欄位")?;
+    let mut grouped: BTreeMap<String, Vec<Station>> = BTreeMap::new();
+    let mut seen = HashSet::new();
+    for record in records.records() {
+        let record = record.map_err(|error| error.to_string())?;
+        let direction = record.get(dir_col).unwrap_or_default();
+        if direction != "DT" && !direction.ends_with("-DT") {
+            continue;
+        }
+        let line = record.get(line_col).unwrap_or_default().to_owned();
+        let code = record.get(code_col).unwrap_or_default().to_owned();
+        if code.is_empty() || !seen.insert((line.clone(), code.clone())) {
+            continue;
+        }
+        grouped.entry(line).or_default().push(Station {
+            code,
+            chinese: record.get(zh_col).unwrap_or_default().to_owned(),
+            english: record.get(en_col).unwrap_or_default().to_owned(),
+        });
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|(code, stations)| Line {
+            name: line_name(&code).to_owned(),
+            colour: line_colour(&code).to_owned(),
+            code,
+            stations,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+pub fn parse_schedule(json: &str, line: &str, station: &str) -> Result<Schedule, String> {
+    let response: Response = serde_json::from_str(json).map_err(|error| error.to_string())?;
+    response
+        .data
+        .get(&format!("{line}-{station}"))
+        .cloned()
+        .ok_or_else(|| "暫時未有班次資料".to_owned())
+}
+
+pub async fn schedule(line: &str, station: &str) -> Result<Schedule, String> {
+    let response: Response = get_json(&format!("{BASE}?line={line}&sta={station}")).await?;
+    response
+        .data
+        .get(&format!("{line}-{station}"))
+        .cloned()
+        .ok_or_else(|| "暫時未有班次資料".to_owned())
+}
+
+pub fn line_name(code: &str) -> &str {
+    match code {
+        "AEL" => "機場快綫",
+        "TCL" => "東涌綫",
+        "TML" => "屯馬綫",
+        "TKL" => "將軍澳綫",
+        "TWL" => "荃灣綫",
+        "ISL" => "港島綫",
+        "KTL" => "觀塘綫",
+        "EAL" => "東鐵綫",
+        "SIL" => "南港島綫",
+        "DRL" => "迪士尼綫",
+        _ => code,
+    }
+}
+
+pub fn line_colour(code: &str) -> &'static str {
+    match code {
+        "AEL" => "#00888a",
+        "TCL" => "#f39700",
+        "TML" => "#923011",
+        "TKL" => "#7a287d",
+        "TWL" => "#ed1d24",
+        "ISL" => "#0075c9",
+        "KTL" => "#00a040",
+        "EAL" => "#53b7e8",
+        "SIL" => "#b5bd00",
+        "DRL" => "#f173ac",
+        _ => "#64748b",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_station_csv_and_deduplicates_each_line() {
+        let lines = lines().unwrap();
+        let tko = lines.iter().find(|line| line.code == "TKL").unwrap();
+        assert_eq!(
+            tko.stations
+                .iter()
+                .filter(|station| station.code == "TKO")
+                .count(),
+            1
+        );
+        assert_eq!(
+            tko.stations
+                .iter()
+                .find(|station| station.code == "TKO")
+                .unwrap()
+                .chinese,
+            "將軍澳"
+        );
+        let main_line_end = tko
+            .stations
+            .iter()
+            .position(|station| station.code == "TKO")
+            .unwrap();
+        let branch_station = tko
+            .stations
+            .iter()
+            .position(|station| station.code == "LHP")
+            .unwrap();
+        assert!(branch_station > main_line_end);
+        assert_eq!(tko.stations[branch_station].chinese, "康城");
+
+        let east_rail = lines.iter().find(|line| line.code == "EAL").unwrap();
+        let lok_ma_chau = east_rail
+            .stations
+            .iter()
+            .find(|station| station.code == "LMC")
+            .unwrap();
+        assert_eq!(lok_ma_chau.chinese, "落馬洲");
+    }
+
+    #[test]
+    fn parses_mtr_train_schedule() {
+        let schedule =
+            parse_schedule(include_str!("fixtures/mtr_tkl_tko.json"), "TKL", "TKO").unwrap();
+        assert_eq!(schedule.up[0].dest, "POA");
+        assert_eq!(schedule.up[0].plat, "1");
+        assert_eq!(schedule.up[0].minutes(), Some(0));
+    }
+
+    #[test]
+    fn train_minutes_prefers_ttnt() {
+        let train: Train = serde_json::from_str(r#"{"time":"invalid","ttnt":"3"}"#).unwrap();
+        assert_eq!(train.minutes(), Some(3));
+    }
+
+    #[test]
+    fn train_minutes_falls_back_to_hong_kong_time() {
+        let hong_kong = chrono::FixedOffset::east_opt(8 * 60 * 60).unwrap();
+        let time = (chrono::Utc::now() + chrono::Duration::minutes(5))
+            .with_timezone(&hong_kong)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let train = Train {
+            dest: String::new(),
+            plat: String::new(),
+            time,
+            ttnt: String::new(),
+        };
+        assert!(matches!(train.minutes(), Some(4 | 5)));
+    }
+}

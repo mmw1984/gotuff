@@ -1,0 +1,1 @@
+{"type":"ETA-Route-Stop","version":"1.0","generated_timestamp":"2026-11-21T15:32:01.295+08:00","data":{"stop_id":20014489,"enabled":true,"eta":[{"eta_seq":1,"diff":3,"timestamp":"2026-11-21T15:35:00.000+08:00","remarks_tc":"未開出"},{"eta_seq":2,"diff":13,"timestamp":"2026-11-21T15:45:00.000+08:00","remarks_tc":"未開出"}]}}

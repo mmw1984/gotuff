@@ -1,0 +1,17 @@
+{
+  "routeList": {
+    "kmb-1-in": {"route":"1","co":["kmb"],"bound":{"kmb":"I"},"orig":{"zh":"尖沙咀碼頭","en":"Star Ferry"},"dest":{"zh":"竹園邨","en":"Chuk Yuen Estate"},"serviceType":"1"},
+    "kmb-1-out": {"route":"1","co":["kmb"],"bound":{"kmb":"O"},"orig":{"zh":"竹園邨","en":"Chuk Yuen Estate"},"dest":{"zh":"尖沙咀碼頭","en":"Star Ferry"},"serviceType":"1"},
+    "kmb-101-out": {"route":"101","co":["kmb","ctb"],"bound":{"kmb":"O","ctb":"I"},"orig":{"zh":"觀塘(裕民坊)","en":"Kwun Tong"},"dest":{"zh":"堅尼地城","en":"Kennedy Town"},"serviceType":"1"},
+    "lwb-a31": {"route":"A31","co":["kmb"],"bound":{"kmb":"O"},"orig":{"zh":"荃灣(如心廣場)","en":"Tsuen Wan"},"dest":{"zh":"機場","en":"Airport"},"serviceType":"1"},
+    "ctb-1": {"route":"1","co":["ctb"],"bound":{"ctb":"O"},"orig":{"zh":"中環 (港澳碼頭)","en":"Central"},"dest":{"zh":"跑馬地 (上)","en":"Happy Valley"},"serviceType":1},
+    "ctb-1m": {"route":"1M","co":["ctb"],"bound":{"ctb":"OI"},"orig":{"zh":"會展站","en":"Exhibition Centre Station"},"dest":{"zh":"跑馬地","en":"Happy Valley"},"serviceType":1},
+    "nlb-1": {"route":"1","co":["nlb"],"bound":{"nlb":"O"},"orig":{"zh":"梅窩碼頭","en":"Mui Wo Ferry Pier"},"dest":{"zh":"大澳","en":"Tai O"},"serviceType":"1","nlbId":1},
+    "gmb-hki-1": {"route":"1","co":["gmb"],"bound":{"gmb":"O"},"orig":{"zh":"山頂","en":"The Peak"},"dest":{"zh":"中環","en":"Central"},"serviceType":1,"gtfsId":"2006408"},
+    "gmb-nt-1": {"route":"1","co":["gmb"],"bound":{"gmb":"I"},"orig":{"zh":"九龍灣","en":"Kowloon Bay"},"dest":{"zh":"西貢","en":"Sai Kung"},"serviceType":1,"gtfsId":"2002337"},
+    "gmb-hki-16m": {"route":"16M","co":["gmb"],"bound":{"gmb":"O"},"orig":{"zh":"柴灣站","en":"Chai Wan Station"},"dest":{"zh":"舂坎角","en":"Chung Hom Kok"},"serviceType":1,"gtfsId":"2002289"},
+    "gmb-kln-2": {"route":"2","co":["gmb"],"bound":{"gmb":"O"},"orig":{"zh":"黃埔花園","en":"Whampoa Garden"},"dest":{"zh":"又一城","en":"Festival Walk"},"serviceType":1,"gtfsId":"2000001"},
+    "mtr-tcl": {"route":"TCL","co":["mtr"],"bound":{"mtr":"UT"},"orig":{"zh":"香港","en":"Hong Kong"},"dest":{"zh":"東涌","en":"Tung Chung"},"serviceType":"1"},
+    "lrt-614p": {"route":"614P","co":["lightRail"],"bound":{"lightRail":"O"},"orig":{"zh":"屯門碼頭","en":"Tuen Mun Ferry Pier"},"dest":{"zh":"兆康","en":"Siu Hong"},"serviceType":"1"}
+  }
+}
