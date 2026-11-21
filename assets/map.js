@@ -483,13 +483,17 @@
         if (!response.ok) throw new Error(`Map style request failed: ${response.status}`);
         const baseStyle = await response.json();
         const style = window.hkMapStyle(baseStyle);
-      map = new maplibregl.Map({
+        map = new maplibregl.Map({
           container: elementId,
           style,
           center: userLocation,
           zoom: 15.5,
-          attributionControl: true,
+          attributionControl: false,
         });
+        map.addControl(new maplibregl.AttributionControl({
+          compact: false,
+          customAttribution: '<a href="https://maplibre.org/" target="_blank">MapLibre</a>',
+        }), "top-left");
         map.on("moveend", () => {
           const center = map.getCenter();
           window.dispatchEvent(
