@@ -1,6 +1,6 @@
 [workspace]
-members = ["planner"]
-default-members = [".", "planner"]
+members = ["planner", "pack-builder"]
+default-members = [".", "planner", "pack-builder"]
 resolver = "2"
 
 [package]
