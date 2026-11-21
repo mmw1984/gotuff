@@ -33,6 +33,39 @@ struct BusRoute {
     destination: String,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct GmbRouteChoice {
+    summary: gmb::RouteSummary,
+    direction: gmb::Direction,
+    description_tc: String,
+    show_variant: bool,
+}
+
+async fn gmb_route_choices(region: &str, route_code: &str) -> Result<Vec<GmbRouteChoice>, String> {
+    let variants = gmb::route(region, route_code).await?;
+    let show_variant = variants.len() > 1;
+    Ok(variants
+        .into_iter()
+        .flat_map(|variant| {
+            let summary = gmb::RouteSummary {
+                route_code: variant.route_code,
+                route_id: variant.route_id,
+                region: region.to_owned(),
+            };
+            let description_tc = variant.description_tc.trim().to_owned();
+            variant
+                .directions
+                .into_iter()
+                .map(move |direction| GmbRouteChoice {
+                    summary: summary.clone(),
+                    direction,
+                    description_tc: description_tc.clone(),
+                    show_variant,
+                })
+        })
+        .collect())
+}
+
 #[component]
 pub fn App() -> Element {
     let mut tab = use_signal(|| Tab::Bus);
@@ -367,20 +400,16 @@ fn BusDetail(route: BusRoute, favourites: Signal<Vec<Favourite>>) -> Element {
                     Company::Kmb => kmb::stop_eta(&stop.stop, &route.route, &route.service_type)
                         .await
                         .map(|items| {
-                            api::filter_direction(items, &route.direction, |eta| {
-                                eta.dir.as_deref()
-                            })
+                            api::filter_direction(items, &route.direction, |eta| eta.dir.as_deref())
                                 .into_iter()
                                 .filter_map(|eta| {
                                     eta.eta.map(|time| (time, eta.rmk_tc.unwrap_or_default()))
                                 })
                                 .take(3)
                                 .collect()
-                    }),
+                        }),
                     Company::Ctb => ctb::etas(&stop.stop, &route.route).await.map(|items| {
-                        api::filter_direction(items, &route.direction, |eta| {
-                            eta.dir.as_deref()
-                        })
+                        api::filter_direction(items, &route.direction, |eta| eta.dir.as_deref())
                             .into_iter()
                             .filter_map(|eta| {
                                 eta.eta.map(|time| (time, eta.rmk_tc.unwrap_or_default()))
@@ -550,6 +579,9 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
     let mut routes = use_signal(|| None::<Result<Vec<gmb::RouteSummary>, String>>);
     let mut routes_retry = use_signal(|| 0_u32);
     let mut selected = use_signal(|| None::<(gmb::RouteSummary, gmb::Direction)>);
+    let mut route_choice_code = use_signal(|| None::<String>);
+    let mut route_choices = use_signal(|| None::<Result<Vec<GmbRouteChoice>, String>>);
+    let mut route_retry = use_signal(|| 0_u32);
     let mut stops = use_signal(|| None::<Result<Vec<gmb::Stop>, String>>);
     let mut stops_retry = use_signal(|| 0_u32);
     let mut expanded = use_signal(|| None::<String>);
@@ -561,9 +593,22 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
         let _attempt = routes_retry();
         routes.set(None);
         selected.set(None);
+        route_choice_code.set(None);
+        route_choices.set(None);
         spawn(async move {
             routes.set(Some(gmb::routes(&current_region).await));
         });
+    });
+    use_effect(move || {
+        let current_region = region();
+        let code = route_choice_code();
+        let _attempt = route_retry();
+        route_choices.set(None);
+        if let Some(code) = code {
+            spawn(async move {
+                route_choices.set(Some(gmb_route_choices(&current_region, &code).await));
+            });
+        }
     });
     let selected_route = selected();
     use_effect(move || {
@@ -637,7 +682,7 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
         }
         if let Some((route, direction)) = selected_route {
             section { class: "subview-heading",
-                button { class: "text-back", onclick: move |_| selected.set(None), "‹ 路線列表" }
+                button { class: "text-back", onclick: move |_| selected.set(None), "‹ 方向選擇" }
                 h2 { "小巴 {route.route_code}" }
                 p { "{direction.orig_tc}　→　{direction.dest_tc}" }
             }
@@ -662,6 +707,31 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
                     }
                 }
             }
+        } else if let Some(route_code) = route_choice_code() {
+            section { class: "subview-heading",
+                button { class: "text-back", onclick: move |_| {
+                    route_choice_code.set(None);
+                    route_choices.set(None);
+                }, "‹ 路線列表" }
+                h2 { "小巴 {route_code}" }
+                p { "選擇班次及方向" }
+            }
+            match route_choices() {
+                None => rsx! { Loading {} },
+                Some(Err(error)) => rsx! { ErrorState { message: error, on_retry: move |_| route_retry.with_mut(|attempt| *attempt += 1) } },
+                Some(Ok(choices)) if choices.is_empty() => rsx! { EmptyState { message: "暫時未有路線方向" } },
+                Some(Ok(choices)) => rsx! {
+                    div { class: "route-list",
+                        for choice in choices {
+                            GmbDirectionCard {
+                                key: "{choice.summary.route_id}-{choice.direction.route_seq}",
+                                choice,
+                                selected,
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             match routes() {
                 None => rsx! { Loading {} },
@@ -671,7 +741,7 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
                     div { class: "list-label", "路線", span { "{match_count} 條" } }
                     div { class: "route-list",
                         for route in filtered {
-                            GmbRouteCard { route, selected }
+                            GmbRouteCard { route, route_choice_code }
                         }
                     }
                 }
@@ -683,29 +753,36 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
 #[component]
 fn GmbRouteCard(
     route: gmb::RouteSummary,
-    mut selected: Signal<Option<(gmb::RouteSummary, gmb::Direction)>>,
+    mut route_choice_code: Signal<Option<String>>,
 ) -> Element {
-    let route_value = route.clone();
+    let code = route.route_code.clone();
     rsx! {
-        button { class: "route-card", onclick: move |_| {
-            let summary = route_value.clone();
-            spawn(async move {
-                if let Ok(detail) = gmb::route(&summary.region, &summary.route_code).await {
-                    if let Some(direction) = detail.route_seq.into_iter().next() {
-                        selected.set(Some((
-                            gmb::RouteSummary {
-                                route_code: detail.route_code,
-                                route_id: detail.route_id,
-                                region: summary.region,
-                            },
-                            direction,
-                        )));
-                    }
-                }
-            });
-        },
+        button { class: "route-card", onclick: move |_| route_choice_code.set(Some(code.clone())),
             div { class: "route-number small-route-number", "{route.route_code}" }
             div { class: "route-copy", div { class: "route-dest", "公共小巴" }, div { class: "route-origin", "{route.region}" } }
+            span { class: "card-arrow", "›" }
+        }
+    }
+}
+
+#[component]
+fn GmbDirectionCard(
+    choice: GmbRouteChoice,
+    mut selected: Signal<Option<(gmb::RouteSummary, gmb::Direction)>>,
+) -> Element {
+    let summary = choice.summary.clone();
+    let direction = choice.direction.clone();
+    rsx! {
+        button { class: "route-card", onclick: move |_| selected.set(Some((summary.clone(), direction.clone()))),
+            div { class: "route-number small-route-number", "{choice.summary.route_code}" }
+            div { class: "route-copy",
+                div { class: "route-dest", "{choice.direction.orig_tc} → {choice.direction.dest_tc}" }
+                if choice.show_variant {
+                    div { class: "route-origin", "{choice.description_tc}" }
+                } else {
+                    div { class: "route-origin", "方向 {choice.direction.route_seq}" }
+                }
+            }
             span { class: "card-arrow", "›" }
         }
     }
@@ -1110,9 +1187,7 @@ fn FavouriteCard(
                         kmb::stop_eta(&stop_id, &route, &service_type)
                             .await
                             .map(|items| {
-                                api::filter_direction(items, &direction, |eta| {
-                                    eta.dir.as_deref()
-                                })
+                                api::filter_direction(items, &direction, |eta| eta.dir.as_deref())
                                     .into_iter()
                                     .filter_map(|eta| {
                                         eta.eta.map(|time| {
@@ -1127,9 +1202,7 @@ fn FavouriteCard(
                             })
                     } else {
                         ctb::etas(&stop_id, &route).await.map(|items| {
-                            api::filter_direction(items, &direction, |eta| {
-                                eta.dir.as_deref()
-                            })
+                            api::filter_direction(items, &direction, |eta| eta.dir.as_deref())
                                 .into_iter()
                                 .filter_map(|eta| {
                                     eta.eta.map(|time| {

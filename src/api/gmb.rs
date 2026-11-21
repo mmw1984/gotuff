@@ -26,6 +26,8 @@ struct RouteRecord {
     #[serde(default, deserialize_with = "super::deserialize_string")]
     route_code: String,
     #[serde(default)]
+    description_tc: String,
+    #[serde(default)]
     directions: Vec<Direction>,
 }
 
@@ -74,13 +76,15 @@ pub struct Direction {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct RouteDetail {
-    #[serde(default)]
+pub struct RouteVariant {
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub route_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub route_code: String,
     #[serde(default)]
-    pub route_seq: Vec<Direction>,
+    pub description_tc: String,
+    #[serde(default)]
+    pub directions: Vec<Direction>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -119,7 +123,7 @@ pub async fn routes(region: &str) -> Result<Vec<RouteSummary>, String> {
         .collect())
 }
 
-pub async fn route(region: &str, route_code: &str) -> Result<RouteDetail, String> {
+pub async fn route(region: &str, route_code: &str) -> Result<Vec<RouteVariant>, String> {
     let response: RouteResponse = get_json(&format!(
         "{BASE}/route/{}/{}",
         encode(region),
@@ -150,17 +154,22 @@ pub async fn eta(route_id: &str, route_seq: &str, stop_seq: &str) -> Result<Vec<
     Ok(response.data.eta)
 }
 
-fn route_detail(response: RouteResponse) -> Result<RouteDetail, String> {
-    let route = response
+fn route_detail(response: RouteResponse) -> Result<Vec<RouteVariant>, String> {
+    let variants = response
         .data
         .into_iter()
-        .next()
-        .ok_or_else(|| "暫時未有路線資料".to_owned())?;
-    Ok(RouteDetail {
-        route_id: route.route_id,
-        route_code: route.route_code,
-        route_seq: route.directions,
-    })
+        .map(|route| RouteVariant {
+            route_id: route.route_id,
+            route_code: route.route_code,
+            description_tc: route.description_tc,
+            directions: route.directions,
+        })
+        .collect::<Vec<_>>();
+    if variants.is_empty() {
+        Err("暫時未有路線資料".to_owned())
+    } else {
+        Ok(variants)
+    }
 }
 
 fn encode(value: &str) -> String {
@@ -180,9 +189,18 @@ mod tests {
         let route: RouteResponse =
             serde_json::from_str(include_str!("fixtures/gmb_route_hki_1.json")).unwrap();
         let route = route_detail(route).unwrap();
-        assert_eq!(route.route_id, "2006408");
-        assert_eq!(route.route_seq[0].route_seq, "1");
-        assert_eq!(route.route_seq[0].dest_tc, "中環(香港站公共運輸交匯處)");
+        assert_eq!(route[0].route_id, "2006408");
+        assert_eq!(route[0].directions[0].route_seq, "1");
+        assert_eq!(route[0].directions[0].dest_tc, "中環(香港站公共運輸交匯處)");
+
+        let variants: RouteResponse =
+            serde_json::from_str(include_str!("fixtures/gmb_route_hki_3.json")).unwrap();
+        let variants = route_detail(variants).unwrap();
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].directions.len(), 2);
+        assert_eq!(variants[1].directions.len(), 1);
+        assert_eq!(variants[0].description_tc, "正常班次");
+        assert!(variants[1].description_tc.starts_with("繁忙時段班次"));
 
         let stops: RouteStopsResponse =
             serde_json::from_str(include_str!("fixtures/gmb_route_stops_hki_1.json")).unwrap();
