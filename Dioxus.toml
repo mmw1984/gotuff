@@ -3,6 +3,9 @@ name = "港行 HK Transit"
 default_platform = "android"
 out_dir = "dist"
 asset_dir = "assets"
+android_main_activity = "android/MainActivity.kt"
+android_manifest = "android/AndroidManifest.xml"
+android_min_sdk_version = 24
 
 [web.app]
 title = "港行 HK Transit"

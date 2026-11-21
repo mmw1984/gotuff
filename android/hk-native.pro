@@ -1,0 +1,4 @@
+-keep class dev.dioxus.main.HkNativeBridge { *; }
+-keep class dev.dioxus.main.HkBackHandler { *; }
+-keep class dev.dioxus.main.LiveUpdateNotifier { *; }
+-keep class dev.dioxus.main.RoutePin { *; }
