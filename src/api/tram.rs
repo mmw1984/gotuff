@@ -105,9 +105,16 @@ pub async fn upcoming_departures(
             .get(stop_code, direction)
             .map(|(_, rows)| rows.clone())
     };
-    let mobile = mobile_departures(stop_code, direction).await;
+    let mut mobile = mobile_departures(stop_code, direction).await;
     if let Err(MobileError::Rejected(error)) = &mobile {
         return Err(error.clone());
+    }
+    if let Ok(rows) = &mut mobile {
+        if !rows.is_empty() {
+            if let Ok(stops) = stops().await {
+                populate_destination_tc(rows, &stops);
+            }
+        }
     }
     let legacy = if mobile.is_err() {
         legacy_departures(stop_code).await
@@ -122,6 +129,22 @@ pub async fn upcoming_departures(
             .insert(stop_code, direction, Instant::now(), rows.clone());
     }
     Ok(rows)
+}
+
+fn populate_destination_tc(rows: &mut [Departure], stops: &[Stop]) {
+    for row in rows {
+        let code = match row.destination_code.as_str() {
+            "WM" => "WMT",
+            "HVT" => "HVT_B",
+            code => code,
+        };
+        if let Some(stop) = stops
+            .iter()
+            .find(|stop| stop.code == code && !stop.name_tc.is_empty())
+        {
+            row.destination_tc.clone_from(&stop.name_tc);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -482,6 +505,38 @@ mod tests {
         assert!(rows[0].scheduled);
         assert_eq!(rows[0].estimated_arrival_time, None);
         assert_eq!(rows[0].tram_no, Some(911));
+    }
+
+    #[test]
+    fn traditional_chinese_destinations_use_stop_metadata_or_english() {
+        let mut rows = actual();
+        let mut stops = parse_stops(include_str!("fixtures/tram_stops_sample.js")).unwrap();
+        stops.push(Stop {
+            code: "WMT".to_owned(),
+            name_en: "Western Market".to_owned(),
+            name_tc: "上環總站".to_owned(),
+            lat: 22.0,
+            lon: 114.0,
+        });
+        stops.push(Stop {
+            code: "HVT_B".to_owned(),
+            name_en: "Happy Valley".to_owned(),
+            name_tc: "跑馬地總站".to_owned(),
+            lat: 22.0,
+            lon: 114.0,
+        });
+        rows[0].destination_code = "SKT".to_owned();
+        rows[1].destination_code = "WM".to_owned();
+        rows[2].destination_code = "HVT".to_owned();
+        populate_destination_tc(&mut rows, &stops);
+        assert_eq!(rows[0].destination_tc, "筲箕灣總站");
+        assert_eq!(rows[1].destination_tc, "上環總站");
+        assert_eq!(rows[2].destination_tc, "跑馬地總站");
+        assert_eq!(rows[0].destination_en, "Shek Tong Tsui");
+        let mut unknown = actual();
+        populate_destination_tc(&mut unknown, &[]);
+        assert_eq!(unknown[0].destination_tc, unknown[0].destination_en);
+        populate_destination_tc(&mut [], &stops);
     }
 
     #[test]
