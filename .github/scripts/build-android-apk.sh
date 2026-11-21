@@ -7,14 +7,14 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 build_root="$repo_root/target/android-release"
 output="$repo_root/dist/hk-transit-arm64-v8a-release.apk"
-build_tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-34.0.0}"
+build_tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-37.0.0}"
 
 # dx 0.7.10 reads its signing config alongside Cargo.toml. Add it to a
 # build copy so the project's Dioxus.toml and sources stay untouched.
 mkdir -p "$build_root" "$repo_root/dist"
-rm -rf "$build_root"/{assets,data,src,dist}
+rm -rf "$build_root"/{assets,data,src,dist,android}
 rm -f "$output"
-cp -R "$repo_root"/{Cargo.toml,Cargo.lock,Dioxus.toml,assets,data,src} "$build_root"
+cp -R "$repo_root"/{Cargo.toml,Cargo.lock,Dioxus.toml,assets,data,src,android} "$build_root"
 cd "$build_root"
 
 if [[ ! -f debug.keystore ]]; then
@@ -26,7 +26,8 @@ fi
 cat >> Dioxus.toml <<EOF
 
 [android]
-compile_sdk = ${ANDROID_API_LEVEL:-35}
+compile_sdk = ${ANDROID_API_LEVEL:-37}
+target_sdk = ${ANDROID_API_LEVEL:-37}
 
 [bundle.android]
 jks_file = "debug.keystore"
@@ -38,8 +39,21 @@ EOF
 # Use a target directory directly under the build copy. dx's generated signing
 # config resolves the relative keystore path from its Gradle project.
 export CARGO_TARGET_DIR="$build_root/target"
+gradle_project="$CARGO_TARGET_DIR/dx/hk-transit-app/release/android/app"
+# dx 0.7.10 always assembles before returning. Its first assembly lacks our
+# extra Kotlin sources; require fresh native output before the patched assembly.
+rm -f "$gradle_project/app/src/main/jniLibs/arm64-v8a/libmain.so"
+dx_status=0
 dx bundle --platform android --target aarch64-linux-android --release \
-  --package-types apk --locked --verbose
+  --package-types apk --locked --verbose || dx_status=$?
+if [[ ! -s "$gradle_project/app/src/main/jniLibs/arm64-v8a/libmain.so" ]]; then
+  echo "::error::dx failed before producing the native library (status $dx_status)."
+  exit 1
+fi
+bash android/apply-overrides.sh "$gradle_project"
+(cd "$gradle_project" && ./gradlew --no-daemon assembleRelease)
+mkdir -p dist
+cp "$gradle_project/app/build/outputs/apk/release/app-release.apk" dist/app-release.apk
 
 apk="dist/app-release.apk"
 if [[ ! -s "$apk" ]]; then

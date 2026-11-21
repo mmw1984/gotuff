@@ -7,7 +7,9 @@ set -euo pipefail
 : "${ANDROID_BUILD_TOOLS:?Set ANDROID_BUILD_TOOLS to the build-tools version}"
 : "${ANDROID_NDK_VERSION:?Set ANDROID_NDK_VERSION to the NDK version}"
 
-sdk_platform="$ANDROID_HOME/platforms/android-$ANDROID_API_LEVEL"
+sdk_package="${ANDROID_SDK_PLATFORM:-$ANDROID_API_LEVEL}"
+if [[ "$sdk_package" == 37 ]]; then sdk_package=37.0; fi
+sdk_platform="$ANDROID_HOME/platforms/android-$sdk_package"
 build_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
 ndk_clang="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
 
@@ -49,7 +51,7 @@ for attempt in 1 2 3; do
     "$ANDROID_HOME/platform-tools" "$ANDROID_NDK_HOME"
   if (set +o pipefail; yes | timeout 2m "$sdkmanager_path" --sdk_root="$ANDROID_HOME" --licenses) &&
     timeout 5m "$sdkmanager_path" --sdk_root="$ANDROID_HOME" --install \
-      "platforms;android-$ANDROID_API_LEVEL" "build-tools;$ANDROID_BUILD_TOOLS" \
+      "platforms;android-$sdk_package" "build-tools;$ANDROID_BUILD_TOOLS" \
       "platform-tools" "ndk;$ANDROID_NDK_VERSION" &&
     sdk_is_ready; then
     echo "::endgroup::"
