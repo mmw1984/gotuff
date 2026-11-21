@@ -3,6 +3,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
 pub mod ctb;
+pub mod ferry;
 pub mod gmb;
 // The planner is exposed for future callers. The app does not have a journey UI yet.
 #[allow(dead_code)]
@@ -17,6 +18,35 @@ pub mod search;
 // Consumed by the route map, which lands separately.
 #[allow(dead_code)]
 pub mod shape;
+pub mod tram;
+
+async fn get_text(url: &str, referer: &str) -> Result<String, String> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
+    CLIENT
+        .get(url)
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (compatible; HKTransit/0.1)",
+        )
+        .header(reqwest::header::REFERER, referer)
+        .timeout(std::time::Duration::from_secs(90))
+        .send()
+        .await
+        .map_err(|error| format!("網絡連線失敗：{error}"))?
+        .error_for_status()
+        .map_err(|error| format!("服務暫時未能使用：{error}"))?
+        .text()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))
+}
+
+pub fn minutes_until_at(
+    departure: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> i64 {
+    (departure - now).num_minutes().max(0)
+}
 
 pub type EtaView = (String, String);
 
