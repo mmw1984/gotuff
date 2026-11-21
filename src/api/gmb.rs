@@ -47,6 +47,31 @@ struct EtaResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct StopResponse {
+    data: StopData,
+}
+
+#[derive(Debug, Deserialize)]
+struct StopData {
+    #[serde(default)]
+    coordinates: Option<StopCoordinates>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StopCoordinates {
+    #[serde(default)]
+    wgs84: Option<Wgs84Coordinates>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Wgs84Coordinates {
+    #[serde(default, deserialize_with = "super::deserialize_option_f64")]
+    latitude: Option<f64>,
+    #[serde(default, deserialize_with = "super::deserialize_option_f64")]
+    longitude: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct EtaData {
     eta: Vec<Eta>,
 }
@@ -143,6 +168,15 @@ pub async fn route_stops(route_id: &str, route_seq: &str) -> Result<Vec<Stop>, S
     Ok(response.data.route_stops)
 }
 
+pub async fn stop_coordinates(stop_id: &str) -> Result<Option<(f64, f64)>, String> {
+    let response: StopResponse = get_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
+    Ok(response
+        .data
+        .coordinates
+        .and_then(|coordinates| coordinates.wgs84)
+        .and_then(|coordinates| Some((coordinates.latitude?, coordinates.longitude?))))
+}
+
 pub async fn eta(route_id: &str, route_seq: &str, stop_seq: &str) -> Result<Vec<Eta>, String> {
     let response: EtaResponse = get_json(&format!(
         "{BASE}/eta/route-stop/{}/{}/{}",
@@ -214,5 +248,24 @@ mod tests {
             etas.data.eta[0].eta.as_deref(),
             Some("2026-11-21T15:35:00.000+08:00")
         );
+    }
+
+    #[test]
+    fn parses_minibus_wgs84_stop_coordinates() {
+        let stop: StopResponse = serde_json::from_str(
+            r#"{"data":{"coordinates":{"wgs84":{"latitude":"22.32","longitude":114.17}}}}"#,
+        )
+        .unwrap();
+        let point = stop
+            .data
+            .coordinates
+            .and_then(|coordinates| coordinates.wgs84)
+            .map(|coordinates| {
+                (
+                    coordinates.latitude.unwrap(),
+                    coordinates.longitude.unwrap(),
+                )
+            });
+        assert_eq!(point, Some((22.32, 114.17)));
     }
 }

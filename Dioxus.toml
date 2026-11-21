@@ -3,6 +3,13 @@ name = "港行 HK Transit"
 default_platform = "android"
 out_dir = "dist"
 asset_dir = "assets"
+android_main_activity = "android/MainActivity.kt"
+
+[permissions]
+location = { precision = "fine", description = "使用你的位置顯示附近交通服務" }
+
+[android.permissions]
+"android.permission.VIBRATE" = { description = "使用輕觸震動回饋" }
 
 [web.app]
 title = "港行 HK Transit"
