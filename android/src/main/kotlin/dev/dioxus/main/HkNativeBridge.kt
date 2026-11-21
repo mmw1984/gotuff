@@ -20,6 +20,9 @@ class HkNativeBridge private constructor(
     private val main = Handler(Looper.getMainLooper())
     private val back = HkBackHandler(activity, webView)
     private val notifier = LiveUpdateNotifier.get(activity.applicationContext)
+    val handlesBack: Boolean
+        get() = back.enabled
+
     private var closed = false
     private var pending: RoutePin? = null
     private var requesting = false
@@ -76,10 +79,11 @@ class HkNativeBridge private constructor(
     }
 
     companion object {
-        fun attach(activity: AppCompatActivity, webView: WebView) {
+        fun attach(activity: AppCompatActivity, webView: WebView): HkNativeBridge {
             val bridge = HkNativeBridge(activity, webView)
             activity.lifecycle.addObserver(bridge)
             webView.addJavascriptInterface(bridge, "HkAndroid")
+            return bridge
         }
     }
 }
