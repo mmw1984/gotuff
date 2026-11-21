@@ -181,7 +181,7 @@ fn search_entries(
     route_prefix: bool,
 ) -> Vec<SearchEntry> {
     let current = query.trim().to_uppercase();
-    if current.is_empty() {
+    if current.is_empty() && !route_prefix {
         return Vec::new();
     }
 
@@ -288,6 +288,65 @@ fn valid_route_letters(
         .filter(char::is_ascii_alphabetic)
         .collect::<std::collections::BTreeSet<_>>();
     keys.into_iter().collect()
+}
+
+fn valid_route_digits(
+    query: &str,
+    mode: SearchMode,
+    routes: &[api::search::SearchRoute],
+) -> HashSet<char> {
+    let query = query.trim().to_ascii_uppercase();
+    routes
+        .iter()
+        .filter(|row| matches_search_mode(row, mode))
+        .filter_map(|row| row.route.strip_prefix(&query)?.chars().next())
+        .filter(char::is_ascii_digit)
+        .collect()
+}
+
+fn viewed_route(entry: &SearchEntry) -> store::ViewedRoute {
+    match entry {
+        SearchEntry::Bus(route) => store::ViewedRoute {
+            transport: store::TransportFilter::Bus,
+            id: format!(
+                "{}|{}|{}",
+                route.company.tag(),
+                route.route,
+                route.service_type
+            ),
+        },
+        SearchEntry::Gmb(route) => store::ViewedRoute {
+            transport: store::TransportFilter::Minibus,
+            id: format!("{}|{}", route.region, route.route_code),
+        },
+    }
+}
+
+fn default_search_entries(
+    mode: SearchMode,
+    routes: &[api::search::SearchRoute],
+    recent: &[store::ViewedRoute],
+) -> Vec<SearchEntry> {
+    let all = search_entries("", mode, routes, true);
+    let by_id = all
+        .iter()
+        .map(|entry| (viewed_route(entry), entry))
+        .collect::<HashMap<_, _>>();
+    let recent = recent
+        .iter()
+        .filter_map(|route| by_id.get(route).map(|entry| (*entry).clone()))
+        .collect::<Vec<_>>();
+    if recent.is_empty() {
+        all
+    } else {
+        recent
+    }
+}
+
+fn record_route_view(route: store::ViewedRoute) {
+    dioxus::core::spawn_forever(async move {
+        let _ = store::STORE.record_route_view(route).await;
+    });
 }
 
 fn matches_search_mode(row: &api::search::SearchRoute, mode: SearchMode) -> bool {
@@ -1339,10 +1398,29 @@ fn SearchScreen(
     let current = query().trim().to_uppercase();
     let index = Arc::clone(&route_index);
     let results = use_memo(move || search_entries(&query.read(), mode, &index, prefix_only()));
-    let results = results.read();
+    let recent_routes =
+        use_resource(|| async { store::STORE.recent_routes().await.unwrap_or_default() });
+    let default_index = Arc::clone(&route_index);
+    let default_entries = use_memo(move || {
+        let recent = recent_routes.read().clone().unwrap_or_default();
+        default_search_entries(mode, &default_index, &recent)
+    });
+    let results = if current.is_empty() {
+        default_entries.read()
+    } else {
+        results.read()
+    };
     let entries = results.iter().take(shown());
     let has_more = results.len() > shown();
     let valid_letters = valid_route_letters(&current, mode, &route_index);
+    let valid_digits = valid_route_digits(&current, mode, &route_index);
+    let digit_class = |digit: char| {
+        if current.is_empty() || valid_digits.contains(&digit) {
+            ""
+        } else {
+            "keypad-disabled"
+        }
+    };
 
     rsx! {
         section { class: "search-screen",
@@ -1357,7 +1435,7 @@ fn SearchScreen(
                     input {
                         id: "hk-route-query",
                         value: "{query}",
-                        placeholder: "",
+                        placeholder: "搵路線或者地方...",
                         readonly: !keyboard_enabled(),
                         onfocus: move |_| keyboard_enabled.set(true),
                         oninput: move |event| {
@@ -1370,12 +1448,32 @@ fn SearchScreen(
                 }
             }
             div { class: "search-results",
-                if !current.is_empty() {
-                    if results.is_empty() {
-                        div { class: "empty-results", "暫時未有符合路線" }
+                if current.is_empty() {
+                    button {
+                        class: "map-destination-row",
+                        onclick: move |_| on_close.call(()),
+                        svg {
+                            class: "map-destination-pin",
+                            view_box: "0 0 24 24",
+                            path {
+                                d: "M12 22s-7.5-7-7.5-12.5a7.5 7.5 0 0 1 15 0C19.5 15 12 22 12 22z",
+                                fill: "#34C759",
+                            }
+                            circle { cx: "12", cy: "9.5", r: "2.8", fill: "#fff" }
+                        }
+                        span { class: "map-destination-text",
+                            strong { "從地圖中選擇目的地" }
+                            span { "在地圖上揀選你想去嘅地方" }
+                        }
+                        ChevronRightIcon {}
                     }
-                    for entry in entries {
+                }
+                if !current.is_empty() && results.is_empty() {
+                    div { class: "empty-results", "暫時未有符合路線" }
+                }
+                for entry in entries {
                         {
+                            let viewed = viewed_route(entry);
                             match entry {
                                 SearchEntry::Bus(route) => {
                                     let selection = RouteSelection::Bus(route.clone());
@@ -1404,6 +1502,7 @@ fn SearchScreen(
                                                 style: "background: {background};",
                                                 onclick: move |_| {
                                                     haptic(Haptic::Light);
+                                                    record_route_view(viewed.clone());
                                                     on_open.call(selection.clone());
                                                 },
                                             span { class: "result-number", "{route.route}" }
@@ -1436,7 +1535,13 @@ fn SearchScreen(
                                                 options,
                                                 details: gmb_detail_cache,
                                                 loading: gmb_loading,
-                                                on_open,
+                                                on_open: {
+                                                    let viewed = viewed.clone();
+                                                    move |selection| {
+                                                        record_route_view(viewed.clone());
+                                                        on_open.call(selection);
+                                                    }
+                                                },
                                             }
                                         }
                                     }
@@ -1444,12 +1549,11 @@ fn SearchScreen(
                                 }
                             }
                         }
-                    if has_more {
-                        button {
-                            class: "gmb-retry",
-                            onclick: move |_| shown += PAGE_SIZE,
-                            "顯示更多路線"
-                        }
+                if has_more {
+                    button {
+                        class: "gmb-retry",
+                        onclick: move |_| shown += PAGE_SIZE,
+                        "顯示更多路線"
                     }
                 }
             }
@@ -1458,8 +1562,8 @@ fn SearchScreen(
                     div { class: "keypad-letters",
                         for letter in valid_letters {
                             button {
-                            key: "{letter}",
-                            onclick: {
+                                key: "{letter}",
+                                onclick: {
                                     let routes = Arc::clone(&route_index);
                                     move |_| {
                                         if insert_search_key(query, letter, mode, &routes) {
@@ -1477,14 +1581,15 @@ fn SearchScreen(
                     for digit in ['1', '2', '3', '4', '5', '6', '7', '8', '9'] {
                         button {
                             key: "{digit}",
+                            class: digit_class(digit),
                             onclick: {
                                 let routes = Arc::clone(&route_index);
                                 move |_| {
-                                        if insert_search_key(query, digit, mode, &routes) {
-                                            shown.set(PAGE_SIZE);
-                                            prefix_only.set(true);
-                                        }
+                                    if insert_search_key(query, digit, mode, &routes) {
+                                        shown.set(PAGE_SIZE);
+                                        prefix_only.set(true);
                                     }
+                                }
                             },
                             "{digit}"
                         }
@@ -1499,14 +1604,15 @@ fn SearchScreen(
                         KeyboardIcon {}
                     }
                     button {
+                        class: digit_class('0'),
                         onclick: {
                             let routes = Arc::clone(&route_index);
                             move |_| {
-                                        if insert_search_key(query, '0', mode, &routes) {
-                                            shown.set(PAGE_SIZE);
-                                            prefix_only.set(true);
-                                        }
-                                    }
+                                if insert_search_key(query, '0', mode, &routes) {
+                                    shown.set(PAGE_SIZE);
+                                    prefix_only.set(true);
+                                }
+                            }
                         },
                         "0"
                     }
@@ -3152,6 +3258,14 @@ fn LocateIcon() -> Element {
 }
 
 #[component]
+fn ChevronRightIcon() -> Element {
+    let src = asset!("/assets/icons/chevron-right.svg").to_string();
+    rsx! {
+        AssetMaskIcon { src }
+    }
+}
+
+#[component]
 fn KeyboardIcon() -> Element {
     let src = asset!("/assets/icons/keyboard.svg").to_string();
     rsx! {
@@ -3225,9 +3339,11 @@ fn DirectionArrowIcon(up: bool) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::{
-        format_route_minutes, search_entries, valid_route_letters, BusCompany, SearchEntry,
-        SearchMode,
+        default_search_entries, format_route_minutes, search_entries, valid_route_digits,
+        valid_route_letters, viewed_route, BusCompany, SearchEntry, SearchMode,
     };
     use crate::api::gmb::RouteSummary;
 
@@ -3389,6 +3505,19 @@ mod tests {
         ));
         assert!(valid_route_letters("14", SearchMode::All, &routes).contains(&'M'));
         assert!(valid_route_letters("14", SearchMode::Bus, &routes).is_empty());
+        assert_eq!(
+            valid_route_digits("1", SearchMode::All, &routes),
+            HashSet::from(['4'])
+        );
+        assert!(valid_route_digits("14", SearchMode::All, &routes).is_empty());
+
+        let all = default_search_entries(SearchMode::All, &routes, &[]);
+        assert_eq!(all.len(), 6);
+        let recent = viewed_route(&all[all.len() - 1]);
+        let defaults =
+            default_search_entries(SearchMode::All, &routes, std::slice::from_ref(&recent));
+        assert_eq!(defaults.len(), 1);
+        assert_eq!(viewed_route(&defaults[0]), recent);
     }
 
     #[test]
