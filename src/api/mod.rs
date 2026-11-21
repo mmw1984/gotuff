@@ -7,6 +7,9 @@ pub mod gmb;
 pub mod kmb;
 pub mod lrt;
 pub mod mtr;
+// Consumed by the route map, which lands separately.
+#[allow(dead_code)]
+pub mod shape;
 
 pub type EtaView = (String, String);
 
