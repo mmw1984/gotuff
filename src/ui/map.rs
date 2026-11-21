@@ -45,8 +45,7 @@ pub fn MapView(on_event: EventHandler<MapEvent>) -> Element {
             "liveBus": asset!("/assets/icons/chip-bus.svg").to_string(),
             "userLocation": asset!("/assets/icons/user-location.svg").to_string(),
         });
-        let marker_icons = serde_json::to_string(&marker_icons)
-            .unwrap_or_else(|_| "{}".to_owned());
+        let marker_icons = serde_json::to_string(&marker_icons).unwrap_or_else(|_| "{}".to_owned());
         let mut evaluation = document::eval(&format!(
             r#"
                 (async function() {{

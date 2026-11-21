@@ -219,6 +219,8 @@ fn route_and_stop_lists_can_be_reopened_offline() {
             name_tc: "尖沙咀".into(),
             name_en: "Tsim Sha Tsui".into(),
             seq: 1,
+            lat: None,
+            lon: None,
         }];
         let online = store.cache_get_or_fetch("kmb:routes", 1, ttl, || time.get(), async {
             time.set(200);

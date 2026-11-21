@@ -139,11 +139,15 @@ fn borrows_the_requested_name_from_api_fields() {
         name_tc: "尖沙咀碼頭".into(),
         name_en: "Star Ferry".into(),
         seq: 1,
+        lat: None,
+        lon: None,
     };
     let station = mtr::Station {
         code: "TKO".into(),
         chinese: "將軍澳".into(),
         english: "Tseung Kwan O".into(),
+        lat: None,
+        lon: None,
     };
     let route: ctb::Route =
         serde_json::from_str(r#"{"route":"1","dest_tc":"跑馬地","dest_en":"Happy Valley"}"#)

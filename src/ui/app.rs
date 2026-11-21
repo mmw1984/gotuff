@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
     time::Duration,
 };
 
@@ -105,18 +106,6 @@ impl RouteSelection {
                 BusCompany::Ctb => "CTB",
             },
             Self::Gmb { .. } => "GMB",
-        }
-    }
-
-    fn operator_name(&self) -> String {
-        match self {
-            Self::Bus(route) => match route.company {
-                BusCompany::Kmb => "九巴".to_owned(),
-                BusCompany::Ctb => "城巴".to_owned(),
-            },
-            Self::Gmb { choice, .. } => {
-                format!("綠van · {}", region_name(&choice.region))
-            }
         }
     }
 
@@ -305,9 +294,7 @@ fn search_entries(
                 (SearchEntry::Bus(left), SearchEntry::Bus(right)) => {
                     left.service_type.cmp(&right.service_type)
                 }
-                (SearchEntry::Gmb(left), SearchEntry::Gmb(right)) => {
-                    left.region.cmp(&right.region)
-                }
+                (SearchEntry::Gmb(left), SearchEntry::Gmb(right)) => left.region.cmp(&right.region),
                 _ => std::cmp::Ordering::Equal,
             })
     });
@@ -334,10 +321,7 @@ fn valid_route_letters(
         .collect()
 }
 
-fn gmb_options(
-    summary: &gmb::RouteSummary,
-    variants: &[gmb::RouteVariant],
-) -> Vec<GmbOption> {
+fn gmb_options(summary: &gmb::RouteSummary, variants: &[gmb::RouteVariant]) -> Vec<GmbOption> {
     gmb_variant_options(summary, variants)
         .into_iter()
         .flatten()
@@ -400,7 +384,7 @@ struct EtaDisplay {
 pub fn App() -> Element {
     let screen = use_signal(|| Screen::Home);
     let navigation_stack = use_signal(|| vec![Screen::Home]);
-    let mut home_modes = use_signal(|| {
+    let home_modes = use_signal(|| {
         HashSet::from([
             HomeMode::Bus,
             HomeMode::Mtr,
@@ -410,9 +394,8 @@ pub fn App() -> Element {
     });
     let mut bus_routes = use_signal(Vec::<BusRoute>::new);
     let mut all_kmb_routes = use_signal(Vec::<BusRoute>::new);
-    let mut search_routes = use_signal(
-        || None::<Result<std::sync::Arc<[api::search::SearchRoute]>, String>>,
-    );
+    let mut search_routes =
+        use_signal(|| None::<Result<std::sync::Arc<[api::search::SearchRoute]>, String>>);
     let mut search_retry = use_signal(|| 0_u64);
     let mut gmb_routes = use_signal(|| None::<Result<Vec<gmb::RouteSummary>, String>>);
     let gmb_detail_cache = use_signal(GmbDetailCache::new);
@@ -426,16 +409,14 @@ pub fn App() -> Element {
     let mut initial_stop = use_signal(|| None::<String>);
     let mut current_location = use_signal(|| (22.2976_f64, 114.1722_f64));
     let mut geolocation_available = use_signal(|| false);
-    let mut nearby_rows = use_signal(
-        || None::<Result<Vec<api::nearby::NearbyDeparture>, String>>,
-    );
+    let nearby_rows = use_signal(|| None::<Result<Vec<api::nearby::NearbyDeparture>, String>>);
     let mut nearby_refresh_task = use_signal(|| None::<Task>);
     let mut nearby_retry = use_signal(|| 0_u64);
     let mut nearby_sheet_expanded = use_signal(|| false);
     let show_splash = use_signal(|| true);
     let splash_fading = use_signal(|| false);
-    let mut main_css_ready = use_signal(|| false);
-    let mut maplibre_css_ready = use_signal(|| false);
+    let main_css_ready = use_signal(|| false);
+    let maplibre_css_ready = use_signal(|| false);
     let mut first_map_load = use_signal(|| false);
 
     use_effect(move || {
@@ -511,7 +492,6 @@ pub fn App() -> Element {
                 .then_with(|| a.direction.cmp(&b.direction))
         });
         bus_routes.set(merged);
-
     });
 
     use_future(|| async move {
@@ -563,9 +543,7 @@ pub fn App() -> Element {
         let mut nearby_rows = nearby_rows;
         nearby_refresh_task.set(Some(spawn(async move {
             loop {
-                nearby_rows.set(Some(
-                    api::nearby::nearby_departures(lat, lon, 500.0).await,
-                ));
+                nearby_rows.set(Some(api::nearby::nearby_departures(lat, lon, 500.0).await));
                 Delay::new(Duration::from_secs(30)).await;
             }
         })));
@@ -723,19 +701,16 @@ pub fn App() -> Element {
             Vec::new()
         };
         if modes.contains(&HomeMode::Lrt) {
-            pins.extend(lrt_stations()
-                .into_iter()
-                .filter_map(|station| {
-                    Some(MapPin {
-                        id: format!("lrt|{}", station.id),
-                        kind: "lrt".to_owned(),
-                        colour: "#6cbb45".to_owned(),
-                        label: station.chinese,
-                        lat: station.lat?,
-                        lon: station.lon?,
-                    })
+            pins.extend(lrt_stations().into_iter().filter_map(|station| {
+                Some(MapPin {
+                    id: format!("lrt|{}", station.id),
+                    kind: "lrt".to_owned(),
+                    colour: "#6cbb45".to_owned(),
+                    label: station.chinese,
+                    lat: station.lat?,
+                    lon: station.lon?,
                 })
-            );
+            }));
         }
         map::set_pins(&pins);
     });
@@ -821,10 +796,10 @@ pub fn App() -> Element {
             .app-shell {{ position: relative; width: 100%; height: 100dvh; overflow: hidden; background: #000; }}
             .splash-screen {{ position: fixed; z-index: 9999; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #000; color: #fff; font-family: "Geist", "Glow Sans TC", sans-serif; }}
         "#,
-        asset!("/assets/fonts/Geist-Variable.woff2").to_string(),
-        asset!("/assets/fonts/GlowSansTC-Regular.woff2").to_string(),
-        asset!("/assets/fonts/GlowSansTC-Medium.woff2").to_string(),
-        asset!("/assets/fonts/GlowSansTC-Bold.woff2").to_string(),
+        asset!("/assets/fonts/Geist-Variable.woff2"),
+        asset!("/assets/fonts/GlowSansTC-Regular.woff2"),
+        asset!("/assets/fonts/GlowSansTC-Medium.woff2"),
+        asset!("/assets/fonts/GlowSansTC-Bold.woff2"),
     );
     let is_home = matches!(screen(), Screen::Home);
     rsx! {
@@ -1294,11 +1269,7 @@ fn dismiss_splash(mut show_splash: Signal<bool>, mut splash_fading: Signal<bool>
     });
 }
 
-fn push_navigation(
-    mut screen: Signal<Screen>,
-    mut stack: Signal<Vec<Screen>>,
-    next: Screen,
-) {
+fn push_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
     if stack.peek().last() == Some(&next) {
         return;
     }
@@ -1307,11 +1278,7 @@ fn push_navigation(
     push_browser_history();
 }
 
-fn replace_navigation(
-    mut screen: Signal<Screen>,
-    mut stack: Signal<Vec<Screen>>,
-    next: Screen,
-) {
+fn replace_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
     {
         let mut entries = stack.write();
         if let Some(current) = entries.last_mut() {
@@ -1327,9 +1294,7 @@ fn replace_navigation(
 }
 
 fn push_browser_history() {
-    document::eval(
-        r##"window.history.pushState({ hkTransit: true }, "", "#hk-" + Date.now());"##,
-    );
+    document::eval(r##"window.history.pushState({ hkTransit: true }, "", "#hk-" + Date.now());"##);
 }
 
 fn request_navigation_back() {
@@ -1425,22 +1390,25 @@ fn fallback_nearby_for_modes(
                 .then_with(|| (a.direction != "O").cmp(&(b.direction != "O")))
         });
         kmb_routes.dedup_by(|a, b| a.route == b.route && a.service_type == b.service_type);
-        rows.extend(kmb_routes.into_iter().take(8).map(|route| {
-            api::nearby::NearbyDeparture {
-                kind: api::nearby::DepartureKind::Kmb {
-                    stop_id: String::new(),
-                    route: route.route.clone(),
-                    bound: route.direction.clone(),
-                    service_type: route.service_type.clone(),
-                },
-                route: route.route,
-                colour: "#EF4444".into(),
-                destination: route.destination,
-                stop_name: "路線概覽".into(),
-                minutes: None,
-                distance_m: 0.0,
-            }
-        }));
+        rows.extend(
+            kmb_routes
+                .into_iter()
+                .take(8)
+                .map(|route| api::nearby::NearbyDeparture {
+                    kind: api::nearby::DepartureKind::Kmb {
+                        stop_id: String::new(),
+                        route: route.route.clone(),
+                        bound: route.direction.clone(),
+                        service_type: route.service_type.clone(),
+                    },
+                    route: route.route,
+                    colour: "#EF4444".into(),
+                    destination: route.destination,
+                    stop_name: "路線概覽".into(),
+                    minutes: None,
+                    distance_m: 0.0,
+                }),
+        );
     }
     if modes.contains(&HomeMode::Mtr) {
         for line in lines {
@@ -1491,8 +1459,8 @@ fn SearchScreen(
     let mut keyboard_enabled = use_signal(|| false);
     let mut backspace_hold = use_signal(|| None::<Task>);
     let mut long_pressed_backspace = use_signal(|| false);
-    let mut active_gmb_fetches = use_signal(|| 0_usize);
-    let mut pending_gmb_fetches = use_signal(VecDeque::<GmbKey>::new);
+    let active_gmb_fetches = use_signal(|| 0_usize);
+    let pending_gmb_fetches = use_signal(VecDeque::<GmbKey>::new);
     let route_rows = route_index
         .as_ref()
         .and_then(|result| result.as_ref().ok())
@@ -1864,7 +1832,7 @@ fn GmbSearchRow(
     rsx! {
         button {
             class: "route-result",
-            data_gmb_key: "{summary.region}|{summary.route_code}",
+            "data-gmb-key": "{summary.region}|{summary.route_code}",
             style: "background: linear-gradient(180deg, #34C759, #2ab44c);",
             onclick: move |_| {
                 haptic(Haptic::Light);
@@ -1896,7 +1864,7 @@ fn queue_gmb_prefetch(
     key: GmbKey,
     details: Signal<GmbDetailCache>,
     mut loading: Signal<HashSet<GmbKey>>,
-    mut active: Signal<usize>,
+    active: Signal<usize>,
     mut pending: Signal<VecDeque<GmbKey>>,
 ) {
     if details.peek().contains_key(&key)
@@ -1915,7 +1883,7 @@ fn queue_gmb_prefetch(
 
 fn start_gmb_prefetch(
     key: GmbKey,
-    details: Signal<GmbDetailCache>,
+    mut details: Signal<GmbDetailCache>,
     mut loading: Signal<HashSet<GmbKey>>,
     mut active: Signal<usize>,
     mut pending: Signal<VecDeque<GmbKey>>,
@@ -1927,7 +1895,8 @@ fn start_gmb_prefetch(
         details.write().insert(key.clone(), result);
         loading.write().remove(&key);
         active.set(active().saturating_sub(1));
-        if let Some(next) = pending.write().pop_front() {
+        let next = pending.write().pop_front();
+        if let Some(next) = next {
             start_gmb_prefetch(next, details, loading, active, pending);
         }
     });
@@ -1949,8 +1918,7 @@ fn live_tracker_agencies(
         .is_some_and(|routes| {
             routes.iter().any(|candidate| {
                 candidate.route.eq_ignore_ascii_case(&bus.route)
-                    && (bus.service_type.is_empty()
-                        || candidate.service_type == bus.service_type)
+                    && (bus.service_type.is_empty() || candidate.service_type == bus.service_type)
                     && matches!(
                         (candidate.operator, candidate.joint_operator),
                         ("KMB", Some("CTB")) | ("CTB", Some("KMB"))
@@ -2102,7 +2070,7 @@ fn RouteDetail(
                             .ok()
                             .filter(|shape| shape.len() >= 2)
                         }
-                        RouteSelection::Gmb(_) => None,
+                        RouteSelection::Gmb { .. } => None,
                     };
                     let coordinates = shape
                         .as_ref()
@@ -2120,13 +2088,15 @@ fn RouteDetail(
                             .iter()
                             .map(|stop| (stop.lat, stop.lon))
                             .collect::<Vec<_>>();
-                        for (stop, distance) in map_stops.iter_mut().zip(
-                            api::shape::project_stops_onto_shape(
-                                &shape,
-                                &distances,
-                                &stop_coordinates,
-                            ),
-                        ) {
+                        for (stop, distance) in
+                            map_stops
+                                .iter_mut()
+                                .zip(api::shape::project_stops_onto_shape(
+                                    &shape,
+                                    &distances,
+                                    &stop_coordinates,
+                                ))
+                        {
                             stop.distance_along = Some(distance);
                         }
                     }
@@ -3321,7 +3291,11 @@ fn TimelineIcon(expanded: bool) -> Element {
 
 #[component]
 fn DirectionArrowIcon(up: bool) -> Element {
-    let path = if up { "M12 20V4m0 0-6 6m6-6 6 6" } else { "M12 4v16m0 0 6-6m-6 6-6-6" };
+    let path = if up {
+        "M12 20V4m0 0-6 6m6-6 6 6"
+    } else {
+        "M12 4v16m0 0 6-6m-6 6-6-6"
+    };
     rsx! {
         svg {
             view_box: "0 0 24 24",
@@ -3338,8 +3312,8 @@ fn DirectionArrowIcon(up: bool) -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_route_minutes, search_entries, valid_route_letters, BusCompany, BusRoute,
-        SearchEntry, SearchMode,
+        format_route_minutes, search_entries, valid_route_letters, BusCompany, SearchEntry,
+        SearchMode,
     };
     use crate::api::gmb::RouteSummary;
 
@@ -3419,9 +3393,9 @@ mod tests {
                 .count(),
             1
         );
-        assert!(results.iter().any(
-            |entry| matches!(entry, SearchEntry::Bus(route) if route.route == "1")
-        ));
+        assert!(results
+            .iter()
+            .any(|entry| matches!(entry, SearchEntry::Bus(route) if route.route == "1")));
         assert!(results.iter().any(
             |entry| matches!(entry, SearchEntry::Gmb(route) if route.route_code == "1" && route.region == "HKI")
         ));
