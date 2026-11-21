@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
@@ -182,53 +182,120 @@ impl SearchEntry {
 fn search_entries(
     query: &str,
     mode: SearchMode,
-    bus_routes: &[BusRoute],
-    gmb_routes: &[gmb::RouteSummary],
+    routes: &[api::search::SearchRoute],
+    gmb_summaries: &[gmb::RouteSummary],
 ) -> Vec<SearchEntry> {
     let current = query.trim().to_uppercase();
     if current.is_empty() {
         return Vec::new();
     }
 
-    let mut entries = Vec::<SearchEntry>::new();
-    if mode != SearchMode::Minibus {
-        let mut indexes = HashMap::<(String, BusCompany, String), usize>::new();
-        for route in bus_routes.iter().filter(|route| {
-            route.route.to_uppercase().starts_with(&current)
-                || route.origin.to_uppercase().contains(&current)
-                || route.destination.to_uppercase().contains(&current)
-        }) {
-            let key = (
-                route.route.clone(),
-                route.company,
-                route.service_type.clone(),
-            );
-            if let Some(index) = indexes.get(&key).copied() {
-                let SearchEntry::Bus(existing) = &entries[index] else {
-                    continue;
+    let mut buses = HashMap::<(String, BusCompany, String), BusRoute>::new();
+    let mut minibuses = HashMap::<(String, String), gmb::RouteSummary>::new();
+    let mut insert_bus = |route: BusRoute| {
+        let key = (
+            route.route.clone(),
+            route.company,
+            route.service_type.clone(),
+        );
+        match buses.entry(key) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(route);
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let current = entry.get();
+                let current_rank = if matches!(current.direction.as_str(), "O" | "OI") {
+                    0
+                } else {
+                    1
                 };
-                if existing.direction != "O" && route.direction == "O" {
-                    entries[index] = SearchEntry::Bus(route.clone());
+                let next_rank = if matches!(route.direction.as_str(), "O" | "OI") {
+                    0
+                } else {
+                    1
+                };
+                if next_rank < current_rank {
+                    entry.insert(route);
                 }
-            } else {
-                indexes.insert(key, entries.len());
-                entries.push(SearchEntry::Bus(route.clone()));
             }
         }
+    };
+
+    let mut matching_minibuses = HashSet::new();
+    for route in api::search::search_routes(routes, &current) {
+        match route.operator {
+            "KMB" if mode != SearchMode::Minibus => {
+                insert_bus(BusRoute {
+                    route: route.route.clone(),
+                    company: BusCompany::Kmb,
+                    direction: route.direction.clone(),
+                    service_type: route.service_type.clone(),
+                    origin: route.origin.clone(),
+                    destination: route.destination.clone(),
+                    origin_en: route.origin_en.clone(),
+                    destination_en: route.destination_en.clone(),
+                });
+                if route.joint_operator == Some("CTB") {
+                    if let Some(direction) = route.joint_direction.clone() {
+                        insert_bus(BusRoute {
+                            route: route.route.clone(),
+                            company: BusCompany::Ctb,
+                            direction,
+                            service_type: route.service_type.clone(),
+                            origin: route.origin.clone(),
+                            destination: route.destination.clone(),
+                            origin_en: route.origin_en.clone(),
+                            destination_en: route.destination_en.clone(),
+                        });
+                    }
+                }
+            }
+            "CTB" if mode != SearchMode::Minibus => {
+                insert_bus(BusRoute {
+                    route: route.route.clone(),
+                    company: BusCompany::Ctb,
+                    direction: route.direction.clone(),
+                    service_type: route.service_type.clone(),
+                    origin: route.origin.clone(),
+                    destination: route.destination.clone(),
+                    origin_en: route.origin_en.clone(),
+                    destination_en: route.destination_en.clone(),
+                });
+                if route.joint_operator == Some("KMB") {
+                    if let Some(direction) = route.joint_direction.clone() {
+                        insert_bus(BusRoute {
+                            route: route.route.clone(),
+                            company: BusCompany::Kmb,
+                            direction,
+                            service_type: route.service_type.clone(),
+                            origin: route.origin.clone(),
+                            destination: route.destination.clone(),
+                            origin_en: route.origin_en.clone(),
+                            destination_en: route.destination_en.clone(),
+                        });
+                    }
+                }
+            }
+            "GMB" if mode != SearchMode::Bus => {
+                if let Some(region) = route.region.as_ref() {
+                    matching_minibuses.insert((region.clone(), route.route.clone()));
+                }
+            }
+            _ => {}
+        }
     }
-    if mode != SearchMode::Bus {
-        let mut seen = HashSet::new();
-        entries.extend(
-            gmb_routes
-                .iter()
-                .filter(|route| {
-                    route.route_code.to_uppercase().starts_with(&current)
-                        && seen.insert((route.region.clone(), route.route_code.clone()))
-                })
-                .cloned()
-                .map(SearchEntry::Gmb),
-        );
+    for summary in gmb_summaries {
+        let key = (summary.region.clone(), summary.route_code.clone());
+        if mode != SearchMode::Bus && matching_minibuses.contains(&key) {
+            minibuses.insert(key, summary.clone());
+        }
     }
+
+    let mut entries = buses
+        .into_values()
+        .map(SearchEntry::Bus)
+        .chain(minibuses.into_values().map(SearchEntry::Gmb))
+        .collect::<Vec<_>>();
     entries.sort_by(|left, right| {
         left.route_code()
             .to_uppercase()
@@ -250,34 +317,21 @@ fn search_entries(
 fn valid_route_letters(
     query: &str,
     mode: SearchMode,
-    bus_routes: &[BusRoute],
-    gmb_routes: &[gmb::RouteSummary],
+    routes: &[api::search::SearchRoute],
 ) -> Vec<char> {
-    let current = query.trim().to_uppercase();
-    let mut letters = Vec::new();
-    if mode != SearchMode::Minibus {
-        letters.extend(bus_routes.iter().filter_map(|route| {
-            route
-                .route
-                .to_uppercase()
-                .strip_prefix(&current)
-                .and_then(|suffix| suffix.chars().next())
-                .filter(char::is_ascii_alphabetic)
-        }));
-    }
-    if mode != SearchMode::Bus {
-        letters.extend(gmb_routes.iter().filter_map(|route| {
-            route
-                .route_code
-                .to_uppercase()
-                .strip_prefix(&current)
-                .and_then(|suffix| suffix.chars().next())
-                .filter(char::is_ascii_alphabetic)
-        }));
-    }
-    letters.sort_unstable();
-    letters.dedup();
-    letters
+    let filtered = routes
+        .iter()
+        .filter(|route| match route.operator {
+            "KMB" | "CTB" => mode != SearchMode::Minibus,
+            "GMB" => mode != SearchMode::Bus,
+            _ => false,
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    api::search::valid_keypad_keys(&filtered, query)
+        .into_iter()
+        .filter(char::is_ascii_alphabetic)
+        .collect()
 }
 
 fn gmb_options(
@@ -356,6 +410,10 @@ pub fn App() -> Element {
     });
     let mut bus_routes = use_signal(Vec::<BusRoute>::new);
     let mut all_kmb_routes = use_signal(Vec::<BusRoute>::new);
+    let mut search_routes = use_signal(
+        || None::<Result<std::sync::Arc<[api::search::SearchRoute]>, String>>,
+    );
+    let mut search_retry = use_signal(|| 0_u64);
     let mut gmb_routes = use_signal(|| None::<Result<Vec<gmb::RouteSummary>, String>>);
     let gmb_detail_cache = use_signal(GmbDetailCache::new);
     let gmb_loading = use_signal(HashSet::<GmbKey>::new);
@@ -379,6 +437,14 @@ pub fn App() -> Element {
     let mut main_css_ready = use_signal(|| false);
     let mut maplibre_css_ready = use_signal(|| false);
     let mut first_map_load = use_signal(|| false);
+
+    use_effect(move || {
+        let _attempt = search_retry();
+        let mut search_routes = search_routes;
+        spawn(async move {
+            search_routes.set(Some(api::search::route_index().await));
+        });
+    });
 
     use_future(move || async move {
         favourites.set(store::load().await);
@@ -1075,10 +1141,14 @@ pub fn App() -> Element {
                         SearchScreen {
                             key: "{key}",
                             mode,
-                            bus_routes: bus_routes(),
+                            route_index: search_routes(),
                             gmb_routes: gmb_routes(),
                             gmb_detail_cache,
                             gmb_loading,
+                            on_retry_search: move |_| {
+                                search_routes.set(None);
+                                search_retry.set(search_retry() + 1);
+                            },
                             on_retry_gmb: move |_| {
                                 gmb_routes.set(None);
                                 let mut gmb_routes = gmb_routes;
@@ -1100,6 +1170,7 @@ pub fn App() -> Element {
                     RouteDetail {
                         key: "{route.key()}",
                         route,
+                        route_index: search_routes(),
                         bus_routes: bus_routes(),
                         all_kmb_routes: all_kmb_routes(),
                         favourites,
@@ -1343,10 +1414,11 @@ fn fallback_nearby_for_modes(
 #[component]
 fn SearchScreen(
     mode: SearchMode,
-    bus_routes: Vec<BusRoute>,
+    route_index: Option<Result<std::sync::Arc<[api::search::SearchRoute]>, String>>,
     gmb_routes: Option<Result<Vec<gmb::RouteSummary>, String>>,
     gmb_detail_cache: Signal<GmbDetailCache>,
     mut gmb_loading: Signal<HashSet<GmbKey>>,
+    on_retry_search: EventHandler<()>,
     on_retry_gmb: EventHandler<()>,
     on_close: EventHandler<()>,
     on_open: EventHandler<RouteSelection>,
@@ -1355,77 +1427,74 @@ fn SearchScreen(
     let mut keyboard_enabled = use_signal(|| false);
     let mut backspace_hold = use_signal(|| None::<Task>);
     let mut long_pressed_backspace = use_signal(|| false);
-    let mut prefetch_task = use_signal(|| None::<Task>);
-    let mut prefetch_keys = use_signal(HashSet::<GmbKey>::new);
+    let mut active_gmb_fetches = use_signal(|| 0_usize);
+    let mut pending_gmb_fetches = use_signal(VecDeque::<GmbKey>::new);
+    let route_rows = route_index
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(|routes| routes.to_vec())
+        .unwrap_or_default();
     let gmb_summaries = gmb_routes
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .cloned()
         .unwrap_or_default();
-    let summaries_for_prefetch = gmb_summaries.clone();
-    let bus_routes_for_prefetch = bus_routes.clone();
-    use_effect(use_reactive!(|(mode, summaries_for_prefetch, bus_routes_for_prefetch)| {
-        if let Some(task) = prefetch_task.write().take() {
-            task.cancel();
-        }
-        for key in prefetch_keys.write().drain() {
-            gmb_loading.write().remove(&key);
-        }
-
-        let current = query().trim().to_uppercase();
-        if current.is_empty() || mode == SearchMode::Bus {
-            return;
-        }
-        let candidates = search_entries(
-            &current,
-            mode,
-            &bus_routes_for_prefetch,
-            &summaries_for_prefetch,
-        )
-        .into_iter()
-        .filter_map(|entry| match entry {
-            SearchEntry::Gmb(summary) => Some(summary),
-            SearchEntry::Bus(_) => None,
-        })
-        .filter(|summary| {
-            let key = (summary.region.clone(), summary.route_code.clone());
-            !gmb_detail_cache.peek().contains_key(&key)
-                && !gmb_loading.peek().contains(&key)
-        })
-        .take(12)
-        .collect::<Vec<_>>();
-        if candidates.is_empty() {
-            return;
-        }
-        for summary in &candidates {
-            let key = (summary.region.clone(), summary.route_code.clone());
-            gmb_loading.write().insert(key.clone());
-            prefetch_keys.write().insert(key);
-        }
-        let mut details = gmb_detail_cache;
-        let mut loading = gmb_loading;
-        let mut keys = prefetch_keys;
-        let task = spawn(async move {
-            for batch in candidates.chunks(12) {
-                let results = join_all(batch.iter().cloned().map(|summary| async move {
-                    let key = (summary.region.clone(), summary.route_code.clone());
-                    let result = gmb::route(&summary.region, &summary.route_code).await;
-                    (key, result)
-                }))
-                .await;
-                for (key, result) in results {
-                    details.write().insert(key.clone(), result);
-                    loading.write().remove(&key);
-                    keys.write().remove(&key);
+    use_future(move || async move {
+        let mut evaluation = document::eval(
+            r#"
+                const root = document.querySelector(".search-results");
+                if (root && "IntersectionObserver" in window) {
+                    const observeRows = () => {
+                        root.querySelectorAll("[data-gmb-key]").forEach((row) => {
+                            if (row.dataset.hkObserved) return;
+                            row.dataset.hkObserved = "true";
+                            observer.observe(row);
+                        });
+                    };
+                    const observer = new IntersectionObserver((items) => {
+                        for (const item of items) {
+                            if (!item.isIntersecting) continue;
+                            dioxus.send({
+                                id: item.target.dataset.gmbKey || "",
+                                kind: "gmb-visible"
+                            });
+                            observer.unobserve(item.target);
+                        }
+                    }, { root, rootMargin: "120px 0px" });
+                    observeRows();
+                    new MutationObserver(observeRows).observe(root, {
+                        childList: true,
+                        subtree: true
+                    });
                 }
+                await new Promise(() => {});
+            "#,
+        );
+        while let Ok(event) = evaluation.recv::<MapEvent>().await {
+            if event.kind != "gmb-visible" {
+                continue;
             }
-        });
-        prefetch_task.set(Some(task));
-    }));
+            let Some((region, route)) = event.id.split_once('|') else {
+                continue;
+            };
+            queue_gmb_prefetch(
+                (region.to_owned(), route.to_owned()),
+                gmb_detail_cache,
+                gmb_loading,
+                active_gmb_fetches,
+                pending_gmb_fetches,
+            );
+        }
+    });
 
     let current = query().trim().to_uppercase();
-    let entries = search_entries(&current, mode, &bus_routes, &gmb_summaries);
-    let valid_letters = valid_route_letters(&current, mode, &bus_routes, &gmb_summaries);
+    let entries = search_entries(&current, mode, &route_rows, &gmb_summaries);
+    let valid_letters = valid_route_letters(&current, mode, &route_rows);
+    let search_index_error = route_index
+        .as_ref()
+        .and_then(|result| result.as_ref().err())
+        .cloned();
+    let search_index_loading = route_index.is_none();
     let gmb_error = gmb_routes
         .as_ref()
         .and_then(|result| result.as_ref().err())
@@ -1454,7 +1523,25 @@ fn SearchScreen(
             }
             div { class: "search-results",
                 if !current.is_empty() {
-                    if entries.is_empty() && gmb_error.is_none() && !gmb_loading_routes {
+                    if search_index_loading {
+                        div { class: "search-loading", "載入路線索引…" }
+                    }
+                    if let Some(error) = search_index_error.as_ref() {
+                        div { class: "gmb-search-error",
+                            span { "路線索引載入失敗：{error}" }
+                            button {
+                                class: "gmb-retry",
+                                onclick: move |_| on_retry_search.call(()),
+                                "重試"
+                            }
+                        }
+                    }
+                    if entries.is_empty()
+                        && search_index_error.is_none()
+                        && !search_index_loading
+                        && gmb_error.is_none()
+                        && !gmb_loading_routes
+                    {
                         div { class: "empty-results", "暫時未有符合路線" }
                     }
                     for entry in entries {
@@ -1544,16 +1631,14 @@ fn SearchScreen(
                     div { class: "keypad-letters",
                         for letter in valid_letters {
                             button {
-                                key: "{letter}",
-                                onclick: {
-                                    let routes = bus_routes.clone();
-                                    let summaries = gmb_summaries.clone();
+                            key: "{letter}",
+                            onclick: {
+                                    let routes = route_rows.clone();
                                     move |_| insert_search_key(
                                         query,
                                         letter,
                                         mode,
                                         &routes,
-                                        &summaries,
                                     )
                                 },
                                 "{letter}"
@@ -1566,14 +1651,12 @@ fn SearchScreen(
                         button {
                             key: "{digit}",
                             onclick: {
-                                let routes = bus_routes.clone();
-                                let summaries = gmb_summaries.clone();
+                                let routes = route_rows.clone();
                                 move |_| insert_search_key(
                                     query,
                                     digit,
                                     mode,
                                     &routes,
-                                    &summaries,
                                 )
                             },
                             "{digit}"
@@ -1590,14 +1673,12 @@ fn SearchScreen(
                     }
                     button {
                         onclick: {
-                            let routes = bus_routes.clone();
-                            let summaries = gmb_summaries.clone();
+                            let routes = route_rows.clone();
                             move |_| insert_search_key(
                                 query,
                                 '0',
                                 mode,
                                 &routes,
-                                &summaries,
                             )
                         },
                         "0"
@@ -1655,11 +1736,17 @@ fn insert_search_key(
     mut query: Signal<String>,
     key: char,
     mode: SearchMode,
-    bus_routes: &[BusRoute],
-    gmb_summaries: &[gmb::RouteSummary],
+    routes: &[api::search::SearchRoute],
 ) {
     let next = format!("{}{key}", query());
-    if search_entries(&next, mode, bus_routes, gmb_summaries).is_empty() {
+    let has_match = api::search::search_routes(routes, &next)
+        .iter()
+        .any(|route| match route.operator {
+            "KMB" | "CTB" => mode != SearchMode::Minibus,
+            "GMB" => mode != SearchMode::Bus,
+            _ => false,
+        });
+    if !has_match {
         invalid_key_feedback();
         return;
     }
@@ -1691,15 +1778,21 @@ fn GmbSearchRow(
     loading: Signal<HashSet<GmbKey>>,
     on_open: EventHandler<RouteSelection>,
 ) -> Element {
-    let direction = options
-        .first()
-        .map(|choice| format!("{} ⇔ {}", choice.origin, choice.destination))
-        .unwrap_or_else(|| "載入路線…".to_owned());
-    let variant_label = options
-        .first()
-        .filter(|choice| choice.show_variant)
-        .map(|choice| choice.description.clone())
-        .unwrap_or_default();
+    let key = (summary.region.clone(), summary.route_code.clone());
+    let detail_error = details
+        .peek()
+        .get(&key)
+        .is_some_and(|result| result.is_err());
+    let direction = options.first().map_or_else(
+        || {
+            if detail_error {
+                "載入失敗・點擊重試".to_owned()
+            } else {
+                "載入路線…".to_owned()
+            }
+        },
+        |choice| format!("{} ⇔ {}", choice.origin, choice.destination),
+    );
     let selection = options.first().cloned();
     let alternatives = options.clone();
     let region_label = region_name(&summary.region);
@@ -1707,6 +1800,7 @@ fn GmbSearchRow(
     rsx! {
         button {
             class: "route-result",
+            data_gmb_key: "{summary.region}|{summary.route_code}",
             style: "background: linear-gradient(180deg, #34C759, #2ab44c);",
             onclick: move |_| {
                 haptic(Haptic::Light);
@@ -1724,19 +1818,100 @@ fn GmbSearchRow(
                 span { class: "result-operator",
                     strong { "綠van" }
                     span { class: "result-region", "{region_label}" }
-                    if !variant_label.is_empty() {
-                        span { class: "result-variant", "{variant_label}" }
-                    }
                 }
-                span { class: "result-direction", "{direction}" }
+                span {
+                    class: if detail_error { "result-direction gmb-detail-error" } else { "result-direction" },
+                    "{direction}"
+                }
             }
         }
+    }
+}
+
+fn queue_gmb_prefetch(
+    key: GmbKey,
+    details: Signal<GmbDetailCache>,
+    mut loading: Signal<HashSet<GmbKey>>,
+    mut active: Signal<usize>,
+    mut pending: Signal<VecDeque<GmbKey>>,
+) {
+    if details.peek().contains_key(&key)
+        || loading.peek().contains(&key)
+        || pending.peek().contains(&key)
+    {
+        return;
+    }
+    if active() >= 12 {
+        loading.write().insert(key.clone());
+        pending.write().push_back(key);
+        return;
+    }
+    start_gmb_prefetch(key, details, loading, active, pending);
+}
+
+fn start_gmb_prefetch(
+    key: GmbKey,
+    details: Signal<GmbDetailCache>,
+    mut loading: Signal<HashSet<GmbKey>>,
+    mut active: Signal<usize>,
+    mut pending: Signal<VecDeque<GmbKey>>,
+) {
+    active.set(active() + 1);
+    loading.write().insert(key.clone());
+    spawn(async move {
+        let result = gmb::route(&key.0, &key.1).await;
+        details.write().insert(key.clone(), result);
+        loading.write().remove(&key);
+        active.set(active().saturating_sub(1));
+        if let Some(next) = pending.write().pop_front() {
+            start_gmb_prefetch(next, details, loading, active, pending);
+        }
+    });
+}
+
+fn live_tracker_agencies(
+    route: &RouteSelection,
+    route_index: Option<&Result<Arc<[api::search::SearchRoute]>, String>>,
+) -> Vec<&'static str> {
+    let RouteSelection::Bus(bus) = route else {
+        return Vec::new();
+    };
+    let agency = match bus.company {
+        BusCompany::Kmb => "kmb",
+        BusCompany::Ctb => "ctb",
+    };
+    let is_joint_kmb_ctb = route_index
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|routes| {
+            routes.iter().any(|candidate| {
+                candidate.route.eq_ignore_ascii_case(&bus.route)
+                    && (bus.service_type.is_empty()
+                        || candidate.service_type == bus.service_type)
+                    && matches!(
+                        (candidate.operator, candidate.joint_operator),
+                        ("KMB", Some("CTB")) | ("CTB", Some("KMB"))
+                    )
+            })
+        });
+    if is_joint_kmb_ctb {
+        vec!["kmb", "ctb"]
+    } else {
+        vec![agency]
+    }
+}
+
+fn bus_direction_code(direction: &str) -> &'static str {
+    if direction.starts_with('I') || direction.starts_with("inbound") {
+        "I"
+    } else {
+        "O"
     }
 }
 
 #[component]
 fn RouteDetail(
     route: RouteSelection,
+    route_index: Option<Result<Arc<[api::search::SearchRoute]>, String>>,
     bus_routes: Vec<BusRoute>,
     all_kmb_routes: Vec<BusRoute>,
     favourites: Signal<Vec<Favourite>>,
@@ -1813,31 +1988,113 @@ fn RouteDetail(
         route_load_task.set(Some(task));
     }));
 
+    let mut map_task = use_signal(|| None::<Task>);
+    let mut projected_map_stops = use_signal(Vec::<super::map::MapStop>::new);
     let route_colour = route.colour().to_owned();
-    let route_for_map = route_stops;
-    use_effect(move || match route_for_map() {
-        Some(Ok(stops)) => {
-            let coordinates = stops
-                .iter()
-                .filter_map(|stop| Some([stop.lon?, stop.lat?]))
-                .collect::<Vec<_>>();
-            let map_stops = stops
-                .iter()
-                .filter_map(|stop| {
-                    Some(super::map::MapStop {
-                        id: stop.id.clone(),
-                        name: stop.name_tc.clone(),
-                        lat: stop.lat?,
-                        lon: stop.lon?,
-                    })
-                })
-                .collect::<Vec<_>>();
-            map::set_route(&coordinates, &route_colour);
-            map::set_stops(&map_stops);
-            map::fit(&coordinates);
+    let route_for_map = route.clone();
+    use_effect(use_reactive!(|(route_for_map, route_colour)| {
+        if let Some(previous) = map_task.write().take() {
+            previous.cancel();
         }
-        _ => map::clear(),
-    });
+        match route_stops() {
+            Some(Ok(stops)) => {
+                let map_stops = stops
+                    .iter()
+                    .filter_map(|stop| {
+                        Some(super::map::MapStop {
+                            id: stop.id.clone(),
+                            name: stop.name_tc.clone(),
+                            lat: stop.lat?,
+                            lon: stop.lon?,
+                            distance_along: None,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                map::set_stops(&map_stops);
+                projected_map_stops.set(map_stops.clone());
+
+                let fallback = map_stops
+                    .iter()
+                    .map(|stop| [stop.lon, stop.lat])
+                    .collect::<Vec<_>>();
+                let first_stop = map_stops.first().map(|stop| (stop.lat, stop.lon));
+                let route = route_for_map.clone();
+                let colour = route_colour.clone();
+                let mut projected_map_stops = projected_map_stops;
+                let task = spawn(async move {
+                    let shape = match &route {
+                        RouteSelection::Bus(bus) => {
+                            let operator = match bus.company {
+                                BusCompany::Kmb => "kmb",
+                                BusCompany::Ctb => "ctb",
+                            };
+                            api::shape::route_shape(
+                                operator,
+                                &bus.route,
+                                bus_direction_code(&bus.direction),
+                                first_stop,
+                            )
+                            .await
+                            .ok()
+                            .filter(|shape| shape.len() >= 2)
+                        }
+                        RouteSelection::Gmb(_) => None,
+                    };
+                    let coordinates = shape
+                        .as_ref()
+                        .map(|shape| {
+                            shape
+                                .iter()
+                                .map(|(lat, lon)| [*lon, *lat])
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or(fallback);
+                    let mut map_stops = map_stops;
+                    if let Some(shape) = shape {
+                        let distances = api::shape::cumulative_distances(&shape);
+                        let stop_coordinates = map_stops
+                            .iter()
+                            .map(|stop| (stop.lat, stop.lon))
+                            .collect::<Vec<_>>();
+                        for (stop, distance) in map_stops.iter_mut().zip(
+                            api::shape::project_stops_onto_shape(
+                                &shape,
+                                &distances,
+                                &stop_coordinates,
+                            ),
+                        ) {
+                            stop.distance_along = Some(distance);
+                        }
+                    }
+                    map::set_route(&coordinates, &colour);
+                    map::set_stops(&map_stops);
+                    map::fit(&coordinates);
+                    projected_map_stops.set(map_stops);
+                });
+                map_task.set(Some(task));
+            }
+            _ => {
+                projected_map_stops.set(Vec::new());
+                map::clear();
+            }
+        }
+    }));
+
+    let route_for_live_buses = route.clone();
+    use_effect(use_reactive!(|(route_for_live_buses, route_index)| {
+        let stops = projected_map_stops();
+        if let RouteSelection::Bus(bus) = &route_for_live_buses {
+            let agencies = live_tracker_agencies(&route_for_live_buses, route_index.as_ref());
+            map::set_live_buses(
+                &bus.route,
+                bus_direction_code(&bus.direction),
+                &agencies,
+                &stops,
+            );
+        } else {
+            map::set_live_buses("", "", &[], &stops);
+        }
+    }));
 
     let route_for_refresh = route.clone();
     use_effect(use_reactive!(|(route_for_refresh,)| {
@@ -3032,42 +3289,57 @@ mod tests {
 
     #[test]
     fn unified_search_merges_bus_and_gmb_routes_and_letters() {
-        let bus_route = |company, direction: &str, service_type: &str| BusRoute {
-            route: "1".to_owned(),
-            company,
-            direction: direction.to_owned(),
-            service_type: service_type.to_owned(),
-            origin: "尖沙咀".to_owned(),
-            destination: "竹園邨".to_owned(),
-            origin_en: String::new(),
-            destination_en: String::new(),
+        let route = |route: &str,
+                     operator: &'static str,
+                     direction: &str,
+                     service_type: &str,
+                     region: Option<&str>| {
+            crate::api::search::SearchRoute {
+                route: route.to_owned(),
+                operator,
+                operator_colour: "#000000",
+                origin: "尖沙咀".to_owned(),
+                destination: "竹園邨".to_owned(),
+                origin_en: "Tsim Sha Tsui".to_owned(),
+                destination_en: "Chuk Yuen".to_owned(),
+                joint_operator: None,
+                joint_operator_colour: None,
+                joint_direction: None,
+                direction: direction.to_owned(),
+                service_type: service_type.to_owned(),
+                route_id: None,
+                region: region.map(str::to_owned),
+            }
         };
-        let bus_routes = vec![
-            bus_route(BusCompany::Kmb, "I", "1"),
-            bus_route(BusCompany::Kmb, "O", "1"),
-            bus_route(BusCompany::Kmb, "O", "2"),
-            bus_route(BusCompany::Ctb, "I", ""),
-            bus_route(BusCompany::Ctb, "O", ""),
+        let routes = vec![
+            route("1", "KMB", "I", "1", None),
+            route("1", "KMB", "O", "1", None),
+            route("1", "KMB", "O", "2", None),
+            route("1", "CTB", "O", "1", None),
+            route("1", "GMB", "1", "", Some("HKI")),
+            route("1", "GMB", "2", "", Some("HKI")),
+            route("1", "GMB", "1", "", Some("KLN")),
+            route("14M", "GMB", "1", "", Some("HKI")),
         ];
-        let gmb_routes = vec![
+        let summaries = vec![
             RouteSummary {
                 route_code: "1".to_owned(),
-                route_id: String::new(),
+                route_id: "hki-1".to_owned(),
                 region: "HKI".to_owned(),
             },
             RouteSummary {
                 route_code: "1".to_owned(),
-                route_id: String::new(),
+                route_id: "kln-1".to_owned(),
                 region: "KLN".to_owned(),
             },
             RouteSummary {
                 route_code: "14M".to_owned(),
-                route_id: String::new(),
+                route_id: "hki-14m".to_owned(),
                 region: "HKI".to_owned(),
             },
         ];
 
-        let results = search_entries("1", SearchMode::All, &bus_routes, &gmb_routes);
+        let results = search_entries("1", SearchMode::All, &routes, &summaries);
         assert_eq!(results.len(), 6);
         assert_eq!(
             results
@@ -3089,8 +3361,8 @@ mod tests {
         assert!(results.iter().any(
             |entry| matches!(entry, SearchEntry::Gmb(route) if route.route_code == "1" && route.region == "HKI")
         ));
-        assert!(valid_route_letters("14", SearchMode::All, &bus_routes, &gmb_routes)
-            .contains(&'M'));
+        assert!(valid_route_letters("14", SearchMode::All, &routes).contains(&'M'));
+        assert!(valid_route_letters("14", SearchMode::Bus, &routes).is_empty());
     }
 
     #[test]

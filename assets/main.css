@@ -66,7 +66,7 @@ button:disabled {
   right: 0;
   bottom: auto;
   left: 0;
-  height: 53vh;
+  height: 57.5vh;
 }
 
 .maplibregl-map {
@@ -99,8 +99,8 @@ button:disabled {
 
 .home-map-watermark {
   position: absolute;
-  top: 47vh;
-  left: 20px;
+  top: calc(57.5vh - 86px);
+  left: 22px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -124,7 +124,7 @@ button:disabled {
 
 .home-locate {
   position: absolute;
-  top: 42vh;
+  top: 43vh;
   right: 18px;
   display: flex;
   width: 45px;
@@ -148,7 +148,7 @@ button:disabled {
 
 .mode-chips {
   position: absolute;
-  top: calc(53vh - 23px);
+  top: calc(57.5vh - 38px);
   right: 0;
   left: 0;
   display: flex;
@@ -167,17 +167,17 @@ button:disabled {
 .mode-chip {
   display: flex;
   min-width: 0;
-  height: 45px;
+  height: 42px;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  padding: 0 13px;
+  padding: 0 16px 0 14px;
   border: 1px solid rgba(255, 255, 255, 0.85);
   border-radius: 24px;
   background: #fff;
   color: #3a4143;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 400;
   letter-spacing: 0.01em;
   box-shadow: 0 3px 12px rgba(25, 31, 34, 0.16);
   white-space: nowrap;
@@ -196,8 +196,8 @@ button:disabled {
 
 .mode-icon {
   display: flex;
-  width: 27px;
-  height: 27px;
+  width: 23px;
+  height: 23px;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
@@ -206,8 +206,8 @@ button:disabled {
 
 .mode-icon .asset-image,
 .mode-icon .asset-mask-icon {
-  width: 17px;
-  height: 17px;
+  width: 20px;
+  height: 20px;
   color: currentColor;
 }
 
@@ -221,8 +221,8 @@ button:disabled {
 
 .mode-icon.mtr-mode .asset-image,
 .mode-icon.lrt-mode .asset-image {
-  width: 27px;
-  height: 27px;
+  width: 23px;
+  height: 23px;
 }
 
 .minibus-mode {
@@ -234,8 +234,8 @@ button:disabled {
 }
 
 .mode-chip .asset-image {
-  width: 17px;
-  height: 17px;
+  width: 23px;
+  height: 23px;
   flex: 0 0 auto;
   object-fit: contain;
 }
@@ -243,13 +243,13 @@ button:disabled {
 .home-actions {
   position: absolute;
   z-index: 20;
-  right: 24px;
-  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 12px);
-  left: 24px;
+  right: 26px;
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 23px);
+  left: 26px;
   display: grid;
-  grid-template-columns: 80px minmax(0, 1fr) 80px;
+  grid-template-columns: 68px minmax(0, 1fr) 68px;
   align-items: center;
-  gap: 0;
+  gap: 17px;
   pointer-events: auto;
 }
 
@@ -258,7 +258,7 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 80px;
+  height: 68px;
   border: 1px solid rgba(24, 34, 35, 0.06);
   background: linear-gradient(180deg, #fefefe 0%, #f2eeeb 100%);
   color: #1c292b;
@@ -278,7 +278,7 @@ button:disabled {
 }
 
 .round-action {
-  width: 80px;
+  width: 68px;
   border-radius: 50%;
 }
 
@@ -300,23 +300,30 @@ button:disabled {
 
 .round-action .asset-image,
 .round-action .asset-mask-icon,
-.search-pill .asset-image,
-.search-pill .asset-mask-icon,
 .map-tool .asset-image,
 .map-tool .asset-mask-icon,
 .sheet-icon .asset-image,
 .sheet-icon .asset-mask-icon {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
+}
+
+.search-pill .asset-image,
+.search-pill .asset-mask-icon {
+  width: 16px;
+  height: 16px;
 }
 
 .search-pill {
   justify-content: flex-start;
-  gap: 10px;
-  height: 80px;
-  margin: 0 -1px;
-  padding: 0 13px;
-  border-radius: 40px;
+  gap: 8px;
+  width: 167px;
+  max-width: 100%;
+  height: 68px;
+  justify-self: center;
+  margin: 0;
+  padding: 0 30px;
+  border-radius: 1000px;
   color: #626b6d;
   font-size: 17px;
   font-weight: 500;
@@ -329,7 +336,7 @@ button:disabled {
 .nearby-sheet {
   position: absolute;
   z-index: 4;
-  top: 53vh;
+  top: 57.5vh;
   right: 0;
   bottom: 0;
   left: 0;
@@ -337,7 +344,7 @@ button:disabled {
   flex-direction: column;
   overflow: hidden;
   padding: 0 0 calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 94px);
-  border-radius: 22px 22px 0 0;
+  border-radius: 24px 24px 0 0;
   background: #fff;
   box-shadow: 0 -3px 18px rgba(19, 33, 35, 0.1);
   pointer-events: auto;
@@ -460,7 +467,7 @@ button:disabled {
   grid-template-columns: 92px minmax(0, 1fr) 60px;
   align-items: center;
   gap: 8px;
-  padding: 0 20px 0 24px;
+  padding: 0 30px;
   border: 0;
   background: #fff;
   color: #101112;
@@ -476,7 +483,7 @@ button:disabled {
   position: absolute;
   right: 0;
   bottom: 0;
-  left: 35px;
+  left: 30px;
   height: 1px;
   background: rgba(0, 0, 0, 0.1);
   content: "";
@@ -486,7 +493,7 @@ button:disabled {
 .nearby-route-number {
   overflow: hidden;
   font-size: 40px;
-  font-weight: 750;
+  font-weight: 800;
   line-height: 1;
   text-overflow: ellipsis;
 }
@@ -504,7 +511,7 @@ button:disabled {
   gap: 5px;
   overflow: hidden;
   color: #777;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -574,13 +581,13 @@ button:disabled {
 
 .nearby-eta strong {
   font-size: 36px;
-  font-weight: 700;
+  font-weight: 800;
   line-height: 1;
 }
 
 .nearby-eta span {
   color: #888;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .nearby-eta .nearby-no-eta {
@@ -617,7 +624,7 @@ button:disabled {
 
 .nearby-scroll-top {
   position: absolute;
-  right: 25px;
+  right: 23px;
   bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 112px);
   display: flex;
   width: 44px;
@@ -729,6 +736,52 @@ button:disabled {
   animation: map-pin-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+.live-bus-marker {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  pointer-events: none;
+}
+
+.live-bus-pulse {
+  position: absolute;
+  inset: 1px;
+  border: 2px solid var(--live-bus-color);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--live-bus-color) 20%, transparent);
+  animation: live-bus-pulse 1.6s ease-out infinite;
+}
+
+.live-bus-badge {
+  position: absolute;
+  z-index: 1;
+  inset: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #fff;
+  border-radius: 9px;
+  box-shadow: 0 2px 7px rgba(18, 32, 34, 0.28);
+}
+
+.live-bus-badge img {
+  width: 18px;
+  height: 18px;
+  filter: brightness(0) invert(1);
+}
+
+@keyframes live-bus-pulse {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.75;
+  }
+
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
 .search-header {
   display: flex;
   flex: 0 0 auto;
@@ -737,7 +790,7 @@ button:disabled {
   height: 120px;
   min-height: 120px;
   padding: max(env(safe-area-inset-top, 0px), var(--sat, 0px)) 24px 0 20px;
-  border-bottom: 1px solid #dedede;
+  border-bottom: 1px solid #e0e0e0;
 }
 
 .back-button {
@@ -941,7 +994,7 @@ button:disabled {
 
 .route-keypad {
   flex: 0 0 auto;
-  padding: 4px 0 calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 18px);
+  padding: 4px 0 calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 70px);
   background: #fff;
 }
 
@@ -968,14 +1021,15 @@ button:disabled {
 
 .keypad-digits {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;
   margin: 0 36px;
+  transform: translateX(-9px);
 }
 
 .keypad-digits button {
-  height: 64px;
-  min-height: 64px;
+  height: 63px;
+  min-height: 63px;
   border-radius: 0;
   background: transparent;
   color: #111;

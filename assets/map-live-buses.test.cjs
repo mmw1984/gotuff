@@ -5,7 +5,7 @@ const { test } = require('node:test');
 
 const context = { window: {} };
 runInNewContext(readFileSync(`${__dirname}/map-live-buses.js`, 'utf8'), context);
-const { interpolatePosition } = context.window.hkMapLiveBuses;
+const { advancedProgress, interpolatePosition } = context.window.hkMapLiveBuses;
 
 const sampleBus = {
   id: 'uuid',
@@ -55,4 +55,35 @@ test('falls back to straight-line interpolation when the route line is unavailab
   const position = interpolatePosition(sampleBus, sampleStops, []);
   assert.ok(Math.abs(position[0] - 114.163) < 0.000001);
   assert.ok(Math.abs(position[1] - 22.3) < 0.000001);
+});
+
+test('uses projected stop distances to follow the route geometry', () => {
+  const stops = [
+    { ...sampleStops[0], distance_along: 0 },
+    { ...sampleStops[1], distance_along: 10300 },
+  ];
+  const route = [
+    [114.1, 22.3],
+    [114.15, 22.3],
+    [114.2, 22.3],
+  ];
+  const position = interpolatePosition(
+    { ...sampleBus, progress: 0.5 },
+    stops,
+    route,
+  );
+  assert.ok(Math.abs(position[0] - 114.15) < 0.001);
+  assert.ok(Math.abs(position[1] - 22.3) < 0.000001);
+});
+
+test('advances bus progress smoothly between tracker updates', () => {
+  const bus = {
+    ...sampleBus,
+    progress: 0.25,
+    departure_time_from_last_stop: 100,
+    predicted_arrival_at_next_stop: 200,
+    _received_at: 100,
+  };
+  assert.equal(advancedProgress(bus, 130), 0.55);
+  assert.equal(advancedProgress(bus, 300), 1);
 });

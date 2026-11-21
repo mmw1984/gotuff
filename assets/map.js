@@ -15,6 +15,13 @@
   let selectedMarker = null;
   let userMarker = null;
   let userLocation = [114.1722, 22.2976];
+  let liveConfig = null;
+  let liveSockets = new Map();
+  let liveBuses = new Map();
+  let liveMarkers = new Map();
+  let liveRetries = new Map();
+  let liveRetryTimers = new Map();
+  let liveAnimationFrame = null;
 
   function pointFeature(item) {
     return {
@@ -29,6 +36,10 @@
         colour: String(item.colour || "#0053B9"),
         label: String(item.label || ""),
         name: String(item.name || ""),
+        distanceAlong:
+          item.distance_along === null || item.distance_along === undefined
+            ? null
+            : Number(item.distance_along),
       },
     };
   }
@@ -153,6 +164,215 @@
     })
       .setLngLat(userLocation)
       .addTo(map);
+  }
+
+  function removeLiveMarker(key) {
+    const liveMarker = liveMarkers.get(key);
+    if (!liveMarker) return;
+    liveMarker.marker.remove();
+    liveMarkers.delete(key);
+  }
+
+  function addLiveMarker(key, agency, coordinates) {
+    const element = document.createElement("div");
+    element.className = "live-bus-marker";
+    const colour = agency === "ctb" ? "#0053B9" : "#EF4444";
+    element.style.setProperty("--live-bus-color", colour);
+    element.style.zIndex = "15";
+    const pulse = document.createElement("span");
+    pulse.className = "live-bus-pulse";
+    const badge = document.createElement("span");
+    badge.className = "live-bus-badge";
+    badge.style.backgroundColor = colour;
+    const image = document.createElement("img");
+    image.src = markerIcons.liveBus;
+    image.alt = "";
+    image.width = 18;
+    image.height = 18;
+    badge.appendChild(image);
+    element.append(pulse, badge);
+    const marker = new maplibregl.Marker({
+      element,
+      anchor: "center",
+      offset: [0, 0],
+    })
+      .setLngLat(coordinates)
+      .addTo(map);
+    liveMarkers.set(key, { marker, element });
+  }
+
+  function updateLiveBusPositions() {
+    if (!liveConfig || !loaded) {
+      liveAnimationFrame = null;
+      return;
+    }
+    const now = Date.now() / 1000;
+    const routeCoordinates =
+      route.features[0]?.geometry?.coordinates || [];
+    for (const [key, bus] of liveBuses) {
+      const lastSeen = Number(bus.last_seen_timestamp);
+      if (!Number.isFinite(lastSeen) || now - lastSeen > 180) {
+        liveBuses.delete(key);
+        removeLiveMarker(key);
+        continue;
+      }
+      const position = window.hkMapLiveBuses?.interpolatePosition(
+        bus,
+        liveConfig.stops,
+        routeCoordinates,
+      );
+      if (!position) {
+        removeLiveMarker(key);
+        continue;
+      }
+      const current = liveMarkers.get(key);
+      if (current) current.marker.setLngLat(position);
+      else addLiveMarker(key, bus._agency, position);
+    }
+    liveAnimationFrame = window.requestAnimationFrame(updateLiveBusPositions);
+  }
+
+  function scheduleLiveAnimation() {
+    if (!loaded || !liveConfig || liveAnimationFrame !== null) return;
+    liveAnimationFrame = window.requestAnimationFrame(updateLiveBusPositions);
+  }
+
+  function scheduleLiveReconnect(agency) {
+    if (
+      !liveConfig ||
+      !liveConfig.agencies.includes(agency) ||
+      liveRetryTimers.has(agency)
+    ) {
+      return;
+    }
+    const retries = liveRetries.get(agency) || 0;
+    if (retries >= 5) return;
+    liveRetries.set(agency, retries + 1);
+    const timer = window.setTimeout(() => {
+      liveRetryTimers.delete(agency);
+      connectLiveSocket(agency);
+    }, 3000);
+    liveRetryTimers.set(agency, timer);
+  }
+
+  function handleLiveMessage(agency, event) {
+    if (!liveConfig) return;
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(message.active_buses)) return;
+    const now = Date.now() / 1000;
+    const seen = new Set();
+    for (const bus of message.active_buses) {
+      if (
+        String(bus.route || "").toUpperCase() !== liveConfig.route ||
+        String(bus.bound || "").toUpperCase() !== liveConfig.direction
+      ) {
+        continue;
+      }
+      const lastSeen = Number(bus.last_seen_timestamp);
+      if (!Number.isFinite(lastSeen) || now - lastSeen > 180) continue;
+      const key = `${agency}:${String(bus.id || "")}`;
+      seen.add(key);
+      liveBuses.set(key, {
+        ...bus,
+        _agency: agency,
+        _received_at: now,
+      });
+    }
+    for (const [key, bus] of liveBuses) {
+      if (bus._agency === agency && !seen.has(key)) {
+        liveBuses.delete(key);
+        removeLiveMarker(key);
+      }
+    }
+    scheduleLiveAnimation();
+  }
+
+  function connectLiveSocket(agency) {
+    if (!liveConfig || !liveConfig.agencies.includes(agency)) return;
+    let socket;
+    try {
+      socket = new WebSocket(
+        `wss://kowloon.justusewheels.com/ws/route/${agency}/${encodeURIComponent(liveConfig.route)}`,
+      );
+    } catch {
+      scheduleLiveReconnect(agency);
+      return;
+    }
+    liveSockets.set(agency, socket);
+    socket.onmessage = (event) => {
+      if (liveSockets.get(agency) === socket) {
+        handleLiveMessage(agency, event);
+      }
+    };
+    socket.onclose = () => {
+      if (liveSockets.get(agency) === socket) {
+        liveSockets.delete(agency);
+        scheduleLiveReconnect(agency);
+      }
+    };
+    socket.onerror = () => socket.close();
+  }
+
+  function clearLiveBuses() {
+    liveConfig = null;
+    if (liveAnimationFrame !== null) {
+      window.cancelAnimationFrame(liveAnimationFrame);
+      liveAnimationFrame = null;
+    }
+    for (const timer of liveRetryTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    liveRetryTimers.clear();
+    for (const socket of liveSockets.values()) {
+      socket.onclose = null;
+      socket.onerror = null;
+      try {
+        socket.close();
+      } catch {
+        // A failed tracker socket should never block route navigation.
+      }
+    }
+    liveSockets.clear();
+    liveBuses.clear();
+    for (const key of liveMarkers.keys()) removeLiveMarker(key);
+    liveRetries.clear();
+  }
+
+  function setLiveBuses(config) {
+    const agencies = Array.isArray(config?.agencies)
+      ? [...new Set(config.agencies.filter((agency) => agency === "kmb" || agency === "ctb"))]
+      : [];
+    const next = {
+      route: String(config?.route || "").toUpperCase(),
+      direction: String(config?.direction || "").toUpperCase(),
+      agencies,
+      stops: Array.isArray(config?.stops) ? config.stops : [],
+    };
+    if (!next.route || !["I", "O"].includes(next.direction) || !agencies.length) {
+      clearLiveBuses();
+      return;
+    }
+    const unchanged =
+      liveConfig &&
+      liveConfig.route === next.route &&
+      liveConfig.direction === next.direction &&
+      liveConfig.agencies.join(",") === next.agencies.join(",");
+    if (unchanged) {
+      liveConfig = next;
+      scheduleLiveAnimation();
+      return;
+    }
+    clearLiveBuses();
+    liveConfig = next;
+    for (const agency of agencies) {
+      connectLiveSocket(agency);
+    }
+    scheduleLiveAnimation();
   }
 
   function addLayers() {
@@ -301,6 +521,7 @@
           renderUserMarker();
           if (pendingFit) fitCoordinates(pendingFit);
           if (selectedStop !== null) window.hkMap.selectStop(selectedStop);
+          scheduleLiveAnimation();
           signalMapReady();
         });
       } catch (error) {
@@ -342,6 +563,9 @@
         renderSelectedMarker();
       }
     },
+    setLiveBuses(config) {
+      setLiveBuses(config);
+    },
     selectStop(id) {
       selectedStop = id === null || id === undefined ? null : String(id);
       if (loaded) {
@@ -376,6 +600,7 @@
       }
     },
     clear() {
+      clearLiveBuses();
       pins = EMPTY;
       stops = EMPTY;
       route = EMPTY;

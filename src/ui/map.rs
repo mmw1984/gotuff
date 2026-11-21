@@ -32,6 +32,8 @@ pub struct MapStop {
     pub name: String,
     pub lat: f64,
     pub lon: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_along: Option<f64>,
 }
 
 #[component]
@@ -40,6 +42,7 @@ pub fn MapView(on_event: EventHandler<MapEvent>) -> Element {
         let marker_icons = serde_json::json!({
             "stopDot": asset!("/assets/icons/stop-dot.svg").to_string(),
             "busStop": asset!("/assets/icons/bus-stop.svg").to_string(),
+            "liveBus": asset!("/assets/icons/chip-bus.svg").to_string(),
             "userLocation": asset!("/assets/icons/user-location.svg").to_string(),
         });
         let marker_icons = serde_json::to_string(&marker_icons)
