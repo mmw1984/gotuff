@@ -390,6 +390,7 @@ fn fare_journey_options_fastest_and_cheapest_differ() {
         fare: [(Passenger::Adult, 500)].into(),
     });
     rules.rail_fares.push(RailFare {
+        cash_fare: None,
         operator: Operator::Mtr,
         from_stop_id: "A".into(),
         to_stop_id: "B".into(),
@@ -414,4 +415,83 @@ fn fare_journey_options_fastest_and_cheapest_differ() {
         &network,
     );
     assert!(same.same);
+}
+
+#[test]
+fn fare_published_cash_tariff_and_data_driven_joyyou_percentage() {
+    let mut rules = flat_rules();
+    let trip = itinerary(vec![ride(Operator::Kmb, "1A", "A", "B")]);
+    rules.concession_caps[0].above = Some(PercentageCap {
+        threshold_cents: 1000,
+        basis_points: 2000,
+        round_to_cents: 10,
+    });
+    let elderly = FareContext {
+        passenger: Passenger::Elderly,
+        ..context()
+    };
+    for (fare, payable) in [(190, 190), (1000, 200), (1060, 210), (1280, 260)] {
+        rules.flat_fares[0].fare.insert(Passenger::Adult, fare);
+        assert_eq!(
+            rules
+                .price(&trip, &elderly, &Network::default())
+                .total_cents,
+            payable
+        );
+    }
+    let rail = itinerary(vec![ride(Operator::Mtr, "TWL", "TST", "CEN")]);
+    rules
+        .rail_fares
+        .iter_mut()
+        .find(|fare| fare.from_stop_id == "TST" && fare.to_stop_id == "CEN")
+        .unwrap()
+        .cash_fare = Some([(Passenger::Adult, 1500)].into());
+    assert_eq!(
+        rules
+            .price(&rail, &context(), &Network::default())
+            .total_cents,
+        1200
+    );
+    assert_eq!(
+        rules
+            .price(
+                &rail,
+                &FareContext {
+                    payment: Payment::Cash,
+                    ..context()
+                },
+                &Network::default()
+            )
+            .total_cents,
+        1500
+    );
+    rules.concession_caps[0]
+        .above
+        .as_mut()
+        .unwrap()
+        .round_to_cents = 0;
+    assert!(FareRules::from_json(&serde_json::to_vec(&rules).unwrap()).is_err());
+}
+
+#[test]
+fn fare_passenger_restriction_preserves_rule_provenance() {
+    let mut rules = flat_rules();
+    rules.interchange_rules.truncate(1);
+    rules.interchange_rules[0].passengers = Some(vec![Passenger::Adult]);
+    rules.interchange_rules[0].source = Some("https://example.com/tariff".into());
+    let rules = FareRules::from_json(&serde_json::to_vec(&rules).unwrap()).unwrap();
+    assert_eq!(
+        rules.interchange_rules[0].source.as_deref(),
+        Some("https://example.com/tariff")
+    );
+    let student = FareContext {
+        passenger: Passenger::Student,
+        ..context()
+    };
+    assert_eq!(
+        rules
+            .price(&pair(), &student, &Network::default())
+            .total_cents,
+        1300
+    );
 }

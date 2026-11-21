@@ -1,0 +1,18 @@
+{
+  "schema_version":1,
+  "version":"curated-subset-2026-11-21",
+  "valid_from":"2026-11-21",
+  "rail_merge":[
+    {"id":"mtr-in-station","operator":"Mtr","max_gap_minutes":3,"stop_pairs":[]},
+    {"id":"lr-interchange","operator":"LightRail","max_gap_minutes":3,"stop_pairs":[]},
+    {"id":"mtr-cen-hok","operator":"Mtr","max_gap_minutes":30,"stop_pairs":[["CEN","HOK"],["HOK","CEN"]]},
+    {"id":"mtr-tst-ets","operator":"Mtr","max_gap_minutes":30,"stop_pairs":[["TST","ETS"],["ETS","TST"]]}
+  ],
+  "concession_caps":[
+    {"id":"joyyou-2026-covered-buses","passenger":"Elderly","operators":["Kmb","Gmb","Nlb","MtrBus"],"requires_octopus":true,"cents":200,"above":{"threshold_cents":1000,"basis_points":2000,"round_to_cents":10},"source":"https://www.lwb.gov.hk/en/highlights/fare_concession/"}
+  ],
+  "interchange_rules":[
+    {"id":"ctb969b-kmb934-935","name_tc":"城巴969B轉九巴934/935","name_en":"Citybus 969B to KMB 934/935","source":"https://www.citybus.com.hk/concession/en/route/969B","passengers":["Adult"],"first":{"operators":["Citybus"],"routes":["969B"]},"second":{"operators":["Kmb"],"routes":["934","935"]},"max_gap_minutes":150,"requires_octopus":true,"at":{"StopIds":["911"]},"discount":{"AmountOff":500}},
+    {"id":"ctb969b-kmb960-961-968-978","name_tc":"城巴969B轉九巴西隧線","name_en":"Citybus 969B to KMB Western Harbour routes","source":"https://www.citybus.com.hk/concession/en/route/969B","passengers":["Adult"],"first":{"operators":["Citybus"],"routes":["969B"]},"second":{"operators":["Kmb"],"routes":["960","960C","960P","960S","960X","961","961P","968","968A","968X","978","978A","978B"]},"max_gap_minutes":150,"requires_octopus":true,"at":{"StopIds":["911"]},"discount":{"AmountOff":500}}
+  ]
+}

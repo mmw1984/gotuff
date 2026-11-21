@@ -17,6 +17,7 @@
 //! estimates.
 
 pub mod fare;
+pub mod pack;
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -60,15 +61,35 @@ pub enum Operator {
     Gmb,
     Mtr,
     LightRail,
+    Nlb,
+    Tram,
+    Ferry,
+    LongWin,
+    JointBus,
+    MtrBus,
+    DiscoveryBay,
+    ParkIsland,
+    CrossBoundary,
+    PeakTram,
 }
 
 impl Operator {
     fn ride_seconds(self, metres: f64) -> u32 {
         let (kilometres_per_hour, dwell_seconds) = match self {
-            Self::Kmb | Self::Citybus => (24.0, 25.0),
+            Self::Kmb
+            | Self::Citybus
+            | Self::Nlb
+            | Self::LongWin
+            | Self::JointBus
+            | Self::MtrBus
+            | Self::DiscoveryBay
+            | Self::ParkIsland
+            | Self::CrossBoundary => (24.0, 25.0),
             Self::Gmb => (28.0, 15.0),
             Self::Mtr => (52.0, 30.0),
             Self::LightRail => (30.0, 20.0),
+            Self::Tram | Self::PeakTram => (14.0, 20.0),
+            Self::Ferry => (25.0, 120.0),
         };
         (metres / (kilometres_per_hour / 3.6) + dwell_seconds).ceil() as u32
     }

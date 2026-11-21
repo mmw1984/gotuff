@@ -9,6 +9,13 @@ use sha2::{Digest, Sha256};
 
 use crate::{Coordinates, Itinerary, JourneyGraph, Leg, Network, Operator, Stop};
 
+pub fn verify_ed25519(bytes: &[u8], signature: &[u8], public_key: &[u8; 32]) -> Result<(), String> {
+    let key = VerifyingKey::from_bytes(public_key).map_err(|error| error.to_string())?;
+    let signature = Signature::from_slice(signature).map_err(|error| error.to_string())?;
+    key.verify_strict(bytes, &signature)
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Passenger {
     Adult,
@@ -61,6 +68,8 @@ pub struct RailFare {
     pub from_stop_id: String,
     pub to_stop_id: String,
     pub fare: Fares,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cash_fare: Option<Fares>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +79,32 @@ pub struct ConcessionCap {
     pub operators: Vec<Operator>,
     pub requires_octopus: bool,
     pub cents: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<PercentageCap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PercentageCap {
+    pub threshold_cents: u32,
+    pub basis_points: u16,
+    pub round_to_cents: u16,
+}
+
+impl ConcessionCap {
+    fn limit(&self, fare: u32) -> u32 {
+        if let Some(rule) = &self.above {
+            if fare > rule.threshold_cents && rule.round_to_cents > 0 {
+                let unit = u64::from(rule.round_to_cents);
+                let divisor = 10_000 * unit;
+                return ((u64::from(fare) * u64::from(rule.basis_points) + divisor / 2) / divisor
+                    * unit)
+                    .min(u64::from(fare)) as u32;
+            }
+        }
+        fare.min(self.cents)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +192,10 @@ pub struct InterchangeRule {
     pub id: String,
     pub name_tc: String,
     pub name_en: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passengers: Option<Vec<Passenger>>,
     pub first: LegSelector,
     pub second: LegSelector,
     pub max_gap_minutes: f32,
@@ -220,7 +259,11 @@ impl FareRules {
             return Err("Unsupported fare schema or empty version".into());
         }
         let valid_gap = |gap: f32| gap.is_finite() && gap >= 0.0;
-        if rules.rail_merge.iter().any(|rule| {
+        if rules.concession_caps.iter().any(|cap| {
+            cap.above
+                .as_ref()
+                .is_some_and(|rule| rule.basis_points > 10_000 || rule.round_to_cents == 0)
+        }) || rules.rail_merge.iter().any(|rule| {
             !matches!(rule.operator, Operator::Mtr | Operator::LightRail)
                 || !valid_gap(rule.max_gap_minutes)
         }) || rules.interchange_rules.iter().any(|rule| {
@@ -240,10 +283,7 @@ impl FareRules {
         signature: &[u8],
         public_key: &[u8; 32],
     ) -> Result<Self, String> {
-        let key = VerifyingKey::from_bytes(public_key).map_err(|error| error.to_string())?;
-        let signature = Signature::from_slice(signature).map_err(|error| error.to_string())?;
-        key.verify_strict(bytes, &signature)
-            .map_err(|error| error.to_string())?;
+        verify_ed25519(bytes, signature, public_key)?;
         Self::from_json(bytes)
     }
 
@@ -268,7 +308,13 @@ impl FareRules {
                         && fare.from_stop_id == ride.from.id
                         && fare.to_stop_id == ride.to.id
                 })
-                .and_then(|fare| Self::fare(&fare.fare, context.passenger));
+                .and_then(|fare| match context.payment {
+                    Payment::Cash => Self::fare(
+                        fare.cash_fare.as_ref().unwrap_or(&fare.fare),
+                        context.passenger,
+                    ),
+                    Payment::Octopus => Self::fare(&fare.fare, context.passenger),
+                });
         }
         if let Some(table) = self.section_fares.iter().find(|table| {
             table.operator == ride.operator
@@ -397,9 +443,9 @@ impl FareRules {
                 if cap.passenger == context.passenger
                     && cap.operators.contains(&ride.operator)
                     && (!cap.requires_octopus || context.payment == Payment::Octopus)
-                    && capped.is_some_and(|fare| fare > cap.cents)
+                    && capped.is_some_and(|fare| fare > cap.limit(fare))
                 {
-                    capped = Some(cap.cents);
+                    capped = capped.map(|fare| cap.limit(fare));
                     cap_ids.push(cap.id.clone());
                 }
             }
@@ -413,6 +459,10 @@ impl FareRules {
                 ) {
                     for rule in &self.interchange_rules {
                         if ride.gap <= rule.max_gap_minutes
+                            && rule
+                                .passengers
+                                .as_ref()
+                                .is_none_or(|passengers| passengers.contains(&context.passenger))
                             && (!rule.requires_octopus || context.payment == Payment::Octopus)
                             && rule.first.matches(previous)
                             && rule.second.matches(ride)

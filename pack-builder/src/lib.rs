@@ -1,0 +1,682 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Read, Seek};
+use std::path::Path;
+
+use chrono::{Datelike, Days, NaiveDate};
+use hk_planner::fare::{
+    FareRules, Fares, FlatFare, Passenger, RailFare, SectionFare, SectionOverride,
+};
+use hk_planner::pack::{Calendar, Headway, ServiceDays};
+use hk_planner::{Coordinates, Network, Operator, RoutePattern, Stop};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use zip::ZipArchive;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+fn error(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn rows<T: DeserializeOwned>(reader: impl Read) -> Result<Vec<T>> {
+    csv::Reader::from_reader(reader)
+        .deserialize()
+        .map(|row| row.map_err(error))
+        .collect()
+}
+
+fn zip_rows<T: DeserializeOwned>(
+    zip: &mut ZipArchive<impl Read + Seek>,
+    name: &str,
+) -> Result<Vec<T>> {
+    rows(zip.by_name(name).map_err(error)?)
+}
+
+#[derive(Deserialize)]
+struct GStop {
+    stop_id: String,
+    stop_name: String,
+    stop_lat: f64,
+    stop_lon: f64,
+}
+#[derive(Deserialize)]
+struct GRoute {
+    route_id: String,
+    agency_id: String,
+    route_short_name: String,
+}
+#[derive(Deserialize)]
+struct Trip {
+    route_id: String,
+    service_id: String,
+    trip_id: String,
+}
+#[derive(Deserialize)]
+struct Visit {
+    trip_id: String,
+    arrival_time: String,
+    departure_time: String,
+    stop_id: String,
+    stop_sequence: u32,
+}
+#[derive(Deserialize)]
+struct Frequency {
+    trip_id: String,
+    start_time: String,
+    end_time: String,
+    headway_secs: u32,
+}
+#[derive(Deserialize)]
+struct GCalendar {
+    service_id: String,
+    monday: u8,
+    tuesday: u8,
+    wednesday: u8,
+    thursday: u8,
+    friday: u8,
+    saturday: u8,
+    sunday: u8,
+    start_date: String,
+    end_date: String,
+}
+#[derive(Deserialize)]
+struct Exception {
+    service_id: String,
+    date: String,
+    exception_type: u8,
+}
+
+pub struct Built {
+    pub network: Network,
+    pub segments: Vec<Vec<u16>>,
+    pub headways: Vec<Headway>,
+    pub calendar: Calendar,
+    pattern_sources: Vec<(String, String)>,
+}
+
+fn operator(agency: &str) -> Result<Operator> {
+    Ok(match agency {
+        "KMB" => Operator::Kmb,
+        "CTB" => Operator::Citybus,
+        "GMB" => Operator::Gmb,
+        "LWB" => Operator::LongWin,
+        "KMB+CTB" | "LWB+CTB" => Operator::JointBus,
+        "NLB" => Operator::Nlb,
+        "LRTFeeder" => Operator::MtrBus,
+        "TRAM" => Operator::Tram,
+        "FERRY" => Operator::Ferry,
+        "PTRAM" => Operator::PeakTram,
+        "DB" => Operator::DiscoveryBay,
+        "PI" => Operator::ParkIsland,
+        "XB" => Operator::CrossBoundary,
+        _ => return Err(format!("Unsupported GTFS agency {agency}")),
+    })
+}
+
+pub fn time_seconds(value: &str) -> Result<u32> {
+    let parts = value
+        .split(':')
+        .map(|part| part.parse::<u32>().map_err(error))
+        .collect::<Result<Vec<_>>>()?;
+    if parts.len() != 3 || parts[1] >= 60 || parts[2] >= 60 {
+        return Err(format!("Invalid GTFS time {value}"));
+    }
+    parts[0]
+        .checked_mul(3600)
+        .and_then(|v| v.checked_add(parts[1] * 60 + parts[2]))
+        .ok_or_else(|| "Time overflow".into())
+}
+fn minute(value: &str) -> Result<u16> {
+    (time_seconds(value)? / 60).try_into().map_err(error)
+}
+fn gtfs_date(value: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(value, "%Y%m%d").map_err(error)
+}
+
+pub fn build_gtfs(
+    en: impl Read + Seek,
+    tc: Option<impl Read + Seek>,
+    start: NaiveDate,
+    n_days: u16,
+) -> Result<Built> {
+    let mut zip = ZipArchive::new(en).map_err(error)?;
+    let stops: BTreeMap<_, _> = zip_rows::<GStop>(&mut zip, "stops.txt")?
+        .into_iter()
+        .map(|stop| (stop.stop_id.clone(), stop))
+        .collect();
+    let chinese: HashMap<_, _> = if let Some(tc) = tc {
+        zip_rows::<GStop>(&mut ZipArchive::new(tc).map_err(error)?, "stops.txt")?
+            .into_iter()
+            .map(|stop| (stop.stop_id, stop.stop_name))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let routes: BTreeMap<_, _> = zip_rows::<GRoute>(&mut zip, "routes.txt")?
+        .into_iter()
+        .map(|route| (route.route_id.clone(), route))
+        .collect();
+    let trips = zip_rows::<Trip>(&mut zip, "trips.txt")?;
+    let mut visits: HashMap<String, Vec<Visit>> = HashMap::new();
+    for visit in zip_rows::<Visit>(&mut zip, "stop_times.txt")? {
+        visits.entry(visit.trip_id.clone()).or_default().push(visit);
+    }
+    for rows in visits.values_mut() {
+        rows.sort_by_key(|row| row.stop_sequence);
+    }
+    let calendars = zip_rows::<GCalendar>(&mut zip, "calendar.txt")?;
+    let exceptions = zip_rows::<Exception>(&mut zip, "calendar_dates.txt")?;
+    let mut service_ids: BTreeSet<String> =
+        trips.iter().map(|trip| trip.service_id.clone()).collect();
+    service_ids.extend(
+        exceptions
+            .iter()
+            .map(|exception| exception.service_id.clone()),
+    );
+    let service_indices: HashMap<_, _> = service_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.clone(), i as u32))
+        .collect();
+    let mut calendar = Calendar {
+        start,
+        n_days,
+        services: service_ids
+            .into_iter()
+            .map(|id| ServiceDays {
+                id,
+                days: vec![0; usize::from(n_days).div_ceil(8)],
+            })
+            .collect(),
+    };
+    for row in calendars {
+        let Some(index) = service_indices.get(&row.service_id) else {
+            continue;
+        };
+        let first = gtfs_date(&row.start_date)?;
+        let last = gtfs_date(&row.end_date)?;
+        let weekdays = [
+            row.monday,
+            row.tuesday,
+            row.wednesday,
+            row.thursday,
+            row.friday,
+            row.saturday,
+            row.sunday,
+        ];
+        for day in 0..n_days {
+            let date = start
+                .checked_add_days(Days::new(u64::from(day)))
+                .ok_or("Calendar overflow")?;
+            if date >= first
+                && date <= last
+                && weekdays[date.weekday().num_days_from_monday() as usize] == 1
+            {
+                calendar.services[*index as usize].days[usize::from(day) / 8] |= 1 << (day % 8);
+            }
+        }
+    }
+    for row in exceptions {
+        let day = gtfs_date(&row.date)?
+            .signed_duration_since(start)
+            .num_days();
+        if day < 0 || day >= i64::from(n_days) {
+            continue;
+        }
+        let bits = &mut calendar.services[service_indices[&row.service_id] as usize].days
+            [day as usize / 8];
+        match row.exception_type {
+            1 => *bits |= 1 << (day % 8),
+            2 => *bits &= !(1 << (day % 8)),
+            _ => return Err("Unknown calendar exception".into()),
+        }
+    }
+    let mut network = Network::default();
+    let mut segments = Vec::new();
+    let mut pattern_sources = Vec::new();
+    let mut patterns = BTreeMap::new();
+    let mut trip_patterns = HashMap::new();
+    let mut used_stops = HashSet::new();
+    let frequencies = zip_rows::<Frequency>(&mut zip, "frequencies.txt")?;
+    let frequency_trips: HashSet<_> = frequencies.iter().map(|row| row.trip_id.as_str()).collect();
+    let mut headways = Vec::new();
+    for trip in &trips {
+        let route = routes.get(&trip.route_id).ok_or("Unresolved trip route")?;
+        let operator = operator(&route.agency_id)?;
+        let visits = visits.get(&trip.trip_id).ok_or("Trip has no stop visits")?;
+        let direction = trip
+            .trip_id
+            .split('-')
+            .nth(1)
+            .ok_or("TD trip has no direction component")?
+            .to_owned();
+        let ids: Vec<_> = visits.iter().map(|row| row.stop_id.clone()).collect();
+        let key = (trip.route_id.clone(), direction.clone(), ids.clone());
+        let pattern = if let Some(pattern) = patterns.get(&key) {
+            *pattern
+        } else {
+            let index = network.routes.len() as u32;
+            let mut seconds = vec![0; ids.len()];
+            for (i, pair) in visits.windows(2).enumerate() {
+                if !pair[0].departure_time.is_empty() && !pair[1].arrival_time.is_empty() {
+                    let from = time_seconds(&pair[0].departure_time)?;
+                    let to = time_seconds(&pair[1].arrival_time)?;
+                    seconds[i] = to
+                        .checked_sub(from)
+                        .and_then(|seconds| seconds.try_into().ok())
+                        .unwrap_or(0);
+                }
+            }
+            segments.push(seconds);
+            pattern_sources.push((trip.route_id.clone(), direction.clone()));
+            network.routes.push(RoutePattern {
+                operator,
+                route: route.route_short_name.clone(),
+                variant: format!("td:{}:{}:{}", trip.route_id, direction, index),
+                stop_ids: ids.clone(),
+            });
+            patterns.insert(key, index);
+            for id in ids {
+                if used_stops.insert((operator, id.clone())) {
+                    let stop = stops
+                        .get(&id)
+                        .ok_or_else(|| format!("Missing GTFS stop {id}"))?;
+                    network.stops.push(Stop {
+                        operator,
+                        id: id.clone(),
+                        name_en: stop.stop_name.clone(),
+                        name_tc: chinese.get(&id).cloned().unwrap_or_default(),
+                        coordinates: Coordinates {
+                            lat: stop.stop_lat,
+                            lon: stop.stop_lon,
+                        },
+                    });
+                }
+            }
+            index
+        };
+        trip_patterns.insert(
+            trip.trip_id.clone(),
+            (pattern, service_indices[&trip.service_id]),
+        );
+        if !frequency_trips.contains(trip.trip_id.as_str()) {
+            let departure = minute(&visits[0].departure_time)?;
+            headways.push(Headway {
+                pattern,
+                service: service_indices[&trip.service_id],
+                start_minute: departure,
+                end_minute: departure,
+                headway_seconds: 0,
+            });
+        }
+    }
+    for row in frequencies {
+        let (pattern, service) = *trip_patterns
+            .get(&row.trip_id)
+            .ok_or("Frequency references missing trip")?;
+        if row.headway_secs == 0 {
+            return Err("Frequency headway must be positive".into());
+        }
+        headways.push(Headway {
+            pattern,
+            service,
+            start_minute: minute(&row.start_time)?,
+            end_minute: minute(&row.end_time)?,
+            headway_seconds: row.headway_secs,
+        });
+    }
+    headways.sort_by_key(|row| {
+        (
+            row.pattern,
+            row.service,
+            row.start_minute,
+            row.end_minute,
+            row.headway_seconds,
+        )
+    });
+    headways.dedup();
+    Ok(Built {
+        network,
+        segments,
+        headways,
+        calendar,
+        pattern_sources,
+    })
+}
+
+#[derive(Deserialize)]
+struct Attribute {
+    fare_id: String,
+    price: String,
+    currency_type: String,
+}
+#[derive(Deserialize)]
+struct GRule {
+    fare_id: String,
+    route_id: String,
+    origin_id: String,
+    destination_id: String,
+}
+
+type IndexedFares = HashMap<(usize, usize), (String, String, u32)>;
+
+pub fn cents(value: &str) -> Result<u32> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.len() > 2 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("Invalid money {value}"));
+    }
+    let whole = whole.parse::<u32>().map_err(error)?;
+    let fraction = format!("{fraction:0<2}").parse::<u32>().map_err(error)?;
+    whole
+        .checked_mul(100)
+        .and_then(|whole| whole.checked_add(fraction))
+        .ok_or_else(|| "Money overflow".into())
+}
+fn adult(cents: u32) -> Fares {
+    [(Passenger::Adult, cents)].into()
+}
+
+pub fn gtfs_fares(en: impl Read + Seek, built: &Built, start: NaiveDate) -> Result<FareRules> {
+    let mut zip = ZipArchive::new(en).map_err(error)?;
+    let mut attributes = HashMap::new();
+    for row in zip_rows::<Attribute>(&mut zip, "fare_attributes.txt")? {
+        if row.currency_type != "HKD" {
+            return Err("Non-HKD fare in TD feed".into());
+        }
+        attributes.insert(row.fare_id, cents(&row.price)?);
+    }
+    let mut fares: HashMap<(String, String), IndexedFares> = HashMap::new();
+    for row in zip_rows::<GRule>(&mut zip, "fare_rules.txt")? {
+        let parts: Vec<_> = row.fare_id.split('-').collect();
+        if parts.len() != 4 {
+            return Err("Unrecognised TD fare ID".into());
+        }
+        let direction = parts[1].to_owned();
+        let on = parts[2]
+            .parse::<usize>()
+            .map_err(error)?
+            .checked_sub(1)
+            .ok_or("Zero TD boarding index")?;
+        let off = parts[3]
+            .parse::<usize>()
+            .map_err(error)?
+            .checked_sub(1)
+            .ok_or("Zero TD alighting index")?;
+        let price = *attributes
+            .get(&row.fare_id)
+            .ok_or("Missing fare attribute")?;
+        let entry = (row.origin_id, row.destination_id, price);
+        let previous = fares
+            .entry((row.route_id, direction))
+            .or_default()
+            .insert((on, off), entry.clone());
+        if previous.is_some_and(|previous| previous != entry) {
+            return Err("Conflicting TD indexed fares".into());
+        }
+    }
+    let mut section_fares = Vec::new();
+    for (pattern, source) in built.network.routes.iter().zip(&built.pattern_sources) {
+        let Some(matrix) = fares.get(source) else {
+            continue;
+        };
+        let mut sections = Vec::new();
+        let mut overrides = Vec::new();
+        for (on, from) in pattern.stop_ids.iter().enumerate() {
+            let values: Vec<_> = pattern
+                .stop_ids
+                .iter()
+                .enumerate()
+                .skip(on + 1)
+                .map(|(off, to)| {
+                    (
+                        off,
+                        matrix
+                            .get(&(on, off))
+                            .filter(|(origin, destination, _)| origin == from && destination == to)
+                            .map(|(_, _, price)| *price),
+                    )
+                })
+                .collect();
+            // A section fallback is safe only if every downstream O/D is known.
+            let mut counts = BTreeMap::<u32, usize>::new();
+            for (_, price) in &values {
+                if let Some(price) = price {
+                    *counts.entry(*price).or_default() += 1;
+                }
+            }
+            let base = if !values.is_empty() && values.iter().all(|(_, price)| price.is_some()) {
+                counts
+                    .into_iter()
+                    .max_by_key(|(price, count)| (*count, std::cmp::Reverse(*price)))
+                    .map(|(price, _)| price)
+            } else {
+                None
+            };
+            sections.push(base.map(adult).unwrap_or_default());
+            for (off, price) in values {
+                if let Some(price) = price {
+                    if Some(price) != base {
+                        overrides.push(SectionOverride {
+                            on_index: on,
+                            off_index: off,
+                            fare: adult(price),
+                        });
+                    }
+                }
+            }
+        }
+        section_fares.push(SectionFare {
+            operator: pattern.operator,
+            route: pattern.route.clone(),
+            variant: pattern.variant.clone(),
+            sections,
+            overrides,
+        });
+    }
+    Ok(FareRules {
+        schema_version: 1,
+        version: format!("td-{start}"),
+        valid_from: start,
+        section_fares,
+        flat_fares: Vec::<FlatFare>::new(),
+        rail_fares: Vec::new(),
+        concession_caps: Vec::new(),
+        rail_merge: Vec::new(),
+        interchange_rules: Vec::new(),
+    })
+}
+
+#[derive(Deserialize)]
+struct RailRow {
+    #[serde(rename = "Line Code")]
+    route: String,
+    #[serde(rename = "Direction")]
+    direction: String,
+    #[serde(rename = "Station Code", alias = "Stop Code")]
+    code: String,
+    #[serde(rename = "Station ID", alias = "Stop ID")]
+    id: String,
+    #[serde(rename = "Chinese Name")]
+    tc: String,
+    #[serde(rename = "English Name")]
+    en: String,
+    #[serde(rename = "Sequence")]
+    sequence: Option<f64>,
+}
+#[derive(Deserialize)]
+struct RailCoord {
+    code: String,
+    lat: f64,
+    lon: f64,
+}
+
+/// Pure parsing of the bundled rail direction/branch CSVs, without app modules.
+pub fn add_rail(
+    built: &mut Built,
+    data: &Path,
+    inputs: &Path,
+    fares: &mut FareRules,
+) -> Result<()> {
+    for (operator, rows_name, coords_name, fares_name) in [
+        (
+            Operator::Mtr,
+            "mtr_lines_and_stations.csv",
+            "mtr_station_coords.csv",
+            "mtr_fares.csv",
+        ),
+        (
+            Operator::LightRail,
+            "light_rail_routes_and_stops.csv",
+            "lrt_stop_coords.csv",
+            "lr_fares.csv",
+        ),
+    ] {
+        let coordinates: HashMap<_, _> =
+            rows::<RailCoord>(std::fs::File::open(data.join(coords_name)).map_err(error)?)?
+                .into_iter()
+                .map(|row| (row.code.clone(), row))
+                .collect();
+        let mut patterns = BTreeMap::<(String, String), BTreeMap<u32, String>>::new();
+        let mut ids = HashMap::new();
+        let mut seen = HashSet::new();
+        for row in rows::<RailRow>(std::fs::File::open(data.join(rows_name)).map_err(error)?)? {
+            let Some(sequence) = row.sequence else {
+                continue;
+            };
+            let id = if operator == Operator::Mtr {
+                row.code.clone()
+            } else {
+                row.id.clone()
+            };
+            ids.insert(row.id.clone(), id.clone());
+            let coordinates = coordinates
+                .get(if operator == Operator::Mtr {
+                    &row.code
+                } else {
+                    &row.id
+                })
+                .ok_or_else(|| format!("Missing rail coordinates {}", row.id))?;
+            if seen.insert(id.clone()) {
+                built.network.stops.push(Stop {
+                    operator,
+                    id: id.clone(),
+                    name_tc: row.tc,
+                    name_en: row.en,
+                    coordinates: Coordinates {
+                        lat: coordinates.lat,
+                        lon: coordinates.lon,
+                    },
+                });
+            }
+            patterns
+                .entry((row.route, row.direction))
+                .or_default()
+                .insert(sequence as u32, id);
+        }
+        let mut patterns: Vec<_> = patterns
+            .into_iter()
+            .map(|((route, variant), stops)| RoutePattern {
+                operator,
+                route,
+                variant,
+                stop_ids: stops.into_values().collect(),
+            })
+            .collect();
+        if operator == Operator::LightRail {
+            for route in ["705", "706"] {
+                let parts: Vec<_> = patterns
+                    .iter()
+                    .filter(|pattern| pattern.route == route)
+                    .cloned()
+                    .collect();
+                if parts.len() == 2 && parts[0].stop_ids.last() == parts[1].stop_ids.first() {
+                    let mut joined = parts[0].clone();
+                    joined.variant = "circular".into();
+                    joined
+                        .stop_ids
+                        .extend(parts[1].stop_ids.iter().skip(1).cloned());
+                    patterns.retain(|pattern| pattern.route != route);
+                    patterns.push(joined);
+                }
+            }
+        }
+        for pattern in patterns {
+            built.segments.push(vec![0; pattern.stop_ids.len()]);
+            built.network.routes.push(pattern);
+        }
+        let mut reader = csv::Reader::from_path(inputs.join(fares_name)).map_err(error)?;
+        let headers = reader.headers().map_err(error)?.clone();
+        for record in reader.records() {
+            let record = record.map_err(error)?;
+            let get = |name: &str| -> Result<&str> {
+                let index = headers
+                    .iter()
+                    .position(|header| header == name)
+                    .ok_or_else(|| format!("Missing rail fare column {name}"))?;
+                record
+                    .get(index)
+                    .ok_or_else(|| "Missing rail fare field".into())
+            };
+            let (
+                from,
+                to,
+                adult_col,
+                child_col,
+                student_col,
+                elderly_col,
+                cash_adult,
+                cash_child,
+                cash_elderly,
+            ) = if operator == Operator::Mtr {
+                (
+                    "SRC_STATION_ID",
+                    "DEST_STATION_ID",
+                    "OCT_ADT_FARE",
+                    "OCT_CON_CHILD_FARE",
+                    "OCT_STD_FARE",
+                    "OCT_JOYYOU_SIXTY_FARE",
+                    "SINGLE_ADT_FARE",
+                    "SINGLE_CON_CHILD_FARE",
+                    "SINGLE_CON_ELDERLY_FARE",
+                )
+            } else {
+                (
+                    "from_station_id",
+                    "to_station_id",
+                    "fare_octo_adult",
+                    "fare_octo_child",
+                    "fare_octo_student",
+                    "fare_octo_joyyou_sixty",
+                    "fare_single_adult",
+                    "fare_single_child",
+                    "fare_single_elderly",
+                )
+            };
+            let (Some(from), Some(to)) = (ids.get(get(from)?), ids.get(get(to)?)) else {
+                continue;
+            };
+            fares.rail_fares.push(RailFare {
+                operator,
+                from_stop_id: from.clone(),
+                to_stop_id: to.clone(),
+                fare: [
+                    (Passenger::Adult, cents(get(adult_col)?)?),
+                    (Passenger::Child, cents(get(child_col)?)?),
+                    (Passenger::Student, cents(get(student_col)?)?),
+                    (Passenger::Elderly, cents(get(elderly_col)?)?),
+                ]
+                .into(),
+                cash_fare: Some(
+                    [
+                        (Passenger::Adult, cents(get(cash_adult)?)?),
+                        (Passenger::Child, cents(get(cash_child)?)?),
+                        (Passenger::Elderly, cents(get(cash_elderly)?)?),
+                    ]
+                    .into(),
+                ),
+            });
+        }
+    }
+    Ok(())
+}
