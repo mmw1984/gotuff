@@ -26,9 +26,7 @@ fn pattern_for(kind: Haptic) -> HapticPattern {
 pub fn haptic(kind: Haptic) {
     #[cfg(target_os = "android")]
     {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            vibrate_android(kind)
-        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vibrate_android(kind)));
     }
 
     #[cfg(not(target_os = "android"))]
@@ -75,12 +73,7 @@ fn vibrate_android(kind: Haptic) -> jni::errors::Result<()> {
             } else {
                 10
             };
-            env.call_method(
-                vibrator,
-                "vibrate",
-                "(J)V",
-                &[JValue::Long(duration_ms)],
-            )?;
+            env.call_method(vibrator, "vibrate", "(J)V", &[JValue::Long(duration_ms)])?;
             return Ok(());
         }
 
