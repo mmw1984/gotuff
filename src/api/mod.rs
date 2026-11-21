@@ -4,9 +4,13 @@ use serde::{Deserialize, Deserializer};
 
 pub mod ctb;
 pub mod gmb;
+// The planner is exposed for future callers. The app does not have a journey UI yet.
+#[allow(dead_code)]
+pub mod journey;
 pub mod kmb;
 pub mod lrt;
 pub mod mtr;
+pub mod nearby;
 
 pub type EtaView = (String, String);
 
@@ -63,7 +67,17 @@ pub struct DataResponse<T> {
 }
 
 pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
-    let response = reqwest::Client::new()
+    get_response(url)
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))
+}
+
+async fn get_response(url: &str) -> Result<reqwest::Response, String> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
+    let response = CLIENT
         .get(url)
         .header(reqwest::header::USER_AGENT, "HKTransit/0.1 (DATA.GOV.HK)")
         .send()
@@ -72,10 +86,7 @@ pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
     if !response.status().is_success() {
         return Err(format!("服務暫時未能使用（{}）", response.status()));
     }
-    response
-        .json()
-        .await
-        .map_err(|error| format!("資料格式錯誤：{error}"))
+    Ok(response)
 }
 
 pub fn minutes_until(eta: Option<&str>) -> Option<i64> {

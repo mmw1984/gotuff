@@ -1,7 +1,73 @@
+mod backend;
+mod cache;
+mod preferences;
+
+#[cfg(test)]
+mod tests;
+
+use futures::lock::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static INITIAL_LOAD_COMPLETED: AtomicBool = AtomicBool::new(false);
+pub use backend::{LocalStorage, StorageBackend};
+#[allow(
+    unused_imports,
+    reason = "Public API for the app's preferences and history callers"
+)]
+pub use preferences::{Language, Settings, TransportFilter, ViewedRoute};
+
+const LEGACY_FAVOURITES_KEY: &str = "hk-transit-favourites";
+const FAVOURITES_KEY: &str = "hk-transit:favourites:v1";
+
+/// Reuse this instance for localStorage so read-modify-write operations share a lock.
+pub static STORE: Store<LocalStorage> = Store::new(LocalStorage);
+
+pub struct Store<B> {
+    backend: B,
+    updates: Mutex<()>,
+    favourites_loaded: AtomicBool,
+}
+
+impl<B: StorageBackend> Store<B> {
+    pub const fn new(backend: B) -> Self {
+        Self {
+            backend,
+            updates: Mutex::new(()),
+            favourites_loaded: AtomicBool::new(false),
+        }
+    }
+
+    async fn load_favourites(&self) -> Result<Vec<Favourite>, String> {
+        let _update = self.updates.lock().await;
+        let items = if let Some(json) = self.backend.get(FAVOURITES_KEY).await? {
+            decode_favourites(&json)?
+        } else if let Some(json) = self.backend.get(LEGACY_FAVOURITES_KEY).await? {
+            let items = decode_favourites(&json)?;
+            // Copy the original bytes and keep the old key as a recovery copy.
+            // If the write fails, the successfully read favourites are still usable.
+            let _ = self.backend.set(FAVOURITES_KEY, &json).await;
+            items
+        } else {
+            Vec::new()
+        };
+        self.favourites_loaded.store(true, Ordering::Release);
+        Ok(items)
+    }
+
+    fn save_favourites(&self, items: &[Favourite]) {
+        if !self.favourites_loaded.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(items) {
+            // Preserve the synchronous API used by the UI's event handlers.
+            drop(self.backend.set(FAVOURITES_KEY, &json));
+        }
+    }
+}
+
+fn decode_favourites(json: &str) -> Result<Vec<Favourite>, String> {
+    serde_json::from_str(json).map_err(|error| error.to_string())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -55,45 +121,9 @@ pub fn contains(items: &[Favourite], candidate: &Favourite) -> bool {
 }
 
 pub async fn load() -> Vec<Favourite> {
-    let evaluation =
-        dioxus::document::eval("return localStorage.getItem('hk-transit-favourites') || '[]';");
-    let Ok(json) = evaluation.join::<String>().await else {
-        return Vec::new();
-    };
-    let items = serde_json::from_str(&json).unwrap_or_default();
-    INITIAL_LOAD_COMPLETED.store(true, Ordering::Release);
-    items
+    STORE.load_favourites().await.unwrap_or_default()
 }
 
 pub fn save(items: &[Favourite]) {
-    if !INITIAL_LOAD_COMPLETED.load(Ordering::Acquire) {
-        return;
-    }
-    let Ok(json) = serde_json::to_string(items) else {
-        return;
-    };
-    let encoded = serde_json::to_string(&json).unwrap_or_else(|_| "\"[]\"".to_owned());
-    dioxus::document::eval(&format!(
-        "localStorage.setItem('hk-transit-favourites', {encoded});"
-    ));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn favourites_round_trip_as_json() {
-        let item = Favourite::Bus {
-            route: "1A".into(),
-            company: "KMB".into(),
-            direction: "O".into(),
-            service_type: "1".into(),
-            stop_id: "S1".into(),
-            stop_name: "尖沙咀".into(),
-        };
-        let encoded = serde_json::to_string(&vec![item.clone()]).unwrap();
-        let decoded: Vec<Favourite> = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded, vec![item]);
-    }
+    STORE.save_favourites(items);
 }

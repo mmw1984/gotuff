@@ -1,0 +1,53 @@
+{
+  "sys_time": "2026-11-21 17:08:21",
+  "curr_time": "2026-11-21 17:08:11",
+  "data": {
+    "TKL-TKO": {
+      "curr_time": "2026-11-21 17:08:11",
+      "sys_time": "2026-11-21 17:08:21",
+      "UP": [
+        {
+          "seq": "1",
+          "dest": "POA",
+          "plat": "1",
+          "time": "2026-11-21 17:09:11",
+          "ttnt": "1",
+          "valid": "Y",
+          "source": "-"
+        },
+        {
+          "seq": "2",
+          "dest": "LHP",
+          "plat": "1",
+          "time": "2026-11-21 17:11:11",
+          "ttnt": "3",
+          "valid": "Y",
+          "source": "-"
+        }
+      ],
+      "DOWN": [
+        {
+          "seq": "1",
+          "dest": "TIK",
+          "plat": "2",
+          "time": "2026-11-21 17:08:11",
+          "ttnt": "0",
+          "valid": "Y",
+          "source": "-"
+        },
+        {
+          "seq": "2",
+          "dest": "NOP",
+          "plat": "2",
+          "time": "2026-11-21 17:10:11",
+          "ttnt": "2",
+          "valid": "Y",
+          "source": "-"
+        }
+      ]
+    }
+  },
+  "isdelay": "N",
+  "status": 1,
+  "message": "successful"
+}
