@@ -154,9 +154,7 @@ mod tests {
         ))
         .unwrap();
 
-        let inbound = filter_direction(response.data.clone(), "inbound", |eta| {
-            eta.dir.as_deref()
-        });
+        let inbound = filter_direction(response.data.clone(), "inbound", |eta| eta.dir.as_deref());
         let outbound = filter_direction(response.data, "O", |eta| eta.dir.as_deref());
 
         assert_eq!(inbound.len(), 3);
