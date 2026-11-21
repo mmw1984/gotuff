@@ -1,0 +1,635 @@
+(function () {
+  const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+  const EMPTY = { type: "FeatureCollection", features: [] };
+  let map = null;
+  let initializing = false;
+  let loaded = false;
+  let markerIcons = {};
+  let pins = EMPTY;
+  let stops = EMPTY;
+  let route = EMPTY;
+  let routeColour = "#0053B9";
+  let selectedStop = null;
+  let pendingFit = null;
+  let pinMarkers = [];
+  let selectedMarker = null;
+  let userMarker = null;
+  let userLocation = [114.1722, 22.2976];
+  let liveConfig = null;
+  let liveSockets = new Map();
+  let liveBuses = new Map();
+  let liveMarkers = new Map();
+  let liveRetries = new Map();
+  let liveRetryTimers = new Map();
+  let liveAnimationFrame = null;
+
+  function pointFeature(item) {
+    return {
+      type: "Feature",
+      geometry: {
+        type: "Point",
+        coordinates: [Number(item.lon), Number(item.lat)],
+      },
+      properties: {
+        id: String(item.id),
+        kind: String(item.kind || "stop"),
+        colour: String(item.colour || "#0053B9"),
+        label: String(item.label || ""),
+        name: String(item.name || ""),
+        distanceAlong:
+          item.distance_along === null || item.distance_along === undefined
+            ? null
+            : Number(item.distance_along),
+      },
+    };
+  }
+
+  function featureCollection(items) {
+    return {
+      type: "FeatureCollection",
+      features: items
+        .filter(
+          (item) =>
+            Number.isFinite(Number(item.lon)) &&
+            Number.isFinite(Number(item.lat)),
+        )
+        .map(pointFeature),
+    };
+  }
+
+  function emit(feature, fallbackKind) {
+    const properties = feature && feature.properties;
+    if (!properties || properties.id === undefined) return;
+    window.dispatchEvent(
+      new CustomEvent("hk-map-event", {
+        detail: {
+          id: String(properties.id),
+          kind: String(properties.kind || fallbackKind),
+        },
+      }),
+    );
+  }
+
+  function pinElement(properties) {
+    const element = document.createElement("div");
+    element.style.width = properties.kind === "lrt" ? "30px" : "22px";
+    element.style.height = properties.kind === "lrt" ? "30px" : "22px";
+    element.style.cursor = "pointer";
+    if (properties.kind === "lrt") {
+      element.innerHTML =
+        '<svg viewBox="0 0 30 30" width="30" height="30" aria-hidden="true">' +
+        '<rect x="2" y="2" width="26" height="26" rx="4" fill="#008f54" stroke="#fff" stroke-width="2"/>' +
+        '<text x="15" y="21" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="700" fill="#fff">出</text>' +
+        "</svg>";
+    } else {
+      element.style.backgroundColor = properties.colour;
+      element.style.webkitMask =
+        `url("${markerIcons.stopDot}") center / contain no-repeat`;
+      element.style.mask =
+        `url("${markerIcons.stopDot}") center / contain no-repeat`;
+    }
+    element.addEventListener("click", (event) => {
+      event.stopPropagation();
+      element.classList.remove("map-pin-pop");
+      void element.offsetWidth;
+      element.classList.add("map-pin-pop");
+      emit({ properties }, properties.kind);
+    });
+    return element;
+  }
+
+  function renderPinMarkers() {
+    pinMarkers.forEach((marker) => marker.remove());
+    pinMarkers = [];
+    if (!loaded) return;
+    pins.features.forEach((feature) => {
+      const marker = new maplibregl.Marker({
+        element: pinElement(feature.properties),
+        anchor: "center",
+      })
+        .setLngLat(feature.geometry.coordinates)
+        .addTo(map);
+      pinMarkers.push(marker);
+    });
+  }
+
+  function renderSelectedMarker() {
+    if (selectedMarker) {
+      selectedMarker.remove();
+      selectedMarker = null;
+    }
+    if (!loaded || selectedStop === null) return;
+    const feature = stops.features.find(
+      (item) => item.properties.id === selectedStop,
+    );
+    if (!feature) return;
+    const element = document.createElement("div");
+    element.style.width = "24px";
+    element.style.height = "36px";
+    element.style.cursor = "pointer";
+    element.className = "map-pin-pop";
+    element.style.backgroundColor = routeColour;
+    element.style.webkitMask =
+      `url("${markerIcons.busStop}") center / contain no-repeat`;
+    element.style.mask =
+      `url("${markerIcons.busStop}") center / contain no-repeat`;
+    selectedMarker = new maplibregl.Marker({
+      element,
+      anchor: "bottom",
+      offset: [0, 1],
+    })
+      .setLngLat(feature.geometry.coordinates)
+      .addTo(map);
+  }
+
+  function renderUserMarker() {
+    if (userMarker) {
+      userMarker.remove();
+      userMarker = null;
+    }
+    if (!loaded) return;
+    const element = document.createElement("div");
+    element.style.width = "32px";
+    element.style.height = "32px";
+    element.style.pointerEvents = "none";
+    const image = document.createElement("img");
+    image.src = markerIcons.userLocation;
+    image.alt = "";
+    image.width = 32;
+    image.height = 32;
+    element.appendChild(image);
+    userMarker = new maplibregl.Marker({
+      element,
+      anchor: "center",
+    })
+      .setLngLat(userLocation)
+      .addTo(map);
+  }
+
+  function removeLiveMarker(key) {
+    const liveMarker = liveMarkers.get(key);
+    if (!liveMarker) return;
+    liveMarker.marker.remove();
+    liveMarkers.delete(key);
+  }
+
+  function addLiveMarker(key, agency, coordinates) {
+    const element = document.createElement("div");
+    element.className = "live-bus-marker";
+    const colour = agency === "ctb" ? "#0053B9" : "#EF4444";
+    element.style.setProperty("--live-bus-color", colour);
+    element.style.zIndex = "15";
+    const pulse = document.createElement("span");
+    pulse.className = "live-bus-pulse";
+    const badge = document.createElement("span");
+    badge.className = "live-bus-badge";
+    badge.style.backgroundColor = colour;
+    const image = document.createElement("img");
+    image.src = markerIcons.liveBus;
+    image.alt = "";
+    image.width = 18;
+    image.height = 18;
+    badge.appendChild(image);
+    element.append(pulse, badge);
+    const marker = new maplibregl.Marker({
+      element,
+      anchor: "center",
+      offset: [0, 0],
+    })
+      .setLngLat(coordinates)
+      .addTo(map);
+    liveMarkers.set(key, { marker, element });
+  }
+
+  function updateLiveBusPositions() {
+    if (!liveConfig || !loaded) {
+      liveAnimationFrame = null;
+      return;
+    }
+    const now = Date.now() / 1000;
+    const routeCoordinates =
+      route.features[0]?.geometry?.coordinates || [];
+    for (const [key, bus] of liveBuses) {
+      const lastSeen = Number(bus.last_seen_timestamp);
+      if (!Number.isFinite(lastSeen) || now - lastSeen > 180) {
+        liveBuses.delete(key);
+        removeLiveMarker(key);
+        continue;
+      }
+      const position = window.hkMapLiveBuses?.interpolatePosition(
+        bus,
+        liveConfig.stops,
+        routeCoordinates,
+      );
+      if (!position) {
+        removeLiveMarker(key);
+        continue;
+      }
+      const current = liveMarkers.get(key);
+      if (current) current.marker.setLngLat(position);
+      else addLiveMarker(key, bus._agency, position);
+    }
+    liveAnimationFrame = window.requestAnimationFrame(updateLiveBusPositions);
+  }
+
+  function scheduleLiveAnimation() {
+    if (!loaded || !liveConfig || liveAnimationFrame !== null) return;
+    liveAnimationFrame = window.requestAnimationFrame(updateLiveBusPositions);
+  }
+
+  function scheduleLiveReconnect(agency) {
+    if (
+      !liveConfig ||
+      !liveConfig.agencies.includes(agency) ||
+      liveRetryTimers.has(agency)
+    ) {
+      return;
+    }
+    const retries = liveRetries.get(agency) || 0;
+    if (retries >= 5) return;
+    liveRetries.set(agency, retries + 1);
+    const timer = window.setTimeout(() => {
+      liveRetryTimers.delete(agency);
+      connectLiveSocket(agency);
+    }, 3000);
+    liveRetryTimers.set(agency, timer);
+  }
+
+  function handleLiveMessage(agency, event) {
+    if (!liveConfig) return;
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(message.active_buses)) return;
+    const now = Date.now() / 1000;
+    const seen = new Set();
+    for (const bus of message.active_buses) {
+      if (
+        String(bus.route || "").toUpperCase() !== liveConfig.route ||
+        String(bus.bound || "").toUpperCase() !== liveConfig.direction
+      ) {
+        continue;
+      }
+      const lastSeen = Number(bus.last_seen_timestamp);
+      if (!Number.isFinite(lastSeen) || now - lastSeen > 180) continue;
+      const key = `${agency}:${String(bus.id || "")}`;
+      seen.add(key);
+      liveBuses.set(key, {
+        ...bus,
+        _agency: agency,
+        _received_at: now,
+      });
+    }
+    for (const [key, bus] of liveBuses) {
+      if (bus._agency === agency && !seen.has(key)) {
+        liveBuses.delete(key);
+        removeLiveMarker(key);
+      }
+    }
+    scheduleLiveAnimation();
+  }
+
+  function connectLiveSocket(agency) {
+    if (!liveConfig || !liveConfig.agencies.includes(agency)) return;
+    let socket;
+    try {
+      socket = new WebSocket(
+        `wss://kowloon.justusewheels.com/ws/route/${agency}/${encodeURIComponent(liveConfig.route)}`,
+      );
+    } catch {
+      scheduleLiveReconnect(agency);
+      return;
+    }
+    liveSockets.set(agency, socket);
+    socket.onmessage = (event) => {
+      if (liveSockets.get(agency) === socket) {
+        handleLiveMessage(agency, event);
+      }
+    };
+    socket.onclose = () => {
+      if (liveSockets.get(agency) === socket) {
+        liveSockets.delete(agency);
+        scheduleLiveReconnect(agency);
+      }
+    };
+    socket.onerror = () => socket.close();
+  }
+
+  function clearLiveBuses() {
+    liveConfig = null;
+    if (liveAnimationFrame !== null) {
+      window.cancelAnimationFrame(liveAnimationFrame);
+      liveAnimationFrame = null;
+    }
+    for (const timer of liveRetryTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    liveRetryTimers.clear();
+    for (const socket of liveSockets.values()) {
+      socket.onclose = null;
+      socket.onerror = null;
+      try {
+        socket.close();
+      } catch {
+        // A failed tracker socket should never block route navigation.
+      }
+    }
+    liveSockets.clear();
+    liveBuses.clear();
+    for (const key of liveMarkers.keys()) removeLiveMarker(key);
+    liveRetries.clear();
+  }
+
+  function setLiveBuses(config) {
+    const agencies = Array.isArray(config?.agencies)
+      ? [...new Set(config.agencies.filter((agency) => agency === "kmb" || agency === "ctb"))]
+      : [];
+    const next = {
+      route: String(config?.route || "").toUpperCase(),
+      direction: String(config?.direction || "").toUpperCase(),
+      agencies,
+      stops: Array.isArray(config?.stops) ? config.stops : [],
+    };
+    if (!next.route || !["I", "O"].includes(next.direction) || !agencies.length) {
+      clearLiveBuses();
+      return;
+    }
+    const unchanged =
+      liveConfig &&
+      liveConfig.route === next.route &&
+      liveConfig.direction === next.direction &&
+      liveConfig.agencies.join(",") === next.agencies.join(",");
+    if (unchanged) {
+      liveConfig = next;
+      scheduleLiveAnimation();
+      return;
+    }
+    clearLiveBuses();
+    liveConfig = next;
+    for (const agency of agencies) {
+      connectLiveSocket(agency);
+    }
+    scheduleLiveAnimation();
+  }
+
+  function addLayers() {
+    map.addSource("hk-stops", { type: "geojson", data: stops });
+    map.addSource("hk-route", { type: "geojson", data: route });
+
+    map.addLayer({
+      id: "hk-route-outline",
+      type: "line",
+      source: "hk-route",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#ffffff",
+        "line-width": 11,
+        "line-opacity": 0.95,
+      },
+    });
+    map.addLayer({
+      id: "hk-route-line",
+      type: "line",
+      source: "hk-route",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": routeColour,
+        "line-width": 6,
+        "line-opacity": 0.9,
+      },
+    });
+    map.addLayer({
+      id: "hk-stop-circles",
+      type: "circle",
+      source: "hk-stops",
+      paint: {
+        "circle-radius": [
+          "case",
+          ["==", ["get", "id"], selectedStop || ""],
+          7,
+          5,
+        ],
+        "circle-color": routeColour,
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": 2,
+      },
+    });
+    map.addLayer({
+      id: "hk-pin-circles",
+      type: "circle",
+      source: "hk-pins",
+      paint: {
+        "circle-radius": 8,
+        "circle-color": ["get", "colour"],
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": 3,
+      },
+    });
+
+    map.on("click", "hk-stop-circles", (event) =>
+      emit(event.features && event.features[0], "stop"),
+    );
+    map.on("mouseenter", "hk-stop-circles", () => {
+      map.getCanvas().style.cursor = "pointer";
+    });
+    map.on("mouseleave", "hk-stop-circles", () => {
+      map.getCanvas().style.cursor = "";
+    });
+  }
+
+  function fitCoordinates(coordinates) {
+    if (!loaded || !coordinates || coordinates.length === 0) return;
+    if (coordinates.length === 1) {
+      map.easeTo({ center: coordinates[0], zoom: Math.max(map.getZoom(), 14) });
+      return;
+    }
+    const bounds = new maplibregl.LngLatBounds();
+    coordinates.forEach((coordinate) => bounds.extend(coordinate));
+    map.fitBounds(bounds, {
+      padding: { top: 90, right: 48, bottom: 180, left: 48 },
+      maxZoom: 15,
+      duration: 500,
+    });
+  }
+
+  function signalMapReady() {
+    const notify = () =>
+      window.dispatchEvent(new CustomEvent("hk-map-ready"));
+    if (window.__hkMainCssReady) {
+      notify();
+      return;
+    }
+    window.addEventListener("hk-main-css-ready", notify, { once: true });
+  }
+
+  window.hkMap = {
+    async init(elementId, icons) {
+      if (icons) markerIcons = icons;
+      if (map || initializing) return;
+      if (!window.maplibregl || !window.hkMapStyle) {
+        window.setTimeout(
+          () => window.hkMap.init(elementId, markerIcons),
+          50,
+        );
+        return;
+      }
+      initializing = true;
+      try {
+        const response = await fetch(STYLE_URL);
+        if (!response.ok) throw new Error(`Map style request failed: ${response.status}`);
+        const baseStyle = await response.json();
+        const style = window.hkMapStyle(baseStyle);
+      map = new maplibregl.Map({
+          container: elementId,
+          style,
+          center: userLocation,
+          zoom: 15.5,
+          attributionControl: true,
+        });
+        map.on("moveend", () => {
+          const center = map.getCenter();
+          window.dispatchEvent(
+            new CustomEvent("hk-map-event", {
+              detail: {
+                id: "",
+                kind: "map-center",
+                lat: center.lat,
+                lon: center.lng,
+              },
+            }),
+          );
+        });
+        map.on("dragend", () => {
+          const center = map.project(map.getCenter());
+          const location = map.project(userLocation);
+          if (Math.hypot(center.x - location.x, center.y - location.y) <= 25) {
+            window.dispatchEvent(
+              new CustomEvent("hk-map-event", {
+                detail: { id: "", kind: "near-user" },
+              }),
+            );
+          }
+        });
+        map.on("load", () => {
+          loaded = true;
+          addLayers();
+          renderPinMarkers();
+          renderSelectedMarker();
+          renderUserMarker();
+          if (pendingFit) fitCoordinates(pendingFit);
+          if (selectedStop !== null) window.hkMap.selectStop(selectedStop);
+          scheduleLiveAnimation();
+          signalMapReady();
+        });
+      } catch (error) {
+        initializing = false;
+        console.error(error);
+        window.setTimeout(
+          () => window.hkMap.init(elementId, markerIcons),
+          1000,
+        );
+      }
+    },
+    setRoute(coordinates, colour) {
+      routeColour = colour || "#0053B9";
+      route = {
+        type: "FeatureCollection",
+        features:
+          coordinates && coordinates.length > 1
+            ? [
+                {
+                  type: "Feature",
+                  geometry: { type: "LineString", coordinates },
+                  properties: {},
+                },
+              ]
+            : [],
+      };
+      if (loaded) {
+        map.getSource("hk-route").setData(route);
+        map.setPaintProperty("hk-route-line", "line-color", routeColour);
+        map.setPaintProperty("hk-route-outline", "line-color", "#ffffff");
+        map.setPaintProperty("hk-stop-circles", "circle-color", routeColour);
+        renderSelectedMarker();
+      }
+    },
+    setStops(features) {
+      stops = featureCollection(features || []);
+      if (loaded) {
+        map.getSource("hk-stops").setData(stops);
+        renderSelectedMarker();
+      }
+    },
+    setLiveBuses(config) {
+      setLiveBuses(config);
+    },
+    selectStop(id) {
+      selectedStop = id === null || id === undefined ? null : String(id);
+      if (loaded) {
+        map.setPaintProperty("hk-stop-circles", "circle-radius", [
+          "case",
+          ["==", ["get", "id"], selectedStop || ""],
+          7,
+          5,
+        ]);
+        renderSelectedMarker();
+        const selected = stops.features.find(
+          (feature) => feature.properties.id === selectedStop,
+        );
+        if (selected) {
+          map.easeTo({
+            center: selected.geometry.coordinates,
+            offset: [0, -80],
+            duration: 400,
+          });
+        }
+      }
+    },
+    setPins(features) {
+      pins = featureCollection(features || []);
+      renderPinMarkers();
+    },
+    setUserLocation(lat, lon, center) {
+      userLocation = [Number(lon), Number(lat)];
+      renderUserMarker();
+      if (loaded && center) {
+        map.easeTo({ center: userLocation, zoom: 15.5, duration: 500 });
+      }
+    },
+    clear() {
+      clearLiveBuses();
+      pins = EMPTY;
+      stops = EMPTY;
+      route = EMPTY;
+      selectedStop = null;
+      pinMarkers.forEach((marker) => marker.remove());
+      pinMarkers = [];
+      if (selectedMarker) {
+        selectedMarker.remove();
+        selectedMarker = null;
+      }
+      if (loaded) {
+        map.getSource("hk-stops").setData(stops);
+        map.getSource("hk-route").setData(route);
+      }
+    },
+    fit(coordinates) {
+      pendingFit = coordinates;
+      if (loaded) fitCoordinates(coordinates);
+    },
+    recenter() {
+      if (loaded) {
+        map.easeTo({ center: userLocation, zoom: 15.5, duration: 450 });
+      }
+    },
+  };
+
+  if (Array.isArray(window.__hkMapCommandQueue)) {
+    window.__hkMapCommandQueue
+      .splice(0)
+      .forEach((command) => command(window.hkMap));
+  }
+})();

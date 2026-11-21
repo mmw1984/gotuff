@@ -47,6 +47,31 @@ struct EtaResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct StopResponse {
+    data: StopData,
+}
+
+#[derive(Debug, Deserialize)]
+struct StopData {
+    #[serde(default)]
+    coordinates: Option<StopCoordinates>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StopCoordinates {
+    #[serde(default)]
+    wgs84: Option<Wgs84Coordinates>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Wgs84Coordinates {
+    #[serde(default, deserialize_with = "super::deserialize_option_f64")]
+    latitude: Option<f64>,
+    #[serde(default, deserialize_with = "super::deserialize_option_f64")]
+    longitude: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct EtaData {
     eta: Vec<Eta>,
 }
@@ -109,6 +134,43 @@ pub struct Eta {
     pub remarks_tc: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct StopEtas {
+    #[serde(deserialize_with = "super::deserialize_string")]
+    pub route_id: String,
+    #[serde(deserialize_with = "super::deserialize_string")]
+    pub route_seq: String,
+    pub eta: Vec<Eta>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StopLocation {
+    pub coordinates: Coordinates,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Coordinates {
+    pub wgs84: Wgs84,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Wgs84 {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+pub async fn stop_location(stop_id: &str) -> Result<StopLocation, String> {
+    let response: super::DataResponse<StopLocation> =
+        get_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
+    Ok(response.data)
+}
+
+pub async fn stop_etas(stop_id: &str) -> Result<Vec<StopEtas>, String> {
+    let response: super::DataResponse<Vec<StopEtas>> =
+        get_json(&format!("{BASE}/eta/stop/{}", encode(stop_id))).await?;
+    Ok(response.data)
+}
+
 pub async fn routes(region: &str) -> Result<Vec<RouteSummary>, String> {
     let response: RouteListResponse = get_json(&format!("{BASE}/route/{region}")).await?;
     Ok(response
@@ -141,6 +203,15 @@ pub async fn route_stops(route_id: &str, route_seq: &str) -> Result<Vec<Stop>, S
     ))
     .await?;
     Ok(response.data.route_stops)
+}
+
+pub async fn stop_coordinates(stop_id: &str) -> Result<Option<(f64, f64)>, String> {
+    let response: StopResponse = get_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
+    Ok(response
+        .data
+        .coordinates
+        .and_then(|coordinates| coordinates.wgs84)
+        .and_then(|coordinates| Some((coordinates.latitude?, coordinates.longitude?))))
 }
 
 pub async fn eta(route_id: &str, route_seq: &str, stop_seq: &str) -> Result<Vec<Eta>, String> {
@@ -214,5 +285,24 @@ mod tests {
             etas.data.eta[0].eta.as_deref(),
             Some("2026-11-21T15:35:00.000+08:00")
         );
+    }
+
+    #[test]
+    fn parses_minibus_wgs84_stop_coordinates() {
+        let stop: StopResponse = serde_json::from_str(
+            r#"{"data":{"coordinates":{"wgs84":{"latitude":"22.32","longitude":114.17}}}}"#,
+        )
+        .unwrap();
+        let point = stop
+            .data
+            .coordinates
+            .and_then(|coordinates| coordinates.wgs84)
+            .map(|coordinates| {
+                (
+                    coordinates.latitude.unwrap(),
+                    coordinates.longitude.unwrap(),
+                )
+            });
+        assert_eq!(point, Some((22.32, 114.17)));
     }
 }

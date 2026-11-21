@@ -6,15 +6,18 @@ use super::get_json;
 
 const BASE: &str = "https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php";
 const CSV: &str = include_str!("../../data/mtr_lines_and_stations.csv");
+const COORDINATES: &str = include_str!("../../data/mtr_station_coords.csv");
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Station {
     pub code: String,
     pub chinese: String,
     pub english: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Line {
     pub code: String,
     pub name: String,
@@ -58,7 +61,29 @@ struct Response {
     data: HashMap<String, Schedule>,
 }
 
+#[derive(Debug, Deserialize)]
+struct CoordinateRow {
+    code: String,
+    #[serde(rename = "zh")]
+    _zh: String,
+    #[serde(rename = "en")]
+    _en: String,
+    lat: f64,
+    lon: f64,
+}
+
+fn station_coordinates() -> Result<HashMap<String, (f64, f64)>, String> {
+    csv::Reader::from_reader(COORDINATES.as_bytes())
+        .deserialize()
+        .map(|row| {
+            let row: CoordinateRow = row.map_err(|error| error.to_string())?;
+            Ok((row.code, (row.lat, row.lon)))
+        })
+        .collect()
+}
+
 pub fn lines() -> Result<Vec<Line>, String> {
+    let coordinates = station_coordinates()?;
     let mut records: csv::Reader<&[u8]> = csv::ReaderBuilder::new().from_reader(CSV.as_bytes());
     let headers = records
         .headers()
@@ -89,10 +114,13 @@ pub fn lines() -> Result<Vec<Line>, String> {
         if code.is_empty() || !seen.insert((line.clone(), code.clone())) {
             continue;
         }
+        let coordinate = coordinates.get(&code).copied();
         grouped.entry(line).or_default().push(Station {
             code,
             chinese: record.get(zh_col).unwrap_or_default().to_owned(),
             english: record.get(en_col).unwrap_or_default().to_owned(),
+            lat: coordinate.map(|coordinate| coordinate.0),
+            lon: coordinate.map(|coordinate| coordinate.1),
         });
     }
     Ok(grouped
@@ -200,6 +228,21 @@ mod tests {
             .find(|station| station.code == "LMC")
             .unwrap();
         assert_eq!(lok_ma_chau.chinese, "落馬洲");
+    }
+
+    #[test]
+    fn every_mtr_station_has_coordinates() {
+        let missing = lines()
+            .unwrap()
+            .into_iter()
+            .flat_map(|line| line.stations)
+            .filter(|station| station.lat.is_none() || station.lon.is_none())
+            .map(|station| station.code)
+            .collect::<Vec<_>>();
+        assert!(
+            missing.is_empty(),
+            "MTR stations missing coordinates: {missing:?}"
+        );
     }
 
     #[test]
