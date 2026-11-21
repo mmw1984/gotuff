@@ -1,28 +1,57 @@
-//! HK Tramways public website endpoints (checked November 2026):
-//! https://www.hktramways.com/js/googleMap.js?v=1 contains stopsArrayEB/WB:
-//! JavaScript arrays [code, English, traditional Chinese, simplified Chinese, lat, lon].
-//! https://www.hktramways.com/nextTram/geteat.php?stop_code=70W returns XML.
-//! Its consumer https://www.hktramways.com/js/nextTram.js reads metadata attributes
-//! arrive_in_second, is_arrived, dest_stop_code, tram_dest_en and tram_dest_tc.
-//! Browser-like User-Agent and Referer headers avoid observed HTTP 403 responses.
-//! Valid stops 70W, 27E, 01E and SKT returned only <root/> (HTTP 200); no non-empty
-//! live ETA response was observed. The non-empty fixture is explicitly synthetic,
-//! derived from the site's client JS. Empty XML means no predictions, not a timetable.
-//! https://hkt.transport.gov.hk/ failed DNS resolution; the guessed endpoint
-//! https://rt.data.gov.hk/v1/transport/hkt/eta returned HTTP 404.
-//! No scheduled GTFS fallback is used. Stop metadata is cached for this process;
-//! live ETAs are always fetched afresh. Both east/west lists share some stop codes.
+//! Mobile ETAs use https://api.hktramways.com/api/v1/tram-eta/{code}/{direction}.
+//! Public reads require no authentication. Predictions are cached for 15 seconds.
+//! Mobile failures fall back to the website's geteat.php XML, then stale predictions.
+//! Invalid code/direction pairs are errors unless fallback or stale data is available.
+//! Stop metadata still comes from googleMap.js; mobile-only codes are not rejected.
 
 #![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::lock::Mutex;
 use serde::{Deserialize, Serialize};
 
 const SITE: &str = "https://www.hktramways.com/";
 static STOPS: Mutex<Option<Arc<Vec<Stop>>>> = Mutex::new(None);
+const ETA_TTL: Duration = Duration::from_secs(15);
+static ETAS: Mutex<Option<EtaCache>> = Mutex::new(None);
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Westbound,
+    Eastbound,
+}
+
+impl Direction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Westbound => "westbound",
+            Self::Eastbound => "eastbound",
+        }
+    }
+}
+
+#[derive(Default)]
+struct EtaCache(HashMap<(String, Direction), (Instant, Vec<Departure>)>);
+
+impl EtaCache {
+    fn get(&self, code: &str, direction: Direction) -> Option<&(Instant, Vec<Departure>)> {
+        self.0.get(&(code.to_owned(), direction))
+    }
+
+    fn fresh(&self, code: &str, direction: Direction, now: Instant) -> Option<&[Departure]> {
+        self.get(code, direction)
+            .filter(|(at, _)| now.saturating_duration_since(*at) < ETA_TTL)
+            .map(|(_, rows)| rows.as_slice())
+    }
+
+    fn insert(&mut self, code: &str, direction: Direction, now: Instant, rows: Vec<Departure>) {
+        self.0.insert((code.to_owned(), direction), (now, rows));
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Stop {
@@ -39,6 +68,9 @@ pub struct Departure {
     pub destination_en: String,
     pub destination_tc: String,
     pub minutes_until: i64,
+    pub scheduled: bool,
+    pub estimated_arrival_time: Option<String>,
+    pub tram_no: Option<i64>,
 }
 
 pub async fn stops() -> Result<Arc<Vec<Stop>>, String> {
@@ -52,10 +84,144 @@ pub async fn stops() -> Result<Arc<Vec<Stop>>, String> {
     Ok(stops)
 }
 
-pub async fn upcoming_departures(stop_code: &str) -> Result<Vec<Departure>, String> {
-    if !stops().await?.iter().any(|stop| stop.code == stop_code) {
-        return Err(format!("找不到電車站：{stop_code}"));
+pub async fn upcoming_departures(
+    stop_code: &str,
+    direction: Direction,
+) -> Result<Vec<Departure>, String> {
+    if !(2..=4).contains(&stop_code.len())
+        || !stop_code
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        return Err(format!("無效電車站代碼：{stop_code}"));
     }
+    let mut cache = ETAS.lock().await;
+    let cache = cache.get_or_insert_with(EtaCache::default);
+    if let Some(rows) = cache.fresh(stop_code, direction, Instant::now()) {
+        return Ok(rows.to_vec());
+    }
+    let mobile = mobile_departures(stop_code, direction).await;
+    let legacy = if mobile.is_err() {
+        legacy_departures(stop_code).await
+    } else {
+        Ok(Vec::new())
+    };
+    let stale = cache
+        .get(stop_code, direction)
+        .map(|(_, rows)| rows.as_slice());
+    let (rows, fresh) = resolve_departures(mobile, legacy, stale)?;
+    if fresh {
+        cache.insert(stop_code, direction, Instant::now(), rows.clone());
+    }
+    Ok(rows)
+}
+
+async fn mobile_departures(code: &str, direction: Direction) -> Result<Vec<Departure>, String> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
+    let text = CLIENT
+        .get(format!(
+            "https://api.hktramways.com/api/v1/tram-eta/{code}/{}",
+            direction.as_str()
+        ))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::ACCEPT_LANGUAGE, "en")
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|error| format!("電車 ETA 連線失敗：{error}"))?
+        .error_for_status()
+        .map_err(|error| format!("電車 ETA 服務錯誤：{error}"))?
+        .text()
+        .await
+        .map_err(|error| error.to_string())?;
+    parse_mobile_departures(&text)
+}
+
+fn resolve_departures(
+    mobile: Result<Vec<Departure>, String>,
+    legacy: Result<Vec<Departure>, String>,
+    stale: Option<&[Departure]>,
+) -> Result<(Vec<Departure>, bool), String> {
+    match mobile {
+        Ok(rows) => Ok((rows, true)),
+        Err(mobile_error) => match legacy {
+            Ok(rows) if !rows.is_empty() => Ok((rows, true)),
+            legacy => {
+                if let Some(rows) = stale {
+                    return Ok((rows.to_vec(), false));
+                }
+                let legacy_error = legacy.err().unwrap_or_else(|| "沒有預測".to_owned());
+                Err(format!("{mobile_error}；舊版電車 ETA：{legacy_error}"))
+            }
+        },
+    }
+}
+
+#[derive(Deserialize)]
+struct MobileResponse {
+    success: bool,
+    data: Option<MobileData>,
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MobileData {
+    etas: Vec<MobileDeparture>,
+}
+
+#[derive(Deserialize)]
+struct MobileDeparture {
+    destination_code: String,
+    destination: String,
+    arriving_in: serde_json::Value,
+    eta_type: EtaType,
+    estimated_arrival_time: Option<String>,
+    tram_no: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum EtaType {
+    Actual,
+    Scheduled,
+}
+
+fn parse_mobile_departures(text: &str) -> Result<Vec<Departure>, String> {
+    let response: MobileResponse = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    if !response.success {
+        return Err(response
+            .message
+            .unwrap_or_else(|| "電車 ETA 請求失敗".to_owned()));
+    }
+    response
+        .data
+        .ok_or("電車 ETA 缺少 data")?
+        .etas
+        .into_iter()
+        .map(|row| {
+            let minutes = match row.arriving_in {
+                serde_json::Value::Number(number) => number.as_i64(),
+                serde_json::Value::String(text) if text == "ARRIVED" => Some(0),
+                serde_json::Value::String(text) => text.parse::<i64>().ok(),
+                _ => None,
+            }
+            .filter(|minutes| *minutes >= 0)
+            .ok_or("無效電車到站分鐘數")?;
+            Ok(Departure {
+                destination_code: row.destination_code,
+                destination_en: row.destination.clone(),
+                destination_tc: row.destination,
+                minutes_until: minutes,
+                scheduled: matches!(row.eta_type, EtaType::Scheduled),
+                estimated_arrival_time: row.estimated_arrival_time,
+                tram_no: row.tram_no,
+            })
+        })
+        .collect()
+}
+
+async fn legacy_departures(stop_code: &str) -> Result<Vec<Departure>, String> {
     let xml = super::get_text(
         &format!(
             "{SITE}nextTram/geteat.php?stop_code={}",
@@ -235,6 +401,9 @@ fn parse_departures(xml: &str) -> Result<Vec<Departure>, String> {
             return Err("無效電車到站狀態".to_owned());
         }
         departures.push(Departure {
+            scheduled: false,
+            estimated_arrival_time: None,
+            tram_no: None,
             destination_code: get("dest_stop_code")?,
             destination_en: get("tram_dest_en")?,
             destination_tc: get("tram_dest_tc")?,
@@ -251,6 +420,146 @@ fn parse_departures(xml: &str) -> Result<Vec<Departure>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn actual() -> Vec<Departure> {
+        parse_mobile_departures(include_str!("fixtures/tram_mobile_actual.json")).unwrap()
+    }
+
+    #[test]
+    fn parses_captured_mobile_predictions() {
+        let rows = actual();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].minutes_until, 0);
+        assert!(!rows[0].scheduled);
+        assert_eq!(rows[0].destination_code, "WST");
+        assert_eq!(rows[0].destination_en, "Shek Tong Tsui");
+        assert_eq!(rows[0].destination_tc, rows[0].destination_en);
+        assert!(rows[0].estimated_arrival_time.is_some());
+        assert_eq!(rows[0].tram_no, None);
+        let rows =
+            parse_mobile_departures(include_str!("fixtures/tram_mobile_scheduled.json")).unwrap();
+        assert_eq!(rows[0].minutes_until, 1);
+        assert!(rows[0].scheduled);
+        assert_eq!(rows[0].estimated_arrival_time, None);
+        assert_eq!(rows[0].tram_no, Some(911));
+    }
+
+    #[test]
+    fn mobile_empty_optional_and_invalid_payloads() {
+        assert!(
+            parse_mobile_departures(r#"{"success":true,"data":{"etas":[]}}"#)
+                .unwrap()
+                .is_empty()
+        );
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/tram_mobile_actual.json")).unwrap();
+        let row = &mut value["data"]["etas"][0];
+        row.as_object_mut()
+            .unwrap()
+            .remove("estimated_arrival_time");
+        row["unknown_field"] = serde_json::json!(true);
+        row["arriving_in"] = serde_json::json!("7");
+        let rows = parse_mobile_departures(&value.to_string()).unwrap();
+        assert_eq!(rows[0].minutes_until, 7);
+        assert_eq!(rows[0].estimated_arrival_time, None);
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!(1.5),
+            serde_json::json!(-1),
+            serde_json::json!("soon"),
+            serde_json::json!("-2"),
+            serde_json::json!(18446744073709551615_u64),
+        ] {
+            value["data"]["etas"][0]["arriving_in"] = invalid;
+            assert!(parse_mobile_departures(&value.to_string()).is_err());
+        }
+        for invalid in [
+            "",
+            "<html>error</html>",
+            r#"{"success":true}"#,
+            r#"{"success":false}"#,
+            r#"{"success":true,"data":{"etas":[{}]}}"#,
+        ] {
+            assert!(parse_mobile_departures(invalid).is_err());
+        }
+        assert_eq!(
+            parse_mobile_departures(include_str!("fixtures/tram_mobile_not_found.json"))
+                .unwrap_err(),
+            "Station code '10W' not found in eastbound routes"
+        );
+    }
+
+    #[test]
+    fn cache_expires_and_isolates_codes_and_directions() {
+        let mut cache = EtaCache::default();
+        let now = Instant::now();
+        assert!(cache.fresh("WM", Direction::Westbound, now).is_none());
+        cache.insert("WM", Direction::Westbound, now, actual());
+        assert_eq!(
+            cache.fresh("WM", Direction::Westbound, now).unwrap().len(),
+            3
+        );
+        assert!(cache.fresh("WM", Direction::Eastbound, now).is_none());
+        assert!(cache.fresh("HVT", Direction::Westbound, now).is_none());
+        assert!(cache
+            .fresh(
+                "WM",
+                Direction::Westbound,
+                now + ETA_TTL - Duration::from_nanos(1)
+            )
+            .is_some());
+        assert!(cache
+            .fresh("WM", Direction::Westbound, now + ETA_TTL)
+            .is_none());
+        assert!(cache.get("WM", Direction::Westbound).is_some());
+        cache.insert("HVT", Direction::Eastbound, now, Vec::new());
+        assert_eq!(
+            cache.fresh("HVT", Direction::Eastbound, now),
+            Some([].as_slice())
+        );
+        cache.insert("WM", Direction::Westbound, now + ETA_TTL, Vec::new());
+        assert_eq!(
+            cache.fresh("WM", Direction::Westbound, now + ETA_TTL),
+            Some([].as_slice())
+        );
+    }
+
+    #[test]
+    fn fallback_prefers_mobile_then_legacy_then_stale() {
+        let mobile = actual();
+        let legacy = parse_departures(include_str!(
+            "fixtures/tram_eta_synthetic_from_client_js.xml"
+        ))
+        .unwrap();
+        assert_eq!(
+            resolve_departures(Ok(mobile.clone()), Ok(legacy.clone()), Some(&[])),
+            Ok((mobile.clone(), true))
+        );
+        assert_eq!(
+            resolve_departures(Ok(Vec::new()), Ok(legacy.clone()), Some(&mobile)),
+            Ok((Vec::new(), true))
+        );
+        assert_eq!(
+            resolve_departures(Err("mobile".into()), Ok(legacy.clone()), Some(&mobile)),
+            Ok((legacy, true))
+        );
+        for legacy in [Ok(Vec::new()), Err("legacy".into())] {
+            assert_eq!(
+                resolve_departures(Err("mobile".into()), legacy.clone(), Some(&mobile)),
+                Ok((mobile.clone(), false))
+            );
+            assert_eq!(
+                resolve_departures(Err("mobile".into()), legacy.clone(), Some(&[])),
+                Ok((Vec::new(), false))
+            );
+            let error = resolve_departures(Err("mobile".into()), legacy, None).unwrap_err();
+            assert!(error.contains("mobile"));
+            assert!(error.contains("legacy") || error.contains("沒有預測"));
+        }
+        assert_eq!(Direction::Westbound.as_str(), "westbound");
+        assert_eq!(Direction::Eastbound.as_str(), "eastbound");
+    }
 
     #[test]
     fn parses_real_stops_and_empty_predictions() {
