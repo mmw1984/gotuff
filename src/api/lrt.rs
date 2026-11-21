@@ -16,19 +16,19 @@ pub struct Station {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Route {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub route_no: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub dest_ch: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub time_ch: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub train_length: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
 pub struct Platform {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub platform_id: String,
     #[serde(default)]
     pub route_list: Vec<Route>,
@@ -72,7 +72,9 @@ pub fn stations() -> Result<Vec<Station>, String> {
 
 #[cfg(test)]
 pub fn parse_schedule(json: &str) -> Result<Schedule, String> {
-    serde_json::from_str(json).map_err(|error| error.to_string())
+    serde_json::from_str(json)
+        .map(filter_schedule)
+        .map_err(|error| error.to_string())
 }
 
 pub async fn schedule(station_id: &str) -> Result<Schedule, String> {
@@ -81,6 +83,16 @@ pub async fn schedule(station_id: &str) -> Result<Schedule, String> {
         urlencoding::encode(station_id)
     ))
     .await
+    .map(filter_schedule)
+}
+
+fn filter_schedule(mut schedule: Schedule) -> Schedule {
+    for platform in &mut schedule.platform_list {
+        platform
+            .route_list
+            .retain(|route| !route.time_ch.trim().is_empty());
+    }
+    schedule
 }
 
 #[cfg(test)]
@@ -102,11 +114,30 @@ mod tests {
 
     #[test]
     fn parses_light_rail_schedule() {
-        let schedule = parse_schedule(
-            r#"{"platform_list":[{"platform_id":"1","route_list":[{"route_no":"505","dest_ch":"三聖","time_ch":"2分鐘","train_length":"2卡"}]}]}"#,
-        )
-        .unwrap();
-        assert_eq!(schedule.platform_list[0].route_list[0].route_no, "505");
-        assert_eq!(schedule.platform_list[0].route_list[0].time_ch, "2分鐘");
+        let schedule = parse_schedule(include_str!("fixtures/lrt_station_1.json")).unwrap();
+        let platform = schedule
+            .platform_list
+            .iter()
+            .find(|platform| platform.platform_id == "3")
+            .unwrap();
+        let route = platform
+            .route_list
+            .iter()
+            .find(|route| route.route_no == "615")
+            .unwrap();
+        assert_eq!(route.time_ch, "5 分鐘");
+        assert_eq!(route.train_length, "1");
+        assert!(schedule
+            .platform_list
+            .iter()
+            .flat_map(|platform| &platform.route_list)
+            .all(|route| !route.time_ch.is_empty()));
+        assert!(schedule
+            .platform_list
+            .iter()
+            .find(|platform| platform.platform_id == "2")
+            .unwrap()
+            .route_list
+            .is_empty());
     }
 }

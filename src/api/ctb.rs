@@ -22,7 +22,7 @@ pub struct Route {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Stop {
     pub stop: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_u32")]
     pub seq: u32,
     #[serde(default)]
     pub name_tc: String,
@@ -87,24 +87,23 @@ mod tests {
 
     #[test]
     fn parses_citybus_payloads() {
-        let routes: DataResponse<Vec<Route>> = serde_json::from_str(
-            r#"{"data":[{"route":"970","orig_tc":"蘇屋","dest_tc":"數碼港","orig_en":"So Uk","dest_en":"Cyberport"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(routes.data[0].route, "970");
-        assert_eq!(routes.data[0].dest_tc, "數碼港");
-        let eta: DataResponse<Vec<Eta>> = serde_json::from_str(
-            r#"{"data":[{"eta":"2025-01-01T10:00:00+08:00","seq":1,"rmk_tc":"有車到站"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(eta.data[0].seq, Some(1));
-        assert_eq!(eta.data[0].rmk_tc.as_deref(), Some("有車到站"));
+        let routes: DataResponse<Vec<Route>> =
+            serde_json::from_str(include_str!("fixtures/ctb_routes.json")).unwrap();
+        assert_eq!(routes.data[0].route, "1");
+        assert_eq!(routes.data[0].dest_tc, "跑馬地 (上)");
+
+        let etas: DataResponse<Vec<Eta>> =
+            serde_json::from_str(include_str!("fixtures/ctb_eta_1_stop_001027.json")).unwrap();
+        assert_eq!(etas.data[0].seq, Some(18));
+        assert_eq!(etas.data[0].dir.as_deref(), Some("I"));
+        assert!(etas.data[0].eta.is_some());
     }
 
     #[test]
     fn parses_citybus_stops() {
         let stops: DataResponse<Vec<Stop>> =
-            serde_json::from_str(r#"{"data":[{"stop":"CTB1","seq":1,"name_tc":"金鐘"}]}"#).unwrap();
-        assert_eq!(stops.data[0].name_tc, "金鐘");
+            serde_json::from_str(include_str!("fixtures/ctb_route_stops_1_outbound.json")).unwrap();
+        assert_eq!(stops.data[0].stop, "001027");
+        assert_eq!(stops.data[0].seq, 1);
     }
 }

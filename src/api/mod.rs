@@ -1,3 +1,4 @@
+use chrono::TimeZone;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
@@ -22,6 +23,25 @@ where
     })
 }
 
+pub fn deserialize_u32<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Number(value) => value
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .ok_or_else(|| serde::de::Error::custom("expected a 32-bit unsigned integer")),
+        serde_json::Value::String(value) => value
+            .parse()
+            .map_err(|_| serde::de::Error::custom("expected a 32-bit unsigned integer")),
+        other => Err(serde::de::Error::custom(format!(
+            "expected a 32-bit unsigned integer, found {other}"
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct DataResponse<T> {
     pub data: T,
@@ -44,31 +64,67 @@ pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
 }
 
 pub fn minutes_until(eta: Option<&str>) -> Option<i64> {
-    let eta = eta?.parse::<chrono::DateTime<chrono::FixedOffset>>().ok()?;
+    let eta = eta?;
+    let timestamp = chrono::DateTime::parse_from_rfc3339(eta).ok().or_else(|| {
+        let local = chrono::NaiveDateTime::parse_from_str(eta, "%Y-%m-%d %H:%M:%S").ok()?;
+        let hong_kong = chrono::FixedOffset::east_opt(8 * 60 * 60)?;
+        hong_kong.from_local_datetime(&local).single()
+    })?;
     Some(
-        (eta.with_timezone(&chrono::Utc) - chrono::Utc::now())
+        (timestamp.with_timezone(&chrono::Utc) - chrono::Utc::now())
             .num_minutes()
             .max(0),
     )
 }
 
-pub fn eta_label(eta: Option<&str>) -> String {
-    match minutes_until(eta) {
+pub fn minutes_label(minutes: Option<i64>) -> String {
+    match minutes {
         Some(0) => "即將到達".to_owned(),
         Some(minutes) => format!("{minutes} 分鐘"),
         None => "暫時未有資料".to_owned(),
     }
 }
 
+pub fn eta_label(eta: Option<&str>) -> String {
+    minutes_label(minutes_until(eta))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn future_time() -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now() + chrono::Duration::minutes(5)
+    }
 
     #[test]
     fn parses_data_envelope() {
         let response: DataResponse<Vec<serde_json::Value>> =
             serde_json::from_str(r#"{"data":[{"route":"1A"}]}"#).unwrap();
         assert_eq!(response.data[0]["route"], "1A");
+    }
+
+    #[test]
+    fn parses_rfc3339_eta_relative_to_now() {
+        let eta = future_time().to_rfc3339();
+        assert!(matches!(minutes_until(Some(&eta)), Some(4 | 5)));
+    }
+
+    #[test]
+    fn parses_hong_kong_local_eta_relative_to_now() {
+        let hong_kong = chrono::FixedOffset::east_opt(8 * 60 * 60).unwrap();
+        let eta = future_time()
+            .with_timezone(&hong_kong)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        assert!(matches!(minutes_until(Some(&eta)), Some(4 | 5)));
+    }
+
+    #[test]
+    fn formats_minute_labels() {
+        assert_eq!(minutes_label(Some(0)), "即將到達");
+        assert_eq!(minutes_label(Some(8)), "8 分鐘");
+        assert_eq!(minutes_label(None), "暫時未有資料");
     }
 
     #[test]

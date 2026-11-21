@@ -30,8 +30,18 @@ pub struct Train {
     pub plat: String,
     #[serde(default)]
     pub time: String,
-    #[serde(default)]
-    pub ttnt: serde_json::Value,
+    #[serde(default, deserialize_with = "super::deserialize_string")]
+    pub ttnt: String,
+}
+
+impl Train {
+    pub fn minutes(&self) -> Option<i64> {
+        self.ttnt
+            .parse::<i64>()
+            .ok()
+            .map(|minutes| minutes.max(0))
+            .or_else(|| super::minutes_until(Some(&self.time)))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -173,13 +183,32 @@ mod tests {
 
     #[test]
     fn parses_mtr_train_schedule() {
-        let schedule = parse_schedule(
-            r#"{"data":{"TKL-TKO":{"UP":[{"dest":"NOP","plat":"1","time":"2025-01-01T10:00:00+08:00","ttnt":2}],"DOWN":[]}}}"#,
-            "TKL",
-            "TKO",
-        )
-        .unwrap();
-        assert_eq!(schedule.up[0].dest, "NOP");
+        let schedule =
+            parse_schedule(include_str!("fixtures/mtr_tkl_tko.json"), "TKL", "TKO").unwrap();
+        assert_eq!(schedule.up[0].dest, "POA");
         assert_eq!(schedule.up[0].plat, "1");
+        assert_eq!(schedule.up[0].minutes(), Some(0));
+    }
+
+    #[test]
+    fn train_minutes_prefers_ttnt() {
+        let train: Train = serde_json::from_str(r#"{"time":"invalid","ttnt":"3"}"#).unwrap();
+        assert_eq!(train.minutes(), Some(3));
+    }
+
+    #[test]
+    fn train_minutes_falls_back_to_hong_kong_time() {
+        let hong_kong = chrono::FixedOffset::east_opt(8 * 60 * 60).unwrap();
+        let time = (chrono::Utc::now() + chrono::Duration::minutes(5))
+            .with_timezone(&hong_kong)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let train = Train {
+            dest: String::new(),
+            plat: String::new(),
+            time,
+            ttnt: String::new(),
+        };
+        assert!(matches!(train.minutes(), Some(4 | 5)));
     }
 }

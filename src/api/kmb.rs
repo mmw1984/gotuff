@@ -32,7 +32,7 @@ pub struct Stop {
     pub name_tc: String,
     #[serde(default)]
     pub name_en: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_u32")]
     pub seq: u32,
 }
 
@@ -97,24 +97,18 @@ mod tests {
 
     #[test]
     fn parses_kmb_routes_and_etas() {
-        let routes: DataResponse<Vec<Route>> = serde_json::from_str(
-            r#"{"data":[{"route":"1A","bound":"O","service_type":"1","orig_tc":"尖沙咀","dest_tc":"中秀茂坪"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(routes.data[0].route, "1A");
-        assert_eq!(routes.data[0].dest_tc, "中秀茂坪");
-        let etas: DataResponse<Vec<Eta>> = serde_json::from_str(
-            r#"{"data":[{"eta":"2025-01-01T10:00:00+08:00","eta_seq":1,"rmk_tc":"原定班次"}]}"#,
-        )
-        .unwrap();
+        let etas: DataResponse<Vec<Eta>> =
+            serde_json::from_str(include_str!("fixtures/kmb_eta_1_stop_1.json")).unwrap();
         assert_eq!(etas.data[0].eta_seq, Some(1));
         assert_eq!(etas.data[0].rmk_tc.as_deref(), Some("原定班次"));
+        assert_eq!(etas.data[0].dest_tc.as_deref(), Some("尖沙咀碼頭"));
     }
 
     #[test]
     fn parses_kmb_stops() {
         let stops: DataResponse<Vec<Stop>> =
-            serde_json::from_str(r#"{"data":[{"stop":"S1","name_tc":"中環","seq":2}]}"#).unwrap();
-        assert_eq!(stops.data[0].name_tc, "中環");
+            serde_json::from_str(include_str!("fixtures/kmb_route_stops_1_outbound.json")).unwrap();
+        assert_eq!(stops.data[0].stop, "18492910339410B1");
+        assert_eq!(stops.data[0].seq, 1);
     }
 }

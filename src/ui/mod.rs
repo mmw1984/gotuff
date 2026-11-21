@@ -165,7 +165,7 @@ fn BusTab(on_open: EventHandler<BusRoute>) -> Element {
 
     let query = search().trim().to_lowercase();
     let route_data = routes();
-    let filtered = match &route_data {
+    let matching = match &route_data {
         Some(Ok(routes)) => routes
             .iter()
             .filter(|route| {
@@ -174,11 +174,12 @@ fn BusTab(on_open: EventHandler<BusRoute>) -> Element {
                     || route.destination.to_lowercase().contains(&query)
                     || route.origin.to_lowercase().contains(&query)
             })
-            .take(70)
             .cloned()
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
+    let match_count = matching.len();
+    let filtered = matching.into_iter().take(70).collect::<Vec<_>>();
     let keys = [
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "A", "B", "C", "E", "K", "M", "N", "P",
         "R", "S", "T", "X",
@@ -225,7 +226,7 @@ fn BusTab(on_open: EventHandler<BusRoute>) -> Element {
             Some(Err(error)) => rsx! { ErrorState { message: error, on_retry: move |_| retry.with_mut(|attempt| *attempt += 1) } },
             Some(Ok(_)) if filtered.is_empty() => rsx! { EmptyState { message: "搵唔到符合嘅路線" } },
             Some(Ok(_)) => rsx! {
-                div { class: "list-label", "路線", span { "{filtered.len()} 條" } }
+                div { class: "list-label", "路線", span { "{match_count} 條" } }
                 div { class: "route-list",
                     for route in filtered {
                         BusRouteCard { route, on_open }
@@ -377,7 +378,6 @@ fn BusDetail(route: BusRoute, favourites: Signal<Vec<Favourite>>) -> Element {
                     Company::Ctb => ctb::etas(&stop.stop, &route.route).await.map(|items| {
                         items
                             .into_iter()
-                            .filter(|eta| eta.dir.as_deref().is_none_or(|dir| dir == "O"))
                             .filter_map(|eta| {
                                 eta.eta.map(|time| (time, eta.rmk_tc.unwrap_or_default()))
                             })
@@ -517,7 +517,7 @@ fn BusStopCard(
                         Some(Ok(values)) => rsx! {
                             div { class: "eta-list",
                                 for value in values {
-                                    EtaRow { time: value.0, remark: value.1 }
+                                    EtaRow { label: api::eta_label(Some(&value.0)), remark: value.1 }
                                 }
                             }
                         }
@@ -529,11 +529,11 @@ fn BusStopCard(
 }
 
 #[component]
-fn EtaRow(time: String, remark: String) -> Element {
+fn EtaRow(label: String, remark: String) -> Element {
     rsx! {
         div { class: "eta-row",
             span { class: "eta-index", "•" }
-            strong { class: "eta-time", "{api::eta_label(Some(&time))}" }
+            strong { class: "eta-time", "{label}" }
             if !remark.is_empty() { span { class: "eta-remark", "{remark}" } }
         }
     }
@@ -600,17 +600,18 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
         }
     });
 
-    let filtered = match routes() {
+    let matching = match routes() {
         Some(Ok(items)) => {
             let query = search().to_lowercase();
             items
                 .into_iter()
                 .filter(|item| item.route_code.to_lowercase().contains(&query))
-                .take(100)
                 .collect::<Vec<_>>()
         }
         _ => Vec::new(),
     };
+    let match_count = matching.len();
+    let filtered = matching.into_iter().take(100).collect::<Vec<_>>();
     let region_name = match region().as_str() {
         "HKI" => "港島",
         "KLN" => "九龍",
@@ -663,7 +664,7 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
                 Some(Err(error)) => rsx! { ErrorState { message: error, on_retry: move |_| routes_retry.with_mut(|attempt| *attempt += 1) } },
                 Some(Ok(_)) if filtered.is_empty() => rsx! { EmptyState { message: "暫時未有小巴路線" } },
                 Some(Ok(_)) => rsx! {
-                    div { class: "list-label", "路線", span { "{filtered.len()} 條" } }
+                    div { class: "list-label", "路線", span { "{match_count} 條" } }
                     div { class: "route-list",
                         for route in filtered {
                             GmbRouteCard { route, selected }
@@ -685,15 +686,22 @@ fn GmbRouteCard(
         button { class: "route-card", onclick: move |_| {
             let summary = route_value.clone();
             spawn(async move {
-                if let Ok(detail) = gmb::route(&summary.route_id).await {
+                if let Ok(detail) = gmb::route(&summary.region, &summary.route_code).await {
                     if let Some(direction) = detail.route_seq.into_iter().next() {
-                        selected.set(Some((summary, direction)));
+                        selected.set(Some((
+                            gmb::RouteSummary {
+                                route_code: detail.route_code,
+                                route_id: detail.route_id,
+                                region: summary.region,
+                            },
+                            direction,
+                        )));
                     }
                 }
             });
         },
             div { class: "route-number small-route-number", "{route.route_code}" }
-            div { class: "route-copy", div { class: "route-dest", "小巴專線" }, div { class: "route-origin", "{route.route_id}" } }
+            div { class: "route-copy", div { class: "route-dest", "公共小巴" }, div { class: "route-origin", "{route.region}" } }
             span { class: "card-arrow", "›" }
         }
     }
@@ -747,7 +755,7 @@ fn GmbStopCard(
                         Some(Ok(items)) => rsx! {
                             div { class: "eta-list",
                                 for item in items.into_iter().take(3) {
-                                    EtaRow { time: item.eta.unwrap_or_default(), remark: item.remarks_tc.unwrap_or_default() }
+                                    EtaRow { label: api::eta_label(item.eta.as_deref()), remark: item.remarks_tc.unwrap_or_default() }
                                 }
                             }
                         }
@@ -924,7 +932,7 @@ fn TrainRow(train: mtr::Train, destination: String) -> Element {
     rsx! {
         div { class: "train-row",
             div { class: "train-time",
-                strong { "{api::eta_label(Some(&train.time))}" }
+                strong { "{api::minutes_label(train.minutes())}" }
                 span { "月台 {train.plat}" }
             }
             div { class: "train-destination", "往 {destination}" }
@@ -1095,7 +1103,12 @@ fn FavouriteCard(
                                 items
                                     .into_iter()
                                     .filter_map(|eta| {
-                                        eta.eta.map(|time| (time, eta.rmk_tc.unwrap_or_default()))
+                                        eta.eta.map(|time| {
+                                            (
+                                                api::eta_label(Some(&time)),
+                                                eta.rmk_tc.unwrap_or_default(),
+                                            )
+                                        })
                                     })
                                     .take(3)
                                     .collect()
@@ -1105,7 +1118,12 @@ fn FavouriteCard(
                             items
                                 .into_iter()
                                 .filter_map(|eta| {
-                                    eta.eta.map(|time| (time, eta.rmk_tc.unwrap_or_default()))
+                                    eta.eta.map(|time| {
+                                        (
+                                            api::eta_label(Some(&time)),
+                                            eta.rmk_tc.unwrap_or_default(),
+                                        )
+                                    })
                                 })
                                 .take(3)
                                 .collect()
@@ -1123,8 +1141,12 @@ fn FavouriteCard(
                         items
                             .into_iter()
                             .filter_map(|eta| {
-                                eta.eta
-                                    .map(|time| (time, eta.remarks_tc.unwrap_or_default()))
+                                eta.eta.map(|time| {
+                                    (
+                                        api::eta_label(Some(&time)),
+                                        eta.remarks_tc.unwrap_or_default(),
+                                    )
+                                })
                             })
                             .take(3)
                             .collect()
@@ -1136,7 +1158,12 @@ fn FavouriteCard(
                             .into_iter()
                             .chain(schedule.down)
                             .take(3)
-                            .map(|train| (train.time, format!("往 {}", train.dest)))
+                            .map(|train| {
+                                (
+                                    api::minutes_label(train.minutes()),
+                                    format!("往 {}", train.dest),
+                                )
+                            })
                             .collect()
                     })
                 }
@@ -1170,7 +1197,7 @@ fn FavouriteCard(
                 Some(Ok(values)) if values.is_empty() => rsx! { p { class: "muted-message", "暫時未有到站資料" } },
                 Some(Ok(values)) => rsx! { div { class: "favorite-etas",
                     for value in values {
-                        FavouriteEtaRow { time: value.0, remark: value.1 }
+                        FavouriteEtaRow { label: value.0, remark: value.1 }
                     }
                 } },
             }
@@ -1185,10 +1212,10 @@ fn FavouriteCard(
 }
 
 #[component]
-fn FavouriteEtaRow(time: String, remark: String) -> Element {
+fn FavouriteEtaRow(label: String, remark: String) -> Element {
     rsx! {
         span { class: "favorite-eta",
-            strong { "{api::eta_label(Some(&time))}" }
+            strong { "{label}" }
             if !remark.is_empty() { span { "{remark}" } }
         }
     }

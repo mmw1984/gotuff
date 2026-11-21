@@ -1,8 +1,53 @@
 use serde::{Deserialize, Serialize};
 
-use super::{get_json, DataResponse};
+use super::get_json;
 
 const BASE: &str = "https://data.etagmb.gov.hk";
+
+#[derive(Debug, Deserialize)]
+struct RouteListResponse {
+    data: RouteList,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteList {
+    routes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteResponse {
+    data: Vec<RouteRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteRecord {
+    #[serde(default, deserialize_with = "super::deserialize_string")]
+    route_id: String,
+    #[serde(default, deserialize_with = "super::deserialize_string")]
+    route_code: String,
+    #[serde(default)]
+    directions: Vec<Direction>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteStopsResponse {
+    data: RouteStopsData,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteStopsData {
+    route_stops: Vec<Stop>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EtaResponse {
+    data: EtaData,
+}
+
+#[derive(Debug, Deserialize)]
+struct EtaData {
+    eta: Vec<Eta>,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RouteSummary {
@@ -52,7 +97,7 @@ pub struct Stop {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Eta {
-    #[serde(default)]
+    #[serde(default, alias = "timestamp")]
     pub eta: Option<String>,
     #[serde(default)]
     pub eta_seq: Option<u32>,
@@ -61,36 +106,61 @@ pub struct Eta {
 }
 
 pub async fn routes(region: &str) -> Result<Vec<RouteSummary>, String> {
-    let response: DataResponse<Vec<RouteSummary>> =
-        get_json(&format!("{BASE}/route/{region}")).await?;
-    Ok(response.data)
+    let response: RouteListResponse = get_json(&format!("{BASE}/route/{region}")).await?;
+    Ok(response
+        .data
+        .routes
+        .into_iter()
+        .map(|route_code| RouteSummary {
+            route_code,
+            route_id: String::new(),
+            region: region.to_owned(),
+        })
+        .collect())
 }
 
-pub async fn route(route_id: &str) -> Result<RouteDetail, String> {
-    let response: DataResponse<RouteDetail> =
-        get_json(&format!("{BASE}/route/{}", encode(route_id))).await?;
-    Ok(response.data)
+pub async fn route(region: &str, route_code: &str) -> Result<RouteDetail, String> {
+    let response: RouteResponse = get_json(&format!(
+        "{BASE}/route/{}/{}",
+        encode(region),
+        encode(route_code)
+    ))
+    .await?;
+    route_detail(response)
 }
 
 pub async fn route_stops(route_id: &str, route_seq: &str) -> Result<Vec<Stop>, String> {
-    let response: DataResponse<Vec<Stop>> = get_json(&format!(
+    let response: RouteStopsResponse = get_json(&format!(
         "{BASE}/route-stop/{}/{}",
         encode(route_id),
         encode(route_seq)
     ))
     .await?;
-    Ok(response.data)
+    Ok(response.data.route_stops)
 }
 
 pub async fn eta(route_id: &str, route_seq: &str, stop_seq: &str) -> Result<Vec<Eta>, String> {
-    let response: DataResponse<Vec<Eta>> = get_json(&format!(
+    let response: EtaResponse = get_json(&format!(
         "{BASE}/eta/route-stop/{}/{}/{}",
         encode(route_id),
         encode(route_seq),
         encode(stop_seq)
     ))
     .await?;
-    Ok(response.data)
+    Ok(response.data.eta)
+}
+
+fn route_detail(response: RouteResponse) -> Result<RouteDetail, String> {
+    let route = response
+        .data
+        .into_iter()
+        .next()
+        .ok_or_else(|| "暫時未有路線資料".to_owned())?;
+    Ok(RouteDetail {
+        route_id: route.route_id,
+        route_code: route.route_code,
+        route_seq: route.directions,
+    })
 }
 
 fn encode(value: &str) -> String {
@@ -103,22 +173,28 @@ mod tests {
 
     #[test]
     fn parses_minibus_data() {
-        let routes: DataResponse<Vec<RouteSummary>> = serde_json::from_str(
-            r#"{"data":[{"route_code":"1","route_id":"HKI-1","region":"HKI"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(routes.data[0].route_id, "HKI-1");
-        let detail: DataResponse<RouteDetail> = serde_json::from_str(
-            r#"{"data":{"route_id":"HKI-1","route_code":"1","route_seq":[{"route_seq":"1","orig_tc":"中環","dest_tc":"山頂"}]}}"#,
-        )
-        .unwrap();
-        assert_eq!(detail.data.route_seq[0].dest_tc, "山頂");
-        let stops: DataResponse<Vec<Stop>> =
-            serde_json::from_str(r#"{"data":[{"stop_seq":"1","stop_id":"100","name_tc":"中環"}]}"#)
-                .unwrap();
-        assert_eq!(stops.data[0].name_tc, "中環");
-        let etas: DataResponse<Vec<Eta>> =
-            serde_json::from_str(r#"{"data":[{"eta":"2025-01-01T10:00:00+08:00"}]}"#).unwrap();
-        assert!(etas.data[0].eta.is_some());
+        let routes: RouteListResponse =
+            serde_json::from_str(include_str!("fixtures/gmb_routes_hki.json")).unwrap();
+        assert!(routes.data.routes.iter().any(|code| code == "1"));
+
+        let route: RouteResponse =
+            serde_json::from_str(include_str!("fixtures/gmb_route_hki_1.json")).unwrap();
+        let route = route_detail(route).unwrap();
+        assert_eq!(route.route_id, "2006408");
+        assert_eq!(route.route_seq[0].route_seq, "1");
+        assert_eq!(route.route_seq[0].dest_tc, "中環(香港站公共運輸交匯處)");
+
+        let stops: RouteStopsResponse =
+            serde_json::from_str(include_str!("fixtures/gmb_route_stops_hki_1.json")).unwrap();
+        assert_eq!(stops.data.route_stops[0].stop_seq, "1");
+        assert_eq!(stops.data.route_stops[0].stop_id, "20014489");
+
+        let etas: EtaResponse =
+            serde_json::from_str(include_str!("fixtures/gmb_eta_hki_1_stop_1.json")).unwrap();
+        assert_eq!(etas.data.eta[0].eta_seq, Some(1));
+        assert_eq!(
+            etas.data.eta[0].eta.as_deref(),
+            Some("2026-11-21T15:35:00.000+08:00")
+        );
     }
 }
