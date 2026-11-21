@@ -6,6 +6,7 @@ use std::{
 
 use dioxus::core::Task;
 use dioxus::prelude::*;
+use futures::future::join_all;
 use futures::{channel::oneshot, future, stream, StreamExt};
 use futures_timer::Delay;
 
@@ -1823,7 +1824,14 @@ fn RouteDetail(
     }));
 
     let route_for_live_buses = route.clone();
+    let mut gmb_live_task = use_signal(|| None::<Task>);
+    use_drop(move || {
+        map::set_live_buses("", "", &[], &[]);
+    });
     use_effect(use_reactive!(|(route_for_live_buses, route_index)| {
+        if let Some(previous) = gmb_live_task.write().take() {
+            previous.cancel();
+        }
         let stops = projected_map_stops();
         if let RouteSelection::Bus(bus) = &route_for_live_buses {
             let agencies = live_tracker_agencies(&route_for_live_buses, &route_index);
@@ -1835,6 +1843,37 @@ fn RouteDetail(
             );
         } else {
             map::set_live_buses("", "", &[], &stops);
+            if let (RouteSelection::Gmb { choice, .. }, Some(Ok(route_stops))) =
+                (&route_for_live_buses, route_stops())
+            {
+                let choice = choice.clone();
+                let task = spawn(async move {
+                    loop {
+                        let arrivals = join_all(route_stops.iter().map(|stop| {
+                            let choice = &choice;
+                            async move {
+                                (
+                                    stop.id.clone(),
+                                    gmb::eta(&choice.route_id, &choice.route_seq, &stop.sequence)
+                                        .await,
+                                )
+                            }
+                        }))
+                        .await;
+                        let vehicles = arrivals
+                            .into_iter()
+                            .map(|(id, result)| result.map(|etas| (id, etas)))
+                            .collect::<Result<Vec<_>, _>>()
+                            .map(|arrivals| {
+                                gmb::infer_vehicles(&arrivals, chrono::Utc::now().timestamp())
+                            })
+                            .unwrap_or_default();
+                        map::set_gmb_vehicles(&stops, &vehicles);
+                        Delay::new(Duration::from_secs(30)).await;
+                    }
+                });
+                gmb_live_task.set(Some(task));
+            }
         }
     }));
 

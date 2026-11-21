@@ -125,6 +125,11 @@ pub fn set_live_buses(route: &str, direction: &str, agencies: &[&str], stops: &[
     invoke(&format!("setLiveBuses({payload})"));
 }
 
+pub fn set_gmb_vehicles(stops: &[MapStop], vehicles: &[crate::api::gmb::EstimatedVehicle]) {
+    let payload = serde_json::json!({ "stops": stops, "vehicles": vehicles });
+    invoke(&format!("setGmbVehicles({payload})"));
+}
+
 pub fn select_stop(id: Option<&str>) {
     let Ok(id) = serde_json::to_string(&id) else {
         return;

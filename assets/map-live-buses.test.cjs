@@ -7,6 +7,13 @@ const context = { window: {} };
 runInNewContext(readFileSync(`${__dirname}/map-live-buses.js`, 'utf8'), context);
 const { advancedProgress, interpolatePosition } = context.window.hkMapLiveBuses;
 
+function runMap(source, sandbox) {
+  sandbox.window.addEventListener = () => {};
+  sandbox.MutationObserver = class { observe() {} };
+  sandbox.document ??= {};
+  runInNewContext(source, sandbox);
+}
+
 function renderLiveMarker(routeNumber, agency = 'ctb') {
   const source = readFileSync(`${__dirname}/map.js`, 'utf8');
   const start = source.indexOf('  function addLiveMarker(');
@@ -131,6 +138,140 @@ test('advances bus progress smoothly between tracker updates', () => {
   };
   assert.equal(advancedProgress(bus, 130), 0.55);
   assert.equal(advancedProgress(bus, 300), 1);
+});
+
+test('external GMB vehicles replace snapshots and leave WebSocket tracking usable', () => {
+  const sockets = [];
+  const sandbox = {
+    window: { hkMapLiveBuses: context.window.hkMapLiveBuses, cancelAnimationFrame() {}, clearTimeout() {} },
+    WebSocket: class {
+      constructor(url) { this.url = url; sockets.push(this); }
+      close() { this.closed = true; }
+    },
+  };
+  const source = readFileSync(`${__dirname}/map.js`, 'utf8').replace(
+    '  if (Array.isArray(window.__hkMapCommandQueue))',
+    '  window.liveState = () => ({ buses: [...liveBuses.values()], config: liveConfig });\n  if (Array.isArray(window.__hkMapCommandQueue))',
+  );
+  runMap(source, sandbox);
+  const map = sandbox.window.hkMap;
+  map.setLiveBuses({ route: '1A', direction: 'I', agencies: ['kmb'], stops: sampleStops });
+  assert.match(sockets[0].url, /\/kmb\/1A$/);
+  map.setGmbVehicles({ stops: sampleStops, vehicles: [{ ...sampleBus, last_seen_timestamp: Date.now() / 1000 }] });
+  assert.equal(sockets[0].closed, true);
+  assert.equal(sandbox.window.liveState().buses.length, 1);
+  assert.equal(sandbox.window.liveState().buses[0]._agency, 'gmb');
+  assert.ok(interpolatePosition(sandbox.window.liveState().buses[0], sampleStops, sampleRoute));
+  map.setGmbVehicles({ stops: sampleStops, vehicles: [] });
+  assert.equal(sandbox.window.liveState().buses.length, 0);
+  map.setGmbVehicles({ stops: sampleStops, vehicles: [{ ...sampleBus, last_seen_timestamp: 1 }] });
+  assert.equal(sandbox.window.liveState().buses.length, 0);
+  map.setLiveBuses({ route: 'A31', direction: 'O', agencies: ['kmb'], stops: sampleStops });
+  assert.match(sockets[1].url, /\/kmb\/A31$/);
+  sockets[1].onmessage({ data: 'invalid JSON' });
+  assert.equal(sandbox.window.liveState().buses.length, 0);
+  sockets[1].onmessage({ data: JSON.stringify({ active_buses: [{ ...sampleBus, route: 'A31', bound: 'O', last_seen_timestamp: Date.now() / 1000 }] }) });
+  assert.equal(sandbox.window.liveState().buses.length, 1);
+  map.setLiveBuses({});
+  assert.equal(sockets[1].closed, true);
+  assert.equal(sandbox.window.liveState().buses.length, 0);
+});
+
+test('GMB markers are faded and labelled estimated without changing KMB or CTB', () => {
+  const elements = [];
+  const sandbox = {
+    window: {},
+    document: {
+      createElement() {
+        return {
+          children: [],
+          style: { setProperty() {} },
+          appendChild(child) { this.children.push(child); },
+        };
+      },
+    },
+    maplibregl: {
+      Marker: class {
+        constructor({ element }) { this.element = element; elements.push(element); }
+        setLngLat() { return this; }
+        addTo() { this.element.style.opacity = '1'; return this; }
+      },
+    },
+  };
+  runMap(readFileSync(`${__dirname}/map.js`, 'utf8').replace(
+    '  if (Array.isArray(window.__hkMapCommandQueue))',
+    '  window.addLiveMarker = addLiveMarker;\n  if (Array.isArray(window.__hkMapCommandQueue))',
+  ), sandbox);
+  for (const agency of ['gmb', 'kmb', 'ctb']) {
+    sandbox.window.addLiveMarker(agency, agency, [114.1, 22.3]);
+  }
+  assert.match(elements[0].className, /live-bus-estimated/);
+  assert.equal(elements[0].style.opacity, '1');
+  assert.equal(elements[0].children.find(child => child.className === 'live-bus-badge').style.opacity, '0.6');
+  assert.equal(elements[0].children.find(child => child.className === 'live-bus-estimated-label').style.opacity, '0.6');
+  assert.equal(elements[0].children.some(child => child.className === 'live-bus-pulse'), false);
+  assert.equal(elements[0].children.find(child => child.className === 'live-bus-estimated-label').textContent, '預計');
+  for (const element of elements.slice(1)) {
+    assert.equal(element.className, 'live-bus-marker');
+    assert.equal(element.style.opacity, '1');
+    assert.equal(element.children.find(child => child.className === 'live-bus-badge').style.opacity, undefined);
+    assert.equal(element.children.some(child => child.className === 'live-bus-pulse'), true);
+    assert.equal(element.children.some(child => child.className === 'live-bus-estimated-label'), false);
+  }
+});
+
+test('GMB refresh preserves advanced progress only for the same vehicle and segment', () => {
+  let now = 100;
+  const sockets = [];
+  const sandbox = {
+    Date: { now: () => now * 1000 },
+    window: { hkMapLiveBuses: context.window.hkMapLiveBuses, cancelAnimationFrame() {}, clearTimeout() {} },
+    WebSocket: class {
+      constructor() { sockets.push(this); }
+      close() {}
+    },
+  };
+  runMap(readFileSync(`${__dirname}/map.js`, 'utf8').replace(
+    '  if (Array.isArray(window.__hkMapCommandQueue))',
+    '  window.buses = () => [...liveBuses.values()]; window.handleLiveMessage = handleLiveMessage;\n  if (Array.isArray(window.__hkMapCommandQueue))',
+  ), sandbox);
+  const snapshot = (overrides = {}) => ({
+    ...sampleBus, progress: 0.1, departure_time_from_last_stop: 100,
+    predicted_arrival_at_next_stop: 200, last_seen_timestamp: now, ...overrides,
+  });
+  const send = (bus) => sandbox.window.hkMap.setGmbVehicles({ stops: sampleStops, vehicles: [bus] });
+  send(snapshot());
+  now = 130;
+  send(snapshot({ progress: 0 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.4);
+  now = 160;
+  send(snapshot({ progress: 0.2 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.7);
+  send(snapshot({ next_stop_id: 'different', progress: 0.05 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.05);
+  send(snapshot({ id: 'new-vehicle', progress: 0.02 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.02);
+  send(snapshot({ progress: 0.8 }));
+  now = 200;
+  send(snapshot({ progress: 0.03, predicted_arrival_at_next_stop: 270 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.03);
+  send(snapshot({ progress: 1, predicted_arrival_at_next_stop: 270 }));
+  send(snapshot({ progress: 0.04, predicted_arrival_at_next_stop: 280 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.04);
+  send(snapshot({ progress: 0.8, predicted_arrival_at_next_stop: 280 }));
+  send(snapshot({ progress: 0.05, predicted_arrival_at_next_stop: 400 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.05);
+  sandbox.window.hkMap.setGmbVehicles({ vehicles: [] });
+  send(snapshot({ progress: 0.01 }));
+  assert.equal(sandbox.window.buses()[0].progress, 0.01);
+  for (const agency of ['kmb', 'ctb']) {
+    sandbox.window.hkMap.setLiveBuses({ route: '1A', direction: 'I', agencies: [agency], stops: sampleStops });
+    const sendTracker = progress => sockets.at(-1).onmessage({ data: JSON.stringify({ active_buses: [snapshot({ progress })] }) });
+    sendTracker(0.8);
+    now += 30;
+    sendTracker(0.1);
+    assert.equal(sandbox.window.buses()[0].progress, 0.1);
+  }
 });
 
 test('reuses route geometry calculations between frames and replaces them for new routes', () => {

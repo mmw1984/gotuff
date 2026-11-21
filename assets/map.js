@@ -269,7 +269,10 @@
   function addLiveMarker(key, agency, coordinates, routeNumber) {
     const element = document.createElement("div");
     element.className = "live-bus-marker";
-    const colour = agency === "ctb" ? "#0053B9" : "#EF4444";
+    if (agency === "gmb") {
+      element.className += " live-bus-estimated";
+    }
+    const colour = agency === "gmb" ? "#34C759" : agency === "ctb" ? "#0053B9" : "#EF4444";
     element.style.setProperty("--live-bus-color", colour);
     element.style.zIndex = "15";
     const pulse = document.createElement("span");
@@ -287,7 +290,16 @@
       image.height = 18;
       badge.appendChild(image);
     }
-    element.append(pulse, badge);
+    if (agency !== "gmb") element.appendChild(pulse);
+    element.appendChild(badge);
+    if (agency === "gmb") {
+      badge.style.opacity = "0.6";
+      const label = document.createElement("span");
+      label.className = "live-bus-estimated-label";
+      label.textContent = "預計";
+      label.style.opacity = "0.6";
+      element.appendChild(label);
+    }
     const marker = new maplibregl.Marker({
       element,
       anchor: "center",
@@ -365,16 +377,31 @@
     const now = Date.now() / 1000;
     const seen = new Set();
     for (const bus of message.active_buses) {
-      if (
+      if (agency !== "gmb" && (
         String(bus.route || "").toUpperCase() !== liveConfig.route ||
         String(bus.bound || "").toUpperCase() !== liveConfig.direction
-      ) {
+      )) {
         continue;
       }
       const lastSeen = Number(bus.last_seen_timestamp);
       if (!Number.isFinite(lastSeen) || now - lastSeen > 180) continue;
       const key = `${agency}:${String(bus.id || "")}`;
       seen.add(key);
+      const previous = liveBuses.get(key);
+      if (
+        agency === "gmb" && previous &&
+        previous.last_stop_id === bus.last_stop_id &&
+        previous.next_stop_id === bus.next_stop_id &&
+        now < Number(previous.predicted_arrival_at_next_stop) &&
+        window.hkMapLiveBuses.advancedProgress(previous, now) < 0.99 &&
+        Number(bus.predicted_arrival_at_next_stop) <=
+          Number(previous.predicted_arrival_at_next_stop) + 90
+      ) {
+        bus.progress = Math.max(
+          Number(bus.progress) || 0,
+          window.hkMapLiveBuses.advancedProgress(previous, now),
+        );
+      }
       liveBuses.set(key, {
         ...bus,
         _agency: agency,
@@ -671,6 +698,15 @@
     },
     setLiveBuses(config) {
       setLiveBuses(config);
+    },
+    setGmbVehicles(config) {
+      if (liveConfig?.agencies.join(",") !== "gmb") {
+        clearLiveBuses();
+      }
+      liveConfig = { agencies: ["gmb"], stops: config.stops || [] };
+      handleLiveMessage("gmb", {
+        data: JSON.stringify({ active_buses: config.vehicles || [] }),
+      });
     },
     selectStop(id) {
       selectedStop = id === null || id === undefined ? null : String(id);

@@ -132,6 +132,162 @@ pub struct Eta {
     pub eta_seq: Option<u32>,
     #[serde(default)]
     pub remarks_tc: Option<String>,
+    #[serde(default)]
+    pub remarks_en: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EstimatedVehicle {
+    pub id: String,
+    pub last_stop_id: String,
+    pub next_stop_id: String,
+    pub progress: f64,
+    pub departure_time_from_last_stop: i64,
+    pub predicted_arrival_at_next_stop: i64,
+    pub last_seen_timestamp: i64,
+}
+
+pub fn infer_vehicles(stops: &[(String, Vec<Eta>)], now: i64) -> Vec<EstimatedVehicle> {
+    let arrivals = stops
+        .iter()
+        .map(|(_, etas)| {
+            etas.iter()
+                .filter(|eta| {
+                    ![eta.remarks_en.as_deref(), eta.remarks_tc.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|remark| {
+                            let remark = remark.to_lowercase();
+                            [
+                                "scheduled",
+                                "non-real",
+                                "非實時",
+                                "非实时",
+                                "未開出",
+                                "未开出",
+                                "預定",
+                                "原定",
+                            ]
+                            .iter()
+                            .any(|word| remark.contains(word))
+                        })
+                })
+                .filter_map(|eta| chrono::DateTime::parse_from_rfc3339(eta.eta.as_deref()?).ok())
+                .map(|time| time.timestamp())
+                .filter(|time| *time >= now)
+                .min()
+        })
+        .collect::<Vec<_>>();
+    arrivals
+        .windows(2)
+        .enumerate()
+        .filter_map(|(index, pair)| {
+            let next = pair[1]?;
+            if pair[0].is_some_and(|previous| next >= previous) {
+                return None;
+            }
+            let segment_time = pair[0]
+                .map(|previous| (previous - next) as f64)
+                .filter(|seconds| *seconds > 0.0)
+                .unwrap_or(120.0)
+                .max((next - now) as f64);
+            Some(EstimatedVehicle {
+                id: format!("gmb-segment-{index}"),
+                last_stop_id: stops[index].0.clone(),
+                next_stop_id: stops[index + 1].0.clone(),
+                progress: (1.0 - (next - now) as f64 / segment_time).clamp(0.0, 1.0),
+                departure_time_from_last_stop: next - segment_time as i64,
+                predicted_arrival_at_next_stop: next,
+                last_seen_timestamp: now,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod vehicle_tests {
+    use super::*;
+
+    fn eta(seconds: i64, remark: &str) -> Eta {
+        serde_json::from_value(serde_json::json!({
+            "timestamp": chrono::DateTime::from_timestamp(seconds, 0).unwrap().to_rfc3339(),
+            "remarks_en": remark
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn infers_one_vehicle_at_eta_drop_and_advances_with_time() {
+        let stops = vec![
+            ("a".into(), vec![eta(400, ""), eta(500, "")]),
+            ("b".into(), vec![eta(160, ""), eta(200, "")]),
+            ("c".into(), vec![eta(220, "")]),
+        ];
+        let vehicles = infer_vehicles(&stops, 100);
+        assert_eq!(vehicles.len(), 1);
+        assert_eq!(vehicles[0].last_stop_id, "a");
+        assert_eq!(vehicles[0].next_stop_id, "b");
+        assert_eq!(vehicles[0].progress, 0.75);
+        assert_eq!(vehicles[0].predicted_arrival_at_next_stop, 160);
+        assert!(infer_vehicles(&stops, 120)[0].progress > vehicles[0].progress);
+    }
+
+    #[test]
+    fn skips_origin_scheduled_expired_and_invalid_predictions() {
+        let invalid: Eta = serde_json::from_value(serde_json::json!({"eta":"bad"})).unwrap();
+        let mut chinese = eta(110, "");
+        chinese.remarks_tc = Some("非實時班次".into());
+        let stops = vec![
+            ("a".into(), vec![eta(130, "")]),
+            (
+                "b".into(),
+                vec![
+                    eta(110, "Scheduled"),
+                    eta(115, "Non-real-time"),
+                    chinese,
+                    eta(99, ""),
+                    invalid,
+                ],
+            ),
+        ];
+        assert!(infer_vehicles(&stops, 100).is_empty());
+        assert!(infer_vehicles(&[], 100).is_empty());
+        assert!(infer_vehicles(&stops[..1], 100).is_empty());
+    }
+
+    #[test]
+    fn uses_default_after_missing_eta_and_clamps_progress() {
+        let stops = vec![("a".into(), vec![]), ("b".into(), vec![eta(160, "")])];
+        assert_eq!(infer_vehicles(&stops, 100)[0].progress, 0.5);
+        assert_eq!(infer_vehicles(&stops, 0)[0].progress, 0.0);
+        assert_eq!(infer_vehicles(&stops, 160)[0].progress, 1.0);
+    }
+
+    #[test]
+    fn remaining_eta_never_places_departure_in_the_future() {
+        let stops = vec![
+            ("a".into(), vec![eta(150, "")]),
+            ("b".into(), vec![eta(100, "")]),
+        ];
+        let vehicle = &infer_vehicles(&stops, 0)[0];
+        assert_eq!(vehicle.departure_time_from_last_stop, 0);
+        assert_eq!(vehicle.progress, 0.0);
+        let span = vehicle.predicted_arrival_at_next_stop - vehicle.departure_time_from_last_stop;
+        assert_eq!(span, 100);
+        assert_eq!(vehicle.progress, 1.0 - 100.0 / span as f64);
+    }
+
+    #[test]
+    #[ignore = "requires GMB_LIVE_SNAPSHOT containing curl-fetched stop ETA arrays"]
+    fn live_snapshot() {
+        let path = std::env::var("GMB_LIVE_SNAPSHOT").unwrap();
+        let snapshot: (i64, Vec<(String, Vec<Eta>)>) =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&infer_vehicles(&snapshot.1, snapshot.0)).unwrap()
+        );
+    }
 }
 
 #[derive(Debug, Deserialize)]
