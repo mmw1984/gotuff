@@ -636,6 +636,10 @@ pub fn App() -> Element {
         }
     });
 
+    use_effect(|| {
+        document::eval(include_str!("../../assets/sheet-drag.js"));
+    });
+
     use_effect(move || {
         if screen() != Screen::Home {
             return;
@@ -762,7 +766,8 @@ pub fn App() -> Element {
         asset!("/assets/fonts/GlowSansTC-Medium.woff2"),
         asset!("/assets/fonts/GlowSansTC-Bold.woff2"),
     );
-    let is_home = matches!(screen(), Screen::Home);
+    let favourites_open = matches!(screen(), Screen::Favourites);
+    let is_home = matches!(screen(), Screen::Home | Screen::Favourites);
     rsx! {
         style { "{critical_css}" }
         document::Link {
@@ -776,13 +781,14 @@ pub fn App() -> Element {
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: #000;",
             MapView { on_event: on_map_event }
             match screen() {
-                Screen::Home => {
+                Screen::Home | Screen::Favourites => {
                     let enabled_modes = home_modes();
                     let departures = nearby_for_modes(&nearby_rows.read(), &enabled_modes);
                     let bus_routes_for_nearby = bus_routes();
                     rsx! {
                         div {
                             class: if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
+                            "inert": favourites_open.then_some(""),
                             div { class: "home-map-watermark",
                                 span { class: "home-mark", "港" }
                                 strong { "港行" }
@@ -1092,6 +1098,14 @@ pub fn App() -> Element {
                                 }
                             }
                         }
+                        if favourites_open {
+                            FavouritesSheet {
+                                favourites,
+                                revision: favourite_revision(),
+                                on_close: move |_| request_navigation_back(),
+                                on_remove: move |item| remove_favourite(favourites, &item),
+                            }
+                        }
                     }
                 },
                 Screen::Search(mode) => {
@@ -1163,14 +1177,6 @@ pub fn App() -> Element {
                         key: "tram-{code}",
                         code,
                         on_close: move |_| request_navigation_back(),
-                    }
-                },
-                Screen::Favourites => rsx! {
-                    FavouritesSheet {
-                        favourites,
-                        revision: favourite_revision(),
-                        on_close: move |_| request_navigation_back(),
-                        on_remove: move |item| remove_favourite(favourites, &item),
                     }
                 },
             }
@@ -1935,44 +1941,46 @@ fn RouteDetail(
         });
 
     rsx! {
-        section { class: if expanded() { "route-detail expanded" } else { "route-detail" },
-            div { class: "route-map-tools",
-                button {
-                    class: "map-tool close",
-                    aria_label: "關閉",
-                    onclick: move |_| {
-                        if let Some(task) = refresh_task.write().take() {
-                            task.cancel();
-                        }
-                        if let Some(task) = route_load_task.write().take() {
-                            task.cancel();
-                        }
-                        map::clear();
-                        on_close.call(());
-                    },
-                    CloseIcon {}
-                }
-                button {
-                    class: if is_favourite { "map-tool saved" } else { "map-tool" },
-                    aria_label: "收藏此站",
-                    disabled: favorite_candidate.is_none(),
-                    onclick: move |_| {
-                        if let Some(candidate) = favorite_candidate.clone() {
-                            toggle_favourite(favourites, candidate);
-                        }
-                    },
-                    BookmarkIcon {}
-                }
-                button {
-                    class: "map-tool locate",
-                    aria_label: "重新定位",
-                    onclick: move |_| {
-                        haptic(Haptic::Medium);
-                        map::recenter();
-                    },
-                    LocateIcon {}
-                }
+        div { class: "route-map-tools",
+            button {
+                class: "map-tool close",
+                aria_label: "關閉",
+                onclick: move |_| {
+                    if let Some(task) = refresh_task.write().take() {
+                        task.cancel();
+                    }
+                    if let Some(task) = route_load_task.write().take() {
+                        task.cancel();
+                    }
+                    map::clear();
+                    on_close.call(());
+                },
+                CloseIcon {}
             }
+            button {
+                class: if is_favourite { "map-tool saved" } else { "map-tool" },
+                aria_label: "收藏此站",
+                disabled: favorite_candidate.is_none(),
+                onclick: move |_| {
+                    if let Some(candidate) = favorite_candidate.clone() {
+                        toggle_favourite(favourites, candidate);
+                    }
+                },
+                BookmarkIcon {}
+            }
+            button {
+                class: "map-tool locate",
+                aria_label: "重新定位",
+                onclick: move |_| {
+                    haptic(Haptic::Medium);
+                    map::recenter();
+                },
+                LocateIcon {}
+            }
+        }
+        section {
+            class: "route-detail",
+            "data-draggable-sheet": "route",
             div { class: "route-map-label",
                 if route.operator() == "KMB" {
                     img {
@@ -2001,15 +2009,7 @@ fn RouteDetail(
             div {
                 class: if expanded() { "route-sheet timeline-expanded" } else { "route-sheet" },
                 style: "--route-color: {route.colour()};",
-                div {
-                    class: "sheet-handle",
-                    onclick: move |_| {
-                        if expanded() {
-                            haptic(Haptic::Soft);
-                        }
-                        expanded.toggle();
-                    },
-                }
+                div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
                 div {
                     class: "route-arrival-card",
                     style: "background-color: {route.colour()};",
@@ -2106,6 +2106,8 @@ fn RouteDetail(
                 }
                 button {
                     class: "timeline-toggle",
+                    "data-sheet-action": "",
+                    aria_expanded: expanded(),
                     onclick: move |_| {
                         if expanded() {
                             haptic(Haptic::Soft);
@@ -2762,17 +2764,22 @@ fn FavouritesSheet(
         div { class: "sheet-backdrop favourites-backdrop",
             section {
                 class: "favourites-sheet",
-                onclick: move |event| event.stop_propagation(),
-                header { class: "favourites-header",
+                role: "dialog",
+                aria_modal: true,
+                aria_label: "收藏",
+                "data-draggable-sheet": "favourites",
+                div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
+                header { class: "favourites-header", "data-sheet-grip": "",
                     button {
                         class: "favourites-done",
+                        "data-sheet-action": "",
                         aria_label: "完成",
                         onclick: move |_| on_close.call(()),
                         "完成"
                     }
                 }
                 if items.is_empty() {
-                    div { class: "favourites-empty",
+                    div { class: "favourites-empty", "data-sheet-grip": "",
                         BookmarkIcon {}
                         strong { "未有收藏" }
                         p { "收藏常用車站，方便快速查看" }
