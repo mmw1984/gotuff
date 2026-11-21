@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use dioxus::core::Task;
 use dioxus::prelude::*;
 use futures::future::join_all;
 
@@ -326,6 +327,7 @@ fn BusDetail(
     let mut expanded = use_signal(|| None::<String>);
     let mut etas = use_signal(|| None::<Result<Vec<api::EtaView>, String>>);
     let mut refresh = use_signal(|| 0_u64);
+    let mut refresh_task = use_signal(|| None::<Task>);
 
     let current_route = active_route();
     let opposite_bound = if current_route.direction == "O" {
@@ -456,13 +458,19 @@ fn BusDetail(
     });
     use_effect(move || {
         let selected = expanded();
+        refresh_task.with_mut(|task| {
+            if let Some(task) = task.take() {
+                task.cancel();
+            }
+        });
         if selected.is_some() {
-            spawn(async move {
+            let task = spawn(async move {
                 loop {
                     futures_timer::Delay::new(Duration::from_secs(30)).await;
                     refresh.with_mut(|tick| *tick += 1);
                 }
             });
+            refresh_task.set(Some(task));
         }
     });
 
@@ -631,6 +639,7 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
     let mut expanded = use_signal(|| None::<String>);
     let mut etas = use_signal(|| None::<Result<Vec<gmb::Eta>, String>>);
     let mut eta_retry = use_signal(|| 0_u32);
+    let mut refresh_task = use_signal(|| None::<Task>);
 
     use_effect(move || {
         let current_region = region();
@@ -683,13 +692,20 @@ fn MinibusTab(favourites: Signal<Vec<Favourite>>) -> Element {
         }
     });
     use_effect(move || {
-        if expanded().is_some() {
-            spawn(async move {
+        let selected = expanded();
+        refresh_task.with_mut(|task| {
+            if let Some(task) = task.take() {
+                task.cancel();
+            }
+        });
+        if selected.is_some() {
+            let task = spawn(async move {
                 loop {
                     futures_timer::Delay::new(Duration::from_secs(30)).await;
                     eta_retry.with_mut(|attempt| *attempt += 1);
                 }
             });
+            refresh_task.set(Some(task));
         }
     });
 
