@@ -121,6 +121,13 @@ jobs:
           key: gradle-${{ runner.os }}-${{ runner.arch }}-dx-${{ env.DX_VERSION }}-${{ hashFiles('Cargo.lock') }}
       - name: Build and verify signed release APK
         run: bash .github/scripts/build-android-apk.sh
+      - name: Apply stable release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: bash .github/scripts/sign-android-apk.sh dist/hk-transit-arm64-v8a-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APK_ARTIFACT }}
