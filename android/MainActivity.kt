@@ -13,11 +13,12 @@ import androidx.core.view.WindowInsetsCompat
 typealias BuildConfig = com.mmw1984.hktransit.BuildConfig
 
 class MainActivity : WryActivity() {
+    // --- android17 hooks begin ---
     private var nativeBridge: HkNativeBridge? = null
 
     override val handleBackNavigation: Boolean
         get() = nativeBridge?.handlesBack != true
-
+    // --- android17 hooks end ---
     @Volatile
     private var safeTopInset = 0f
 
@@ -47,8 +48,10 @@ class MainActivity : WryActivity() {
     }
 
     override fun onWebViewCreate(webView: WebView) {
+        // --- android17 hooks begin ---
         super.onWebViewCreate(webView)
         nativeBridge = HkNativeBridge.attach(this, webView)
+        // --- android17 hooks end ---
         webView.addJavascriptInterface(SafeAreaBridge(), "HKTransitInsets")
         ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
             val safeInsets = insets.getInsets(

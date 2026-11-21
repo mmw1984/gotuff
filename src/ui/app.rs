@@ -12,6 +12,7 @@ use futures_timer::Delay;
 use crate::{
     api::{self, ctb, gmb, kmb, lrt, mtr},
     haptics::{haptic, Haptic},
+    live_update,
     store::{self, Favourite},
 };
 
@@ -378,6 +379,7 @@ struct EtaDisplay {
     label: String,
     clock: String,
     remark: String,
+    departure_ms: Option<i64>,
 }
 
 #[component]
@@ -426,6 +428,8 @@ pub fn App() -> Element {
             search_routes.set(Some(api::search::route_index().await));
         });
     });
+
+    use_future(live_update::listen_for_native_unpin);
 
     use_future(move || async move {
         favourites.set(store::load().await);
@@ -2210,6 +2214,27 @@ fn RouteDetail(
         .map(|eta| eta.clock.clone())
         .unwrap_or_default();
     let interchange_rows = interchanges();
+    let pin_key = active_stop
+        .as_ref()
+        .map(|stop| format!("{}|{}", route.key(), stop.id));
+    let is_pinned = pin_key.is_some() && live_update::PINNED() == pin_key;
+    let next_departure = eta_data
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|rows| rows.iter().find_map(|eta| eta.departure_ms));
+    let pin_request = pin_key
+        .clone()
+        .zip(active_stop.as_ref())
+        .zip(next_departure)
+        .map(|((key, stop), departure)| {
+            (
+                key,
+                route.route().to_owned(),
+                route.destination().to_owned(),
+                stop.name_tc.clone(),
+                departure,
+            )
+        });
 
     rsx! {
         section { class: if expanded() { "route-detail expanded" } else { "route-detail" },
@@ -2348,6 +2373,23 @@ fn RouteDetail(
                                 }
                             }
                         }
+                    }
+                }
+                if live_update::available() && (is_pinned || pin_request.is_some()) {
+                    button {
+                        class: "route-swap",
+                        aria_pressed: is_pinned,
+                        onclick: move |_| {
+                            haptic(Haptic::Light);
+                            if is_pinned {
+                                live_update::unpin();
+                            } else if let Some((key, route, destination, stop, departure)) =
+                                pin_request.clone()
+                            {
+                                live_update::pin(key, &route, &destination, &stop, departure);
+                            }
+                        },
+                        if is_pinned { "取消釘選" } else { "釘選班次" }
                     }
                 }
                 button {
@@ -2629,6 +2671,7 @@ fn eta_display(value: Option<&str>, remark: Option<&str>) -> EtaDisplay {
         label,
         clock: clock_time(value),
         remark: remark.unwrap_or_default().to_owned(),
+        departure_ms: live_update::departure_epoch_ms(value),
     }
 }
 
