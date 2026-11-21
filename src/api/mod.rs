@@ -11,6 +11,9 @@ pub mod kmb;
 pub mod lrt;
 pub mod mtr;
 pub mod nearby;
+// Static rail dataset for upcoming map and nearby features.
+#[allow(dead_code)]
+pub mod rail_data;
 // The search UI is integrated in a separate change.
 #[allow(dead_code)]
 pub mod search;
