@@ -8,7 +8,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 
 class HkBackHandler(private val activity: AppCompatActivity, private val webView: WebView) {
-    private var enabled = false
+    var enabled = false
+        private set
     private val legacy = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = dispatch()
     }
