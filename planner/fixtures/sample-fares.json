@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "version": "sample-illustrative-not-for-travel-1",
+  "valid_from": "2026-01-01",
+  "section_fares": [
+    {"operator":"Kmb","route":"1A","variant":"O","sections":[{"Adult":680,"Child":340},{"Adult":520,"Child":260}],"overrides":[]}
+  ],
+  "flat_fares": [
+    {"operator":"Kmb","route":"1A","fare":{"Adult":680,"Child":340}},
+    {"operator":"Citybus","route":"1","fare":{"Adult":620,"Child":310}},
+    {"operator":"Gmb","route":"8","fare":{"Adult":750}}
+  ],
+  "rail_fares": [
+    {"operator":"Mtr","from_stop_id":"TST","to_stop_id":"ADM","fare":{"Adult":1050,"Child":530}},
+    {"operator":"Mtr","from_stop_id":"ADM","to_stop_id":"CEN","fare":{"Adult":500,"Child":250}},
+    {"operator":"Mtr","from_stop_id":"TST","to_stop_id":"CEN","fare":{"Adult":1200,"Child":600}},
+    {"operator":"Mtr","from_stop_id":"TST","to_stop_id":"TUC","fare":{"Adult":2300,"Child":1150}},
+    {"operator":"LightRail","from_stop_id":"001","to_stop_id":"002","fare":{"Adult":550,"Child":280}},
+    {"operator":"LightRail","from_stop_id":"001","to_stop_id":"003","fare":{"Adult":650,"Child":330}}
+  ],
+  "concession_caps": [
+    {"id":"sample-joyyou","passenger":"Elderly","operators":["Kmb","Citybus","Gmb","Mtr","LightRail"],"requires_octopus":true,"cents":200}
+  ],
+  "rail_merge": [
+    {"id":"mtr-paid-area","operator":"Mtr","max_gap_minutes":3,"stop_pairs":[]},
+    {"id":"mtr-central-hong-kong","operator":"Mtr","max_gap_minutes":30,"stop_pairs":[["CEN","HOK"],["HOK","CEN"]]},
+    {"id":"light-rail-paid-area","operator":"LightRail","max_gap_minutes":3,"stop_pairs":[]}
+  ],
+  "interchange_rules": [
+    {"id":"kmb-ctb-bbi","name_tc":"示例巴士轉乘","name_en":"Sample bus interchange","first":{"operators":["Kmb"]},"second":{"operators":["Citybus"]},"max_gap_minutes":60,"requires_octopus":true,"discount":"PayDifference"},
+    {"id":"ctb-gmb-discount","name_tc":"示例小巴轉乘","name_en":"Sample minibus interchange","first":{"operators":["Citybus"],"routes":["1"]},"second":{"operators":["Gmb"],"routes":["8"]},"max_gap_minutes":30,"requires_octopus":true,"discount":{"AmountOff":150}}
+  ]
+}

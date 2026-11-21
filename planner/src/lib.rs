@@ -16,6 +16,8 @@
 //! of milliseconds per warm query on a midrange phone. These are size-based
 //! estimates.
 
+pub mod fare;
+
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::future::Future;
@@ -51,7 +53,7 @@ impl Coordinates {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Operator {
     Kmb,
     Citybus,
