@@ -170,24 +170,49 @@ pub fn line_name(code: &str) -> &str {
 }
 
 pub fn line_colour(code: &str) -> &'static str {
-    match code {
-        "AEL" => "#00888a",
-        "TCL" => "#f39700",
-        "TML" => "#923011",
-        "TKL" => "#7a287d",
-        "TWL" => "#ed1d24",
-        "ISL" => "#0075c9",
-        "KTL" => "#00a040",
-        "EAL" => "#53b7e8",
-        "SIL" => "#b5bd00",
-        "DRL" => "#f173ac",
-        _ => "#64748b",
-    }
+    let name = code.trim().replace('線', "綫");
+    super::rail_data::MTR_LINES
+        .iter()
+        .find(|line| line.code.eq_ignore_ascii_case(&name) || line.name_zh == name)
+        .map_or("#64748b", |line| line.colour)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_line_colours_support_codes_and_chinese_variants() {
+        for (code, name, colour) in [
+            ("KTL", "觀塘綫", "#00AB4E"),
+            ("TWL", "荃灣綫", "#ED1D24"),
+            ("ISL", "港島綫", "#0075C2"),
+            ("TKL", "將軍澳綫", "#7D499D"),
+            ("TCL", "東涌綫", "#F7943E"),
+            ("AEL", "機場快綫", "#00888A"),
+            ("DRL", "迪士尼綫", "#F173AC"),
+            ("EAL", "東鐵綫", "#5EB6E4"),
+            ("TML", "屯馬綫", "#923011"),
+            ("SIL", "南港島綫", "#BAC429"),
+        ] {
+            for alias in [
+                code.to_owned(),
+                code.to_lowercase(),
+                name.to_owned(),
+                name.replace('綫', "線"),
+                format!(" {code} "),
+            ] {
+                assert_eq!(line_colour(&alias), colour, "{alias}");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_and_empty_lines_use_fallback_colour() {
+        for name in ["", " ", "UNKNOWN", "未知線"] {
+            assert_eq!(line_colour(name), "#64748b");
+        }
+    }
 
     #[test]
     fn parses_station_csv_and_deduplicates_each_line() {

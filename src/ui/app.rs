@@ -884,7 +884,7 @@ pub fn App() -> Element {
                                             let bus_routes_for_row = bus_routes_for_nearby.clone();
                                             let row_colour = match &departure.kind {
                                                 api::nearby::DepartureKind::Kmb { .. } => "#e8262a",
-                                                api::nearby::DepartureKind::Mtr { .. } => "#666666",
+                                                api::nearby::DepartureKind::Mtr { line_code, .. } => mtr::line_colour(line_code),
                                                 _ => departure.colour.as_str(),
                                             };
                                             rsx! {

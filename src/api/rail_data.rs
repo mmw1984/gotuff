@@ -262,7 +262,7 @@ pub static MTR_LINES: &[MtrLine] = &[
         code: "EAL",
         name_en: "East Rail Line",
         name_zh: "東鐵綫",
-        colour: "#53B7E8",
+        colour: "#5EB6E4",
         stations: &[
             "LOW", "SHS", "FAN", "TWO", "TAP", "UNI", "FOT", "SHT", "TAW", "KOT", "MKK", "HUH",
             "EXC", "ADM",
@@ -283,7 +283,7 @@ pub static MTR_LINES: &[MtrLine] = &[
         code: "ISL",
         name_en: "Island Line",
         name_zh: "港島綫",
-        colour: "#007DC5",
+        colour: "#0075C2",
         stations: &[
             "CHW", "HFC", "SKW", "SWH", "TAK", "QUB", "NOP", "FOH", "TIH", "CAB", "WAC", "ADM",
             "CEN", "SHW", "SYP", "HKU", "KET",
