@@ -2252,8 +2252,11 @@ fn RouteDetail(
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .and_then(|rows| rows.iter().find_map(|eta| eta.departure_ms));
-    let pin_request = pin_key.clone().zip(active_stop.as_ref()).zip(next_departure).map(
-        |((key, stop), departure)| {
+    let pin_request = pin_key
+        .clone()
+        .zip(active_stop.as_ref())
+        .zip(next_departure)
+        .map(|((key, stop), departure)| {
             (
                 key,
                 route.route().to_owned(),
@@ -2261,8 +2264,7 @@ fn RouteDetail(
                 stop.name_tc.clone(),
                 departure,
             )
-        },
-    );
+        });
 
     rsx! {
         section { class: if expanded() { "route-detail expanded" } else { "route-detail" },
