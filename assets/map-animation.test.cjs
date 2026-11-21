@@ -21,15 +21,18 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
     requestAnimationFrame: (callback) => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: (id) => frames.delete(id),
     dispatchEvent() {},
+    addEventListener() {},
   };
   const maplibregl = {
     Map: class {
       on(event, handler) { if (typeof handler === 'function') handlers[event] = handler; }
       addSource() {}
       addLayer() {}
+      addControl() {}
       getSource() { return { setData() {} }; }
     },
     Marker,
+    AttributionControl: class {},
   };
   window.maplibregl = maplibregl;
   const element = () => ({ style: { setProperty() {} }, append() {}, appendChild() {} });
@@ -37,7 +40,8 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
     window, maplibregl, console,
     Date: { now: () => now },
     CustomEvent: class {},
-    document: { createElement: element },
+    document: { createElement: element, querySelector: () => null, documentElement: {} },
+    MutationObserver: class { observe() {} },
     fetch: async () => ({ ok: true, json: async () => ({}) }),
     WebSocket: class { constructor() { sockets.push(this); } close() {} },
   });

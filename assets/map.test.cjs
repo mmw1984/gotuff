@@ -24,10 +24,15 @@ test('adds one non-compact attribution control above the bottom sheets', async (
   const window = {
     hkMapStyle: (style) => style,
     maplibregl,
+    addEventListener() {},
     setTimeout: () => assert.fail('map initialization should not retry'),
   };
   const fetch = async () => ({ ok: true, json: async () => ({}) });
-  runInNewContext(readFileSync(`${__dirname}/map.js`, 'utf8'), { window, maplibregl, fetch });
+  runInNewContext(readFileSync(`${__dirname}/map.js`, 'utf8'), {
+    window, maplibregl, fetch,
+    document: { documentElement: {} },
+    MutationObserver: class { observe() {} },
+  });
   await window.hkMap.init('hk-transit-map');
   await window.hkMap.init('hk-transit-map');
 

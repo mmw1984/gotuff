@@ -1,0 +1,119 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { runInNewContext } = require('node:vm');
+const { test } = require('node:test');
+
+function harness() {
+  const listeners = {};
+  const elements = {};
+  const camera = { padding: {}, calls: [] };
+  const context = {
+    window: { addEventListener: (name, fn) => { listeners[name] = fn; }, matchMedia: () => ({ matches: false }) },
+    document: { querySelector: (selector) => elements[selector], documentElement: {} },
+    MutationObserver: class { observe() {} },
+    setTimeout, clearTimeout,
+    camera,
+  };
+  let source = readFileSync(`${__dirname}/map.js`, 'utf8');
+  source = source.replace('function pointFeature(item)', `window.padding = homePadding;
+    loaded = true;
+    map = {
+      getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600 }) }),
+      stop: () => camera.calls.push('stop'),
+      setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
+      getZoom: () => 15,
+      easeTo: () => camera.calls.push('ease'),
+      fitBounds: () => camera.calls.push('fit'),
+    };
+    function pointFeature(item)`);
+  context.maplibregl = { LngLatBounds: class { extend() {} } };
+  runInNewContext(source, context);
+  return { ...context, listeners, elements };
+}
+
+test('Home padding measures only overlays intersecting the map', () => {
+  const { window, elements } = harness();
+  elements['.home-page .home-overlay'] = {};
+  elements['.mode-chips'] = { getBoundingClientRect: () => ({ top: 550, bottom: 580, height: 30 }) };
+  elements['.nearby-sheet'] = { getBoundingClientRect: () => ({ top: 600, bottom: 1000, height: 400 }) };
+  assert.equal(window.padding().padding.bottom, 50);
+  assert.equal(window.padding().retainPadding, false);
+  elements['.nearby-sheet'].getBoundingClientRect = () => ({ top: 400, bottom: 1000, height: 600 });
+  assert.equal(window.padding().padding.bottom, 200);
+});
+
+test('expanded sheet chips remain a bottom obstruction even in the upper half of the map', () => {
+  const { window, elements } = harness();
+  elements['.home-page .home-overlay'] = {};
+  elements['.mode-chips'] = { getBoundingClientRect: () => ({ top: 180, bottom: 210, height: 30 }) };
+  elements['.nearby-sheet'] = { getBoundingClientRect: () => ({ top: 210, bottom: 1000, height: 790 }) };
+  const { padding } = window.padding();
+  assert.equal(padding.top, 48);
+  assert.equal(padding.bottom, 420);
+  const dotY = padding.top + (600 - padding.top - padding.bottom) / 2;
+  assert.ok(dotY < 180);
+});
+
+test('Home padding clears old insets if less than 120 pixels would remain visible', () => {
+  const { window, elements } = harness();
+  elements['.home-page .home-overlay'] = {};
+  elements['.mode-chips'] = { getBoundingClientRect: () => ({ top: 60, bottom: 90, height: 30 }) };
+  elements['.nearby-sheet'] = { getBoundingClientRect: () => ({ top: 90, bottom: 1000, height: 910 }) };
+  assert.equal(JSON.stringify(window.padding().padding), '{"top":0,"bottom":0,"left":0,"right":0}');
+});
+
+test('route framing clears retained Home padding before single-stop and route fits', () => {
+  const { window, camera } = harness();
+  for (const coordinates of [[[114, 22]], [[114, 22], [115, 23]]]) {
+    camera.padding = { top: 48, bottom: 210 };
+    camera.calls = [];
+    window.hkMap.fit(coordinates);
+    assert.equal(JSON.stringify(camera.padding), '{"top":0,"bottom":0,"left":0,"right":0}');
+    assert.deepEqual(camera.calls, ['stop', 'padding', coordinates.length === 1 ? 'ease' : 'fit']);
+  }
+});
+
+test('missing Home overlays use bounded fallbacks; other screens do not change camera padding', () => {
+  const { window, elements } = harness();
+  assert.equal(JSON.stringify(window.padding()), '{}');
+  elements['.home-page .home-overlay'] = {};
+  assert.equal(window.padding().padding.bottom, 210);
+  assert.equal(window.padding().padding.top, 48);
+});
+
+test('predictive back clamps progress and restores original style on commit', () => {
+  const { elements, listeners } = harness();
+  let restored;
+  const target = { style: {}, getAttribute: () => 'color:red', setAttribute: (_, value) => { restored = value; } };
+  elements['.favourites-sheet, .station-sheet, .search-screen, .route-detail, .nearby-sheet.expanded'] = target;
+  listeners['hk-back-progress']({ detail: { progress: 2, edge: 'right' } });
+  assert.equal(target.style.transform, 'translateX(-8vw) scale(0.9)');
+  listeners['hk-back']();
+  assert.equal(restored, 'color:red');
+});
+
+test('predictive back ignores invalid progress and absent surfaces', () => {
+  const { listeners } = harness();
+  assert.doesNotThrow(() => listeners['hk-back-progress']({ detail: { progress: NaN } }));
+  assert.doesNotThrow(() => listeners['hk-back-progress']({ detail: { progress: 0.5 } }));
+  assert.doesNotThrow(() => listeners['hk-back-cancel']());
+});
+
+test('expanded Home sheet cancels back to its original style', async () => {
+  const { document, listeners } = harness();
+  let restored = false;
+  const target = { style: {}, getAttribute: () => null, removeAttribute: () => { restored = true; } };
+  document.querySelector = (selector) => selector.includes('.nearby-sheet.expanded') ? target : null;
+  listeners['hk-back-progress']({ detail: { progress: 0.5, edge: 'left' } });
+  assert.equal(target.style.transform, 'translateX(4vw) scale(0.95)');
+  listeners['hk-back-cancel']();
+  assert.equal(target.style.transform, 'translateX(0) scale(1)');
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  assert.equal(restored, true);
+});
+
+test('reduced motion leaves the surface untouched', () => {
+  const { window, listeners } = harness();
+  window.matchMedia = () => ({ matches: true });
+  assert.doesNotThrow(() => listeners['hk-back-progress']({ detail: { progress: 1 } }));
+});

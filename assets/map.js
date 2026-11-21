@@ -23,6 +23,89 @@
   let liveRetryTimers = new Map();
   let liveAnimationFrame = null;
 
+  function resetCameraPadding() {
+    map.stop();
+    map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  }
+
+  function homePadding() {
+    if (!document.querySelector(".home-page .home-overlay")) return {};
+    const bounds = map.getContainer().getBoundingClientRect();
+    const height = bounds.height;
+    let top = Math.min(48, height * 0.15);
+    let bottom = 0;
+    for (const selector of [".search-header", ".mode-chips", ".nearby-sheet"]) {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      if (!rect || rect.height <= 0) {
+        if (selector === ".nearby-sheet") bottom = Math.max(bottom, height * 0.35);
+        continue;
+      }
+      if (rect.top >= bounds.bottom || rect.bottom <= bounds.top) continue;
+      if (selector !== ".search-header") {
+        bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
+      } else {
+        top = Math.max(top, Math.min(bounds.bottom, rect.bottom) - bounds.top);
+      }
+    }
+    if (height - top - bottom < 120) {
+      return { padding: { top: 0, bottom: 0, left: 0, right: 0 }, retainPadding: false };
+    }
+    return { padding: { top, bottom, left: 0, right: 0 }, retainPadding: false };
+  }
+
+  let backTarget = null;
+  let backStyle = null;
+  let backTimer = null;
+  function clearBack() {
+    clearTimeout(backTimer);
+    if (backTarget) {
+      if (backStyle === null) backTarget.removeAttribute("style");
+      else backTarget.setAttribute("style", backStyle);
+    }
+    backTarget = null;
+  }
+  window.addEventListener("hk-back-progress", ({ detail }) => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!detail || !Number.isFinite(detail.progress)) return;
+    if (!backTarget) {
+      backTarget = document.querySelector(".favourites-sheet, .station-sheet, .search-screen, .route-detail, .nearby-sheet.expanded");
+      if (!backTarget) return;
+      backStyle = backTarget.getAttribute("style");
+    }
+    clearTimeout(backTimer);
+    const progress = Math.max(0, Math.min(1, detail.progress));
+    const direction = detail.edge === "right" ? -1 : 1;
+    Object.assign(backTarget.style, {
+      animation: "none", transition: "none", overflow: "hidden",
+      transformOrigin: "center",
+      transform: `translateX(${direction * progress * 8}vw) scale(${1 - progress * 0.1})`,
+      borderRadius: `${28 * progress}px`,
+    });
+  });
+  window.addEventListener("hk-back-cancel", () => {
+    if (!backTarget) return;
+    Object.assign(backTarget.style, {
+      transition: "transform 200ms cubic-bezier(.2,1.4,.4,1), border-radius 200ms ease-out",
+      transform: "translateX(0) scale(1)", borderRadius: "0px",
+    });
+    backTimer = setTimeout(clearBack, 210);
+  });
+  window.addEventListener("hk-back", clearBack);
+  window.addEventListener("popstate", clearBack);
+
+  let wasHome = false;
+  new MutationObserver(() => {
+    const home = !!document.querySelector(".home-page .home-overlay");
+    if (!home && wasHome && loaded) resetCameraPadding();
+    if (home && !wasHome && loaded) {
+      requestAnimationFrame(() => {
+        map.resize();
+        window.hkMap.recenter();
+      });
+    }
+    wasHome = home;
+  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+
   function pointFeature(item) {
     return {
       type: "Feature",
@@ -447,6 +530,7 @@
 
   function fitCoordinates(coordinates) {
     if (!loaded || !coordinates || coordinates.length === 0) return;
+    resetCameraPadding();
     if (coordinates.length === 1) {
       map.easeTo({ center: coordinates[0], zoom: Math.max(map.getZoom(), 14) });
       return;
@@ -528,6 +612,9 @@
           renderPinMarkers();
           renderSelectedMarker();
           renderUserMarker();
+          if (document.querySelector(".home-page")) {
+            map.jumpTo({ center: userLocation, ...homePadding() });
+          }
           if (pendingFit) fitCoordinates(pendingFit);
           if (selectedStop !== null) window.hkMap.selectStop(selectedStop);
           scheduleLiveAnimation();
@@ -578,6 +665,7 @@
     selectStop(id) {
       selectedStop = id === null || id === undefined ? null : String(id);
       if (loaded) {
+        if (!document.querySelector(".home-page")) resetCameraPadding();
         map.setPaintProperty("hk-stop-circles", "circle-radius", [
           "case",
           ["==", ["get", "id"], selectedStop || ""],
@@ -605,7 +693,7 @@
       userLocation = [Number(lon), Number(lat)];
       renderUserMarker();
       if (loaded && center) {
-        map.easeTo({ center: userLocation, zoom: 15.5, duration: 500 });
+        map.easeTo({ center: userLocation, zoom: 15.5, duration: 500, ...homePadding() });
       }
     },
     clear() {
@@ -631,7 +719,7 @@
     },
     recenter() {
       if (loaded) {
-        map.easeTo({ center: userLocation, zoom: 15.5, duration: 450 });
+        map.easeTo({ center: userLocation, zoom: 15.5, duration: 450, ...homePadding() });
       }
     },
   };
