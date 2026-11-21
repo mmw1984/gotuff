@@ -1,7 +1,7 @@
 //! Mobile ETAs use https://api.hktramways.com/api/v1/tram-eta/{code}/{direction}.
 //! Public reads require no authentication. Predictions are cached for 15 seconds.
 //! Mobile failures fall back to the website's geteat.php XML, then stale predictions.
-//! Invalid code/direction pairs are errors unless fallback or stale data is available.
+//! Definitive mobile rejections never use legacy or stale predictions.
 //! Stop metadata still comes from googleMap.js; mobile-only codes are not rejected.
 
 #![allow(dead_code)]
@@ -106,6 +106,9 @@ pub async fn upcoming_departures(
             .map(|(_, rows)| rows.clone())
     };
     let mobile = mobile_departures(stop_code, direction).await;
+    if let Err(MobileError::Rejected(error)) = &mobile {
+        return Err(error.clone());
+    }
     let legacy = if mobile.is_err() {
         legacy_departures(stop_code).await
     } else {
@@ -121,10 +124,40 @@ pub async fn upcoming_departures(
     Ok(rows)
 }
 
-async fn mobile_departures(code: &str, direction: Direction) -> Result<Vec<Departure>, String> {
+#[derive(Debug, PartialEq, Eq)]
+enum MobileError {
+    Rejected(String),
+    Retryable(String),
+}
+
+impl From<String> for MobileError {
+    fn from(error: String) -> Self {
+        Self::Retryable(error)
+    }
+}
+
+impl From<&str> for MobileError {
+    fn from(error: &str) -> Self {
+        Self::Retryable(error.to_owned())
+    }
+}
+
+fn http_error(status: reqwest::StatusCode) -> MobileError {
+    let message = format!("電車 ETA 服務錯誤：{status}");
+    if status.is_client_error() {
+        MobileError::Rejected(message)
+    } else {
+        MobileError::Retryable(message)
+    }
+}
+
+async fn mobile_departures(
+    code: &str,
+    direction: Direction,
+) -> Result<Vec<Departure>, MobileError> {
     static CLIENT: std::sync::LazyLock<reqwest::Client> =
         std::sync::LazyLock::new(reqwest::Client::new);
-    let text = CLIENT
+    let response = CLIENT
         .get(format!(
             "https://api.hktramways.com/api/v1/tram-eta/{code}/{}",
             direction.as_str()
@@ -134,23 +167,23 @@ async fn mobile_departures(code: &str, direction: Direction) -> Result<Vec<Depar
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|error| format!("電車 ETA 連線失敗：{error}"))?
-        .error_for_status()
-        .map_err(|error| format!("電車 ETA 服務錯誤：{error}"))?
-        .text()
-        .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("電車 ETA 連線失敗：{error}"))?;
+    if !response.status().is_success() {
+        return Err(http_error(response.status()));
+    }
+    let text = response.text().await.map_err(|error| error.to_string())?;
     parse_mobile_departures(&text)
 }
 
 fn resolve_departures(
-    mobile: Result<Vec<Departure>, String>,
+    mobile: Result<Vec<Departure>, MobileError>,
     legacy: Result<Vec<Departure>, String>,
     stale: Option<&[Departure]>,
 ) -> Result<(Vec<Departure>, bool), String> {
     match mobile {
         Ok(rows) => Ok((rows, true)),
-        Err(mobile_error) => match legacy {
+        Err(MobileError::Rejected(error)) => Err(error),
+        Err(MobileError::Retryable(mobile_error)) => match legacy {
             Ok(rows) if !rows.is_empty() => Ok((rows, true)),
             legacy => {
                 if let Some(rows) = stale {
@@ -192,12 +225,14 @@ enum EtaType {
     Scheduled,
 }
 
-fn parse_mobile_departures(text: &str) -> Result<Vec<Departure>, String> {
+fn parse_mobile_departures(text: &str) -> Result<Vec<Departure>, MobileError> {
     let response: MobileResponse = serde_json::from_str(text).map_err(|error| error.to_string())?;
     if !response.success {
-        return Err(response
-            .message
-            .unwrap_or_else(|| "電車 ETA 請求失敗".to_owned()));
+        return Err(MobileError::Rejected(
+            response
+                .message
+                .unwrap_or_else(|| "電車 ETA 請求失敗".to_owned()),
+        ));
     }
     response
         .data
@@ -491,8 +526,31 @@ mod tests {
         assert_eq!(
             parse_mobile_departures(include_str!("fixtures/tram_mobile_not_found.json"))
                 .unwrap_err(),
-            "Station code '10W' not found in eastbound routes"
+            MobileError::Rejected("Station code '10W' not found in eastbound routes".to_owned())
         );
+    }
+
+    #[test]
+    fn definitive_rejections_never_fall_back() {
+        let rows = actual();
+        let rejection =
+            parse_mobile_departures(include_str!("fixtures/tram_mobile_not_found.json"));
+        assert!(matches!(&rejection, Err(MobileError::Rejected(_))));
+        assert_eq!(
+            resolve_departures(rejection, Ok(rows.clone()), Some(&rows)),
+            Err("Station code '10W' not found in eastbound routes".to_owned())
+        );
+        let error = http_error(reqwest::StatusCode::NOT_FOUND);
+        assert!(matches!(&error, MobileError::Rejected(_)));
+        assert!(resolve_departures(Err(error), Ok(rows.clone()), Some(&rows)).is_err());
+        assert!(matches!(
+            http_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+            MobileError::Retryable(_)
+        ));
+        assert!(matches!(
+            parse_mobile_departures("invalid JSON"),
+            Err(MobileError::Retryable(_))
+        ));
     }
 
     #[test]
