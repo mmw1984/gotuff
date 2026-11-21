@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transit icons & muted Hong Kong map</title>
+<link rel="stylesheet" href="wordmark.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f2;color:#444;font:14px Arial,sans-serif}main{max-width:1000px;margin:auto;padding:28px}h1{font-size:24px;margin:0 0 8px}h2{font-size:18px}p{color:#777;line-height:1.5}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.tile{background:#fff;border:1px solid #e9e6e1;border-radius:12px;padding:14px;min-width:0}.tile strong{display:block;font-size:12px;margin-bottom:12px}.samples{display:flex;align-items:center;gap:12px;min-height:70px}.samples img,.samples svg{width:24px;height:24px}.samples .large{width:64px;height:64px}.inline{display:flex;align-items:center;gap:12px;color:#398c72;margin-top:8px}.inline svg{width:24px;height:24px}.inline svg:last-child{color:#8a8a8a;width:40px;height:40px}.mock{background:#ebe9e5;padding:22px 12px;border-radius:16px;margin-top:20px;overflow:hidden}.chips{display:flex;gap:10px;white-space:nowrap}.chip{display:flex;gap:7px;align-items:center;background:white;border-radius:28px;padding:12px 15px;font-size:18px;box-shadow:0 3px 8px #0002}.chip img{width:25px;height:25px}.bottom{display:flex;gap:18px;align-items:center;justify-content:center;padding:25px 0 5px}.bottom button{border:0;background:linear-gradient(#fff,#f1eeea);box-shadow:0 5px 12px #0003;border-radius:40px;width:64px;height:64px;color:#8a8a8a;display:flex;align-items:center;justify-content:center}.bottom img{width:27px;height:27px}.bottom .search{width:210px;gap:10px;color:#b7b7b7;font-size:17px}.search img{opacity:.5;width:21px;height:21px}.details{display:flex;align-items:center;gap:25px;margin-top:24px}.details img{width:28px;height:28px}.details .stop{width:32px;height:48px}.details .live{color:#1db446}.operator-wordmark{font-size:24px}#map-section{margin-top:32px}#map{width:480px;max-width:100%;height:670px;border-radius:16px;border:1px solid #ddd}#status{font-size:12px}.marker-user{width:30px;height:30px}.marker-stop{width:32px;height:48px}@media(max-width:600px){main{padding:18px}.grid{grid-template-columns:repeat(2,1fr)}.samples{gap:8px}.chip{padding:10px;font-size:16px}.bottom{gap:12px}}
+.bottom button:not(.search) img{filter:opacity(.46)}
+</style>
+</head>
+<body><main>
+<section id="icons-section">
+<h1>Transit icon study</h1><p>Original vector drawings · 24 px & 64 px · green / grey inline currentColor samples</p>
+<div class="grid" id="grid"></div>
+<div class="mock" id="mock">
+<div class="chips"><span class="chip"><img src="chip-bus.svg" alt="">巴士</span><span class="chip"><img src="chip-mtr.svg" alt="">地鐵</span><span class="chip"><img src="chip-minibus.svg" alt="">綠van</span><span class="chip"><img src="chip-lightrail.svg" alt="">輕鐵</span></div>
+<div class="bottom"><button aria-label="Bookmarks"><img src="bookmark.svg" alt=""></button><button class="search"><img src="search.svg" alt="">想搭咩車?</button><button aria-label="Add home"><img src="home-add.svg" alt=""></button></div>
+<div class="details"><img class="stop" src="bus-stop.svg" alt="Bus stop"><img src="user-location.svg" alt="Your location"><span class="live" id="live"></span><span class="operator-wordmark operator-kmb">KMB</span><span class="operator-wordmark operator-ctb">CTB</span><span class="operator-wordmark operator-mtr">MTR</span></div>
+</div></section>
+<section id="map-section"><h2>Mong Kok · quiet bilingual basemap</h2><p>OpenFreeMap Liberty, restyled · 15.5 zoom</p><div id="map"></div><p id="status" role="status">Loading map…</p></section>
+</main>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="../map-style.js"></script>
+<script>
+const names = ['bookmark','search','home-add','locate','close','back','keyboard','backspace','circular','arrow-circle','swap','live','bus-stop','stop-dot','chip-bus','chip-mtr','chip-minibus','chip-lightrail','user-location'];
+window.iconsReady = Promise.all(names.map(async name => {
+  const tile = document.createElement('div');
+  tile.className = 'tile';
+  tile.innerHTML = '<strong>'+name+'</strong><div class="samples"><img src="'+name+'.svg" alt="'+name+' at 24px"><img class="large" src="'+name+'.svg" alt="'+name+' at 64px"></div>';
+  document.querySelector('#grid').append(tile);
+  const svg = await (await fetch(name+'.svg')).text();
+  if(svg.includes('currentColor')) tile.insertAdjacentHTML('beforeend','<div class="inline">'+svg+svg+'</div>');
+  if(name === 'live') document.querySelector('#live').innerHTML = svg;
+}));
+window.mapReady = (async () => {
+  try {
+    const response = await fetch('https://tiles.openfreemap.org/styles/liberty');
+    if(!response.ok) throw new Error('Style HTTP '+response.status);
+    const map = window.previewMap = new maplibregl.Map({container:'map',style:window.hkMapStyle(await response.json()),center:[114.1694,22.3193],zoom:15.5,attributionControl:true});
+    map.on('error', event => { document.querySelector('#status').textContent = 'Map resource error: '+event.error.message; });
+    for(const [name,coordinate,anchor] of [['user-location',[114.1694,22.3193],'center'],['bus-stop',[114.1710,22.3203],'bottom']]){
+      const marker = document.createElement('img'); marker.src = name+'.svg'; marker.alt = name; marker.className = name === 'bus-stop' ? 'marker-stop' : 'marker-user';
+      new maplibregl.Marker({element:marker,anchor}).setLngLat(coordinate).addTo(map);
+    }
+    await new Promise(resolve => map.once('idle',resolve));
+    document.querySelector('#status').textContent = 'Map loaded · OpenFreeMap / OpenStreetMap';
+    return true;
+  } catch(error) { document.querySelector('#status').textContent = 'Unable to load map: '+error.message; throw error; }
+})();
+</script></body></html>
