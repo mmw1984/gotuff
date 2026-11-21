@@ -70,6 +70,7 @@ async fn gmb_route_choices(region: &str, route_code: &str) -> Result<Vec<GmbRout
 pub fn App() -> Element {
     let mut tab = use_signal(|| Tab::Bus);
     let mut bus_detail = use_signal(|| None::<BusRoute>);
+    let available_kmb_routes = use_signal(Vec::<BusRoute>::new);
     let mut favourites = use_signal(Vec::<Favourite>::new);
 
     use_effect(move || {
@@ -96,11 +97,11 @@ pub fn App() -> Element {
                 div { class: "live-pill", span { class: "live-dot" } "即時" }
             }
             if let Some(route) = detail {
-                BusDetail { route, favourites }
+                BusDetail { route, favourites, available_kmb_routes: available_kmb_routes() }
             } else {
                 section { class: "page-content",
                     match active_tab {
-                        Tab::Bus => rsx! { BusTab { on_open: move |route| bus_detail.set(Some(route)) } },
+                        Tab::Bus => rsx! { BusTab { on_open: move |route| bus_detail.set(Some(route)), available_kmb_routes } },
                         Tab::Minibus => rsx! { MinibusTab { favourites } },
                         Tab::Mtr => rsx! { MtrTab { favourites } },
                         Tab::Lrt => rsx! { LrtTab { favourites } },
@@ -135,7 +136,10 @@ fn TabButton(
 }
 
 #[component]
-fn BusTab(on_open: EventHandler<BusRoute>) -> Element {
+fn BusTab(
+    on_open: EventHandler<BusRoute>,
+    mut available_kmb_routes: Signal<Vec<BusRoute>>,
+) -> Element {
     let mut search = use_signal(String::new);
     let mut routes = use_signal(|| None::<Result<Vec<BusRoute>, String>>);
     let mut retry = use_signal(|| 0_u32);
@@ -144,11 +148,19 @@ fn BusTab(on_open: EventHandler<BusRoute>) -> Element {
         spawn(async move {
             let (kmb_result, ctb_result) = futures::join!(kmb::routes(), ctb::routes());
             let mut merged = Vec::new();
+            let mut all_kmb_routes = Vec::new();
             if let Ok(routes) = &kmb_result {
+                all_kmb_routes.extend(routes.iter().map(|route| BusRoute {
+                    route: route.route.clone(),
+                    company: Company::Kmb,
+                    direction: route.bound.clone(),
+                    service_type: route.service_type.clone(),
+                    origin: route.orig_tc.clone(),
+                    destination: route.dest_tc.clone(),
+                }));
                 merged.extend(
-                    routes
-                        .iter()
-                        .filter(|route| route.bound == "O")
+                    kmb::preferred_routes(routes)
+                        .into_iter()
                         .map(|route| BusRoute {
                             route: route.route.clone(),
                             company: Company::Kmb,
@@ -159,6 +171,7 @@ fn BusTab(on_open: EventHandler<BusRoute>) -> Element {
                         }),
                 );
             }
+            available_kmb_routes.set(all_kmb_routes);
             if let Ok(routes) = &ctb_result {
                 let mut seen = std::collections::HashSet::new();
                 merged.extend(
@@ -302,7 +315,11 @@ fn BusRouteCard(route: BusRoute, on_open: EventHandler<BusRoute>) -> Element {
 }
 
 #[component]
-fn BusDetail(route: BusRoute, favourites: Signal<Vec<Favourite>>) -> Element {
+fn BusDetail(
+    route: BusRoute,
+    favourites: Signal<Vec<Favourite>>,
+    available_kmb_routes: Vec<BusRoute>,
+) -> Element {
     let mut active_route = use_signal(|| route.clone());
     let mut stops = use_signal(|| None::<Result<Vec<kmb::Stop>, String>>);
     let mut stops_retry = use_signal(|| 0_u32);
@@ -311,6 +328,19 @@ fn BusDetail(route: BusRoute, favourites: Signal<Vec<Favourite>>) -> Element {
     let mut refresh = use_signal(|| 0_u64);
 
     let current_route = active_route();
+    let opposite_bound = if current_route.direction == "O" {
+        "I"
+    } else {
+        "O"
+    };
+    let can_swap = current_route.company == Company::Ctb
+        || available_kmb_routes.iter().any(|candidate| {
+            candidate.company == Company::Kmb
+                && candidate.route == current_route.route
+                && candidate.service_type == current_route.service_type
+                && candidate.direction == opposite_bound
+        });
+    let routes_for_swap = available_kmb_routes.clone();
     use_effect(move || {
         let route = active_route();
         let _attempt = stops_retry();
@@ -447,17 +477,29 @@ fn BusDetail(route: BusRoute, favourites: Signal<Vec<Favourite>>) -> Element {
                 h1 { "往 {current_route.destination}" }
                 span { "由 {current_route.origin}" }
             }
-            button { class: "swap-button", aria_label: "轉換方向",
+            if can_swap {
+                button { class: "swap-button", aria_label: "轉換方向",
                 onclick: move |_| {
                     active_route.with_mut(|value| {
                         if value.company == Company::Kmb {
-                            value.direction = if value.direction == "O" { "I" } else { "O" }.to_owned();
+                            let opposite = if value.direction == "O" { "I" } else { "O" };
+                            let exists = routes_for_swap.iter().any(|candidate| {
+                                candidate.company == Company::Kmb
+                                    && candidate.route == value.route
+                                    && candidate.service_type == value.service_type
+                                    && candidate.direction == opposite
+                            });
+                            if !exists {
+                                return;
+                            }
+                            value.direction = opposite.to_owned();
                         } else {
                             value.direction = if value.direction == "outbound" { "inbound" } else { "outbound" }.to_owned();
                         }
                         std::mem::swap(&mut value.origin, &mut value.destination);
                     });
                 }, "⇄"
+                }
             }
         }
         if revision > 0 {

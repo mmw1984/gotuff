@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{get_json, DataResponse};
@@ -53,6 +55,23 @@ pub struct Eta {
 pub async fn routes() -> Result<Vec<Route>, String> {
     let response: DataResponse<Vec<Route>> = get_json(&format!("{BASE}/route/")).await?;
     Ok(response.data)
+}
+
+pub fn preferred_routes(routes: &[Route]) -> Vec<Route> {
+    let mut preferred = Vec::<Route>::new();
+    let mut indexes = HashMap::<(String, String), usize>::new();
+    for route in routes {
+        let key = (route.route.clone(), route.service_type.clone());
+        if let Some(index) = indexes.get(&key).copied() {
+            if preferred[index].bound != "O" && route.bound == "O" {
+                preferred[index] = route.clone();
+            }
+        } else {
+            indexes.insert(key, preferred.len());
+            preferred.push(route.clone());
+        }
+    }
+    preferred
 }
 
 pub async fn route_stops(
@@ -112,5 +131,30 @@ mod tests {
             serde_json::from_str(include_str!("fixtures/kmb_route_stops_1_outbound.json")).unwrap();
         assert_eq!(stops.data[0].stop, "18492910339410B1");
         assert_eq!(stops.data[0].seq, 1);
+    }
+
+    #[test]
+    fn prefers_outbound_routes_and_keeps_inbound_only_variants() {
+        let route = |route: &str, bound: &str, service_type: &str| Route {
+            route: route.to_owned(),
+            bound: bound.to_owned(),
+            service_type: service_type.to_owned(),
+            orig_tc: String::new(),
+            dest_tc: String::new(),
+            orig_en: String::new(),
+            dest_en: String::new(),
+        };
+        let routes = vec![
+            route("11", "I", "1"),
+            route("11", "O", "1"),
+            route("11", "I", "2"),
+        ];
+
+        let preferred = preferred_routes(&routes);
+        assert_eq!(preferred.len(), 2);
+        assert_eq!(preferred[0].bound, "O");
+        assert_eq!(preferred[0].service_type, "1");
+        assert_eq!(preferred[1].bound, "I");
+        assert_eq!(preferred[1].service_type, "2");
     }
 }
