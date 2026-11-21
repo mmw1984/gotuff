@@ -18,6 +18,7 @@
   let userMarker = null;
   let routeLineMarker = null;
   let userLocation = [114.1722, 22.2976];
+  const WALK_MAX_METRES = 3000;
   let userLocationAvailable = false;
   let liveConfig = null;
   let liveSockets = new Map();
@@ -202,6 +203,7 @@
   }
 
   function renderSelectedMarker() {
+    renderWalkLine();
     if (selectedMarker) {
       selectedMarker.remove();
       selectedMarker = null;
@@ -238,6 +240,41 @@
     })
       .setLngLat(feature.geometry.coordinates)
       .addTo(map);
+  }
+
+  function distanceMetres([lon1, lat1], [lon2, lat2]) {
+    const rad = Math.PI / 180;
+    const dLat = (lat2 - lat1) * rad;
+    const dLon = (lon2 - lon1) * rad;
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
+    return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function walkFeatures() {
+    if (!userLocationAvailable || selectedStop === null) return EMPTY;
+    const feature = stops.features.find(
+      (item) => item.properties.id === selectedStop,
+    );
+    if (!feature) return EMPTY;
+    const target = feature.geometry.coordinates;
+    if (distanceMetres(userLocation, target) > WALK_MAX_METRES) return EMPTY;
+    return {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "LineString", coordinates: [userLocation, target] },
+          properties: {},
+        },
+      ],
+    };
+  }
+
+  function renderWalkLine() {
+    if (!loaded) return;
+    map.getSource("hk-walk")?.setData(walkFeatures());
   }
 
   function renderUserMarker() {
@@ -572,6 +609,7 @@
   function addLayers() {
     map.addSource("hk-stops", { type: "geojson", data: stops });
     map.addSource("hk-route", { type: "geojson", data: route });
+    map.addSource("hk-walk", { type: "geojson", data: walkFeatures() });
 
     map.addLayer({
       id: "hk-route-outline",
@@ -593,6 +631,17 @@
         "line-color": routeColour,
         "line-width": 5,
         "line-opacity": 0.9,
+      },
+    });
+    map.addLayer({
+      id: "hk-walk-line",
+      type: "line",
+      source: "hk-walk",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#1f2426",
+        "line-width": 3,
+        "line-dasharray": [1.4, 1.4],
       },
     });
     map.addLayer({
@@ -819,6 +868,7 @@
       userLocation = [Number(lon), Number(lat)];
       userLocationAvailable = true;
       renderUserMarker();
+      renderWalkLine();
       if (loaded && center) {
         map.easeTo({ center: userLocation, zoom: 15.5, duration: 500 });
       }
@@ -827,6 +877,7 @@
       userLocation = [Number(lon), Number(lat)];
       userLocationAvailable = false;
       renderUserMarker();
+      renderWalkLine();
       if (loaded && center) {
         map.easeTo({ center: userLocation, zoom: 15.5, duration: 500, ...homePadding() });
       }
@@ -850,6 +901,7 @@
       if (loaded) {
         map.getSource("hk-stops").setData(stops);
         map.getSource("hk-route").setData(route);
+        renderWalkLine();
       }
     },
     fit(coordinates, focus = null) {

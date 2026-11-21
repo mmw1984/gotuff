@@ -1628,12 +1628,39 @@ button:disabled {
   color: #c73636;
 }
 
+.route-swap-row {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 4px 0 2px;
+}
+
+.route-direction-dots {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+}
+
+.route-direction-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.route-direction-dots span.active {
+  background: var(--route-color, #666);
+  opacity: 0.85;
+}
+
 .route-swap {
   display: flex;
   align-items: center;
   gap: 6px;
   align-self: center;
-  margin: 4px 0 2px;
+  margin: 0;
   padding: 5px 8px;
   background: transparent;
   color: #6f7779;

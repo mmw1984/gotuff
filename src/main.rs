@@ -1,7 +1,6 @@
 mod api;
 mod haptics;
 mod i18n;
-mod live_update;
 mod store;
 mod ui;
 

@@ -14,7 +14,6 @@ use crate::{
     api::{self, catalog, ctb, gmb, kmb, lrt, mtr},
     haptics::{haptic, Haptic},
     i18n::{self, text, Lang, Text},
-    live_update,
     store::{self, Favourite},
 };
 
@@ -465,8 +464,6 @@ fn stop_offsets(stops: &[RouteStop], from: usize) -> Vec<Option<i64>> {
 struct EtaDisplay {
     label: String,
     clock: String,
-    remark: String,
-    departure_ms: Option<i64>,
 }
 
 #[component]
@@ -539,8 +536,6 @@ pub fn App() -> Element {
             }
         }
     });
-
-    use_future(live_update::listen_for_native_unpin);
 
     use_future(move || async move {
         let settings = store::STORE.load_settings().await.unwrap_or_default();
@@ -2307,6 +2302,11 @@ fn RouteDetail(
         .as_ref()
         .is_some_and(|item| store::contains(&favourites(), item));
     let opposite = opposite_bus_route(&route, &bus_routes);
+    let is_inbound = matches!(
+        &route,
+        RouteSelection::Bus(BusRoute { direction, .. })
+            if direction == "I" || direction == "inbound"
+    );
     let eta_data = eta_rows();
     let has_eta_rows = eta_data
         .as_ref()
@@ -2325,28 +2325,6 @@ fn RouteDetail(
     let offsets = selected_index
         .map(|index| stop_offsets(&stops, index))
         .unwrap_or_default();
-    let pin_key = active_stop
-        .as_ref()
-        .map(|stop| format!("{}|{}", route.key(), stop.id));
-    let is_pinned = pin_key.is_some() && live_update::PINNED() == pin_key;
-    let next_departure = eta_data
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .and_then(|rows| rows.iter().find_map(|eta| eta.departure_ms));
-    let pin_request = pin_key
-        .clone()
-        .zip(active_stop.as_ref())
-        .zip(next_departure)
-        .map(|((key, stop), departure)| {
-            (
-                key,
-                route.route().to_owned(),
-                route.destination().to_owned(),
-                stop.name_tc.clone(),
-                departure,
-            )
-        });
-
     rsx! {
         div { class: "route-map-tools",
             button {
@@ -2442,9 +2420,6 @@ fn RouteDetail(
                                     div { class: "route-eta-card",
                                         strong { "{eta.label}" }
                                         span { "{eta.clock}" }
-                                        if !eta.remark.is_empty() {
-                                            small { "{eta.remark}" }
-                                        }
                                     }
                                 }
                             },
@@ -2472,17 +2447,23 @@ fn RouteDetail(
                     }
                 }
                 if let Some(opposite_route) = opposite {
-                    button {
-                        class: "route-swap",
-                        onclick: move |_| {
-                            haptic(Haptic::Light);
-                            if let Some(task) = refresh_task.write().take() {
-                                task.cancel();
-                            }
-                            on_swap.call(RouteSelection::Bus(opposite_route.clone()));
-                        },
-                        DirectionSwapIcon {}
-                        span { "對頭線" }
+                    div { class: "route-swap-row",
+                        button {
+                            class: "route-swap",
+                            onclick: move |_| {
+                                haptic(Haptic::Light);
+                                if let Some(task) = refresh_task.write().take() {
+                                    task.cancel();
+                                }
+                                on_swap.call(RouteSelection::Bus(opposite_route.clone()));
+                            },
+                            DirectionSwapIcon {}
+                            span { "對頭線" }
+                        }
+                        div { class: "route-direction-dots", aria_hidden: true,
+                            span { class: if is_inbound { "" } else { "active" } }
+                            span { class: if is_inbound { "active" } else { "" } }
+                        }
                     }
                 }
                 if let RouteSelection::Gmb { choice, alternatives } = &route {
@@ -2512,23 +2493,6 @@ fn RouteDetail(
                         }
                     }
                 }
-                if live_update::available() && (is_pinned || pin_request.is_some()) {
-                    button {
-                        class: "route-swap",
-                        aria_pressed: is_pinned,
-                        onclick: move |_| {
-                            haptic(Haptic::Light);
-                            if is_pinned {
-                                live_update::unpin();
-                            } else if let Some((key, route, destination, stop, departure)) =
-                                pin_request.clone()
-                            {
-                                live_update::pin(key, &route, &destination, &stop, departure);
-                            }
-                        },
-                        if is_pinned { "取消釘選" } else { "釘選班次" }
-                    }
-                }
                 button {
                     class: "timeline-toggle",
                     "data-sheet-action": "",
@@ -2539,7 +2503,7 @@ fn RouteDetail(
                         }
                         expanded.toggle();
                     },
-                    TimelineIcon { expanded: expanded() }
+                    DirectionArrowIcon { up: !expanded() }
                     if expanded() { {text(lang, Text::CollapseRoute)} } else { {text(lang, Text::FullRoute)} }
                 }
                 div { class: if expanded() { "route-timeline expanded" } else { "route-timeline" },
@@ -2822,7 +2786,7 @@ async fn fetch_route_etas(
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .take(3)
-                    .map(|eta| eta_display(eta.eta.as_deref(), eta.rmk_tc.as_deref()))
+                    .map(|eta| eta_display(eta.eta.as_deref()))
                     .collect(),
             )
         }
@@ -2833,7 +2797,7 @@ async fn fetch_route_etas(
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .take(3)
-                    .map(|eta| eta_display(eta.eta.as_deref(), eta.rmk_tc.as_deref()))
+                    .map(|eta| eta_display(eta.eta.as_deref()))
                     .collect(),
             )
         }
@@ -2842,13 +2806,13 @@ async fn fetch_route_etas(
             Ok(etas
                 .into_iter()
                 .take(3)
-                .map(|eta| eta_display(eta.eta.as_deref(), eta.remarks_tc.as_deref()))
+                .map(|eta| eta_display(eta.eta.as_deref()))
                 .collect())
         }
     }
 }
 
-fn eta_display(value: Option<&str>, remark: Option<&str>) -> EtaDisplay {
+fn eta_display(value: Option<&str>) -> EtaDisplay {
     let minutes = value.and_then(|value| api::minutes_until(Some(value)));
     let label = minutes
         .map(format_route_minutes)
@@ -2856,8 +2820,6 @@ fn eta_display(value: Option<&str>, remark: Option<&str>) -> EtaDisplay {
     EtaDisplay {
         label,
         clock: clock_time(value),
-        remark: remark.unwrap_or_default().to_owned(),
-        departure_ms: live_update::departure_epoch_ms(value),
     }
 }
 
@@ -3500,26 +3462,6 @@ fn DirectionSwapIcon() -> Element {
     let src = asset!("/assets/icons/swap.svg").to_string();
     rsx! {
         AssetMaskIcon { src }
-    }
-}
-
-#[component]
-fn TimelineIcon(expanded: bool) -> Element {
-    let path = if expanded {
-        "m6 15 6-6 6 6"
-    } else {
-        "m6 9 6 6 6-6"
-    };
-    rsx! {
-        svg {
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "1.8",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            path { d: "{path}" }
-        }
     }
 }
 
