@@ -45,10 +45,14 @@ const STOP_MATCH_TOLERANCE_M: f64 = 30.0;
 /// `operator` is `"kmb"`, `"ctb"` or `"nlb"` (case-insensitive; Long Win and
 /// jointly operated routes are included under KMB / Citybus). `direction` is
 /// `"outbound"`/`"O"` or `"inbound"`/`"I"`, matching the operator APIs.
+/// `first_stop` is the operator's first stop in that direction as `(lat, lng)`.
+/// Joint-route geometry is corrected when its orientation disagrees with that
+/// stop.
 pub async fn route_shape(
     operator: &str,
     route: &str,
     direction: &str,
+    first_stop: Option<(f64, f64)>,
 ) -> Result<Vec<(f64, f64)>, String> {
     let companies = company_codes(operator).ok_or_else(|| format!("不支援的營辦商：{operator}"))?;
     let route_seq = route_seq(direction).ok_or_else(|| format!("不支援的方向：{direction}"))?;
@@ -56,8 +60,8 @@ pub async fn route_shape(
 
     let variants: FeatureCollection<VariantProperties> =
         get_json(&variants_url(&route, route_seq)).await?;
-    let route_id =
-        main_route_id(&variants, companies).ok_or_else(|| "暫時未有路線走線資料".to_owned())?;
+    let (route_id, is_joint_route) =
+        main_route(&variants, companies).ok_or_else(|| "暫時未有路線走線資料".to_owned())?;
 
     let shape: FeatureCollection<serde_json::Value> =
         get_json(&shape_url(route_id, route_seq)).await?;
@@ -65,6 +69,23 @@ pub async fn route_shape(
     if points.len() < 2 {
         return Err("暫時未有路線走線資料".to_owned());
     }
+
+    if is_joint_route
+        && first_stop.is_some_and(|first_stop| needs_other_direction(&points, first_stop))
+    {
+        let other_seq = if route_seq == 1 { 2 } else { 1 };
+        if let Ok(other_shape) =
+            get_json::<FeatureCollection<serde_json::Value>>(&shape_url(route_id, other_seq)).await
+        {
+            if let Ok(other_points) = polyline_from_collection(&other_shape) {
+                if other_points.len() >= 2 {
+                    return Ok(other_points);
+                }
+            }
+        }
+        return Ok(points.into_iter().rev().collect());
+    }
+
     Ok(points)
 }
 
@@ -311,6 +332,15 @@ fn haversine_m(a: (f64, f64), b: (f64, f64)) -> f64 {
     2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
 }
 
+fn needs_other_direction(shape: &[(f64, f64)], first_stop: (f64, f64)) -> bool {
+    match (shape.first(), shape.last()) {
+        (Some(first), Some(last)) => {
+            haversine_m(*last, first_stop) < haversine_m(*first, first_stop)
+        }
+        _ => false,
+    }
+}
+
 fn lerp(a: (f64, f64), b: (f64, f64), t: f64) -> (f64, f64) {
     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
 }
@@ -356,16 +386,21 @@ fn shape_url(route_id: i64, route_seq: u8) -> String {
     )
 }
 
-fn main_route_id(
+fn main_route(
     variants: &FeatureCollection<VariantProperties>,
     companies: &[&str],
-) -> Option<i64> {
+) -> Option<(i64, bool)> {
     variants
         .features
         .iter()
         .filter(|feature| companies.contains(&feature.properties.company_code.as_str()))
-        .map(|feature| feature.properties.route_id)
-        .min()
+        .min_by_key(|feature| feature.properties.route_id)
+        .map(|feature| {
+            (
+                feature.properties.route_id,
+                feature.properties.company_code.contains('+'),
+            )
+        })
 }
 
 fn polyline_from_collection<P>(
@@ -489,6 +524,13 @@ mod tests {
         let (a, b) = ((22.3, 114.17), (22.28, 114.16));
         assert_eq!(haversine_m(a, a), 0.0);
         assert_close(haversine_m(a, b), haversine_m(b, a), 1e-9);
+    }
+
+    #[test]
+    fn joint_shape_orientation_matches_the_operator_first_stop() {
+        let shape = north_line();
+        assert!(!needs_other_direction(&shape, shape[0]));
+        assert!(needs_other_direction(&shape, *shape.last().unwrap()));
     }
 
     #[test]
@@ -765,21 +807,21 @@ mod tests {
     }
 
     #[test]
-    fn picks_lowest_route_id_for_operator() {
+    fn picks_lowest_route_and_company_status_for_operator() {
         let variants: FeatureCollection<VariantProperties> =
             serde_json::from_str(include_str!("fixtures/td_route_variants_1_outbound.json"))
                 .unwrap();
         assert_eq!(
-            main_route_id(&variants, company_codes("KMB").unwrap()),
-            Some(1001)
+            main_route(&variants, company_codes("KMB").unwrap()),
+            Some((1001, false))
         );
         assert_eq!(
-            main_route_id(&variants, company_codes("ctb").unwrap()),
-            Some(1480)
+            main_route(&variants, company_codes("ctb").unwrap()),
+            Some((1480, false))
         );
         assert_eq!(
-            main_route_id(&variants, company_codes("nlb").unwrap()),
-            Some(1723)
+            main_route(&variants, company_codes("nlb").unwrap()),
+            Some((1723, false))
         );
 
         let joint: FeatureCollection<VariantProperties> = serde_json::from_str(
@@ -787,14 +829,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            main_route_id(&joint, company_codes("kmb").unwrap()),
-            Some(1482)
+            main_route(&joint, company_codes("kmb").unwrap()),
+            Some((1482, true))
         );
         assert_eq!(
-            main_route_id(&joint, company_codes("ctb").unwrap()),
-            Some(1482)
+            main_route(&joint, company_codes("ctb").unwrap()),
+            Some((1482, true))
         );
-        assert_eq!(main_route_id(&joint, company_codes("nlb").unwrap()), None);
+        assert_eq!(main_route(&joint, company_codes("nlb").unwrap()), None);
     }
 
     #[test]
