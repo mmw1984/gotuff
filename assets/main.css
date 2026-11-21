@@ -139,6 +139,9 @@ button:disabled {
 }
 
 .home-overlay {
+  --home-sheet-top: 57.5vh;
+  --home-chip-height: 42px;
+  --home-chip-sheet-gap: 17px;
   position: absolute;
   z-index: 2;
   inset: 0;
@@ -196,7 +199,7 @@ button:disabled {
 
 .mode-chips {
   position: absolute;
-  top: calc(57.5vh - 38px);
+  top: calc(var(--home-sheet-top) - var(--home-chip-height) - var(--home-chip-sheet-gap));
   right: 0;
   left: 0;
   display: flex;
@@ -206,6 +209,7 @@ button:disabled {
   padding: 0 16px;
   scrollbar-width: none;
   pointer-events: auto;
+  transition: top 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .mode-chips::-webkit-scrollbar {
@@ -215,7 +219,7 @@ button:disabled {
 .mode-chip {
   display: flex;
   min-width: 0;
-  height: 42px;
+  height: var(--home-chip-height);
   align-items: center;
   justify-content: center;
   gap: 7px;
@@ -384,7 +388,7 @@ button:disabled {
 .nearby-sheet {
   position: absolute;
   z-index: 4;
-  top: 57.5vh;
+  top: var(--home-sheet-top);
   right: 0;
   bottom: 0;
   left: 0;
@@ -399,12 +403,11 @@ button:disabled {
   transition: top 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.nearby-sheet.expanded {
-  top: 17vh;
+.home-overlay.sheet-expanded {
+  --home-sheet-top: 17vh;
 }
 
 .home-overlay.sheet-expanded .mode-chips {
-  top: calc(17vh - 23px);
   z-index: 6;
 }
 
