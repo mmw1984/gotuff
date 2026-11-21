@@ -1,0 +1,5 @@
+stop_id,stop_name,stop_lat,stop_lon,zone_id,location_type,stop_timezone
+101101,Cheung Chau Ferry Pier at San Hing Praya Street,22.20861,114.02848,101101,0,Asia/Hong_Kong
+101102,Central Pier No. 5 at Man Kwong Street,22.28764,114.15937,101102,0,Asia/Hong_Kong
+80000003,Central Pier No. 9,22.28604,114.16257,80000003,0,Asia/Hong_Kong
+80000025,WestK Quay (i.e. waterfront outside M+),22.29959,114.15874,80000025,0,Asia/Hong_Kong

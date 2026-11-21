@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+<metadata arrive_in_second="125" arrive_in_minute="2" is_arrived="0" dest_stop_code="WM" tram_dest_en="Western Market &amp; Terminus" tram_dest_tc="上環總站" />
+<metadata arrive_in_second="30" is_arrived="1" dest_stop_code="HVT_K" tram_dest_en="Happy Valley Terminus K" tram_dest_tc="跑馬地總站"></metadata>
+<metadata arrive_in_second="20" is_arrived="0" dest_stop_code="SKT" tram_dest_en="Shau Kei Wan Terminus" tram_dest_tc="筲箕灣總站" />
+</root>
