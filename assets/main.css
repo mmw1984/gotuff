@@ -31,6 +31,34 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+.scroll-top-fade {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px);
+  mask-image: linear-gradient(to bottom, transparent, #000 22px);
+}
+
+:is(.nearby-list, .search-results, .favourites-list, .route-timeline,
+  .mtr-directions, .lrt-platform-list, .mode-chips, .route-eta-row,
+  .keypad-letters) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:is(.nearby-list, .search-results, .favourites-list, .route-timeline,
+  .mtr-directions, .lrt-platform-list, .mode-chips, .route-eta-row,
+  .keypad-letters) > * {
+  translate: var(--edge-x, 0px) var(--edge-y, 0px);
+}
+
+.edge-return > * {
+  transition: translate 350ms cubic-bezier(0.2, 0.8, 0.25, 1.15);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edge-return > * {
+    transition: none;
+  }
+}
+
 button,
 input {
   font: inherit;

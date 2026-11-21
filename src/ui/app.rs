@@ -461,6 +461,7 @@ pub fn App() -> Element {
     });
 
     use_future(|| async move {
+        let _ = document::eval(include_str!("../../assets/overscroll.js"));
         let _evaluation = document::eval(
             r#"
                 const viewport = document.querySelector('meta[name="viewport"]') || document.createElement("meta");
