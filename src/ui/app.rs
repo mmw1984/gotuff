@@ -17,6 +17,7 @@ use crate::{
 };
 
 use super::map::{self, MapEvent, MapPin, MapView};
+use super::tram::{TramStopList, TramStopSheet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum HomeMode {
@@ -24,6 +25,7 @@ enum HomeMode {
     Mtr,
     Minibus,
     Lrt,
+    Tram,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +42,7 @@ enum Screen {
     Route(RouteSelection),
     MtrStation { line: String, station: String },
     LrtStation { station: String },
+    TramStop { code: String },
     Favourites,
 }
 
@@ -905,6 +908,14 @@ pub fn App() -> Element {
                                     span { class: "mode-icon lrt-mode", LrtIcon {} }
                                     span { "輕鐵" }
                                 }
+                                button {
+                                    class: if enabled_modes.contains(&HomeMode::Tram) { "mode-chip selected lrt-filter" } else { "mode-chip lrt-filter" },
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        toggle_home_mode(home_modes, HomeMode::Tram);
+                                    },
+                                    span { "電車" }
+                                }
                             }
                             section {
                                 class: if nearby_sheet_expanded() { "nearby-sheet expanded" } else { "nearby-sheet" },
@@ -917,6 +928,12 @@ pub fn App() -> Element {
                                     span {}
                                 }
                                 div { class: "nearby-list",
+                                    if enabled_modes.contains(&HomeMode::Tram) {
+                                        TramStopList {
+                                            location: current_location(),
+                                            on_open: move |code| push_navigation(screen, navigation_stack, Screen::TramStop { code }),
+                                        }
+                                    }
                                     if let Some(error) = nearby_error {
                                         div { class: "nearby-message",
                                             span { "附近班次暫時未能載入" }
@@ -1243,6 +1260,13 @@ pub fn App() -> Element {
                         station,
                         stations: lrt_stations(),
                         favourites,
+                        on_close: move |_| request_navigation_back(),
+                    }
+                },
+                Screen::TramStop { code } => rsx! {
+                    TramStopSheet {
+                        key: "tram-{code}",
+                        code,
                         on_close: move |_| request_navigation_back(),
                     }
                 },
