@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static INITIAL_LOAD_COMPLETED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -52,15 +55,20 @@ pub fn contains(items: &[Favourite], candidate: &Favourite) -> bool {
 }
 
 pub async fn load() -> Vec<Favourite> {
-    let mut evaluation =
+    let evaluation =
         dioxus::document::eval("return localStorage.getItem('hk-transit-favourites') || '[]';");
-    let Ok(json) = evaluation.recv::<String>().await else {
+    let Ok(json) = evaluation.join::<String>().await else {
         return Vec::new();
     };
-    serde_json::from_str(&json).unwrap_or_default()
+    let items = serde_json::from_str(&json).unwrap_or_default();
+    INITIAL_LOAD_COMPLETED.store(true, Ordering::Release);
+    items
 }
 
 pub fn save(items: &[Favourite]) {
+    if !INITIAL_LOAD_COMPLETED.load(Ordering::Acquire) {
+        return;
+    }
     let Ok(json) = serde_json::to_string(items) else {
         return;
     };
