@@ -1,8 +1,7 @@
 name: Transit data pack
 
+# Manual only to save Actions minutes.
 on:
-  schedule:
-    - cron: "23 4 * * 1"
   workflow_dispatch:
 
 permissions:

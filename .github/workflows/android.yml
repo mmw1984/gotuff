@@ -1,18 +1,20 @@
 name: Android build
 
+# Manual only (Actions > Android build > Run workflow) to save Actions minutes.
 on:
-  push:
-    branches: ["main", "devin/**"]
-    tags: ["**"]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional: publish the APK to this GitHub Release tag"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: true
 
 env:
   RUST_VERSION: "1.100.0"
@@ -136,8 +138,8 @@ jobs:
           compression-level: 0
 
   publish:
-    name: Publish tagged GitHub Release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    name: Publish GitHub Release
+    if: inputs.release_tag != ''
     needs: [checks, android-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -151,11 +153,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           apk=hk-transit-arm64-v8a-release.apk
           if gh release view -- "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload --clobber -- "$RELEASE_TAG" "$apk"
           else
-            gh release create --verify-tag --generate-notes -- "$RELEASE_TAG" "$apk"
+            gh release create --target "$GITHUB_SHA" --generate-notes -- "$RELEASE_TAG" "$apk"
           fi
