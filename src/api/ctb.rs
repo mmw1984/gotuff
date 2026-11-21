@@ -28,6 +28,10 @@ pub struct Stop {
     pub name_tc: String,
     #[serde(default)]
     pub name_en: String,
+    #[serde(default)]
+    pub lat: String,
+    #[serde(default, rename = "long")]
+    pub lon: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use futures::{lock::Mutex, stream, StreamExt};
 use serde::Deserialize;
 
-use super::{deserialize_string, get_json, minutes_until, mtr, DataResponse};
+use super::{ctb, deserialize_string, get_json, gmb, lrt, minutes_until, mtr, DataResponse};
 
 const KMB: &str = "https://data.etabus.gov.hk/v1/transport/kmb";
 static STOPS: LazyLock<Mutex<Option<Arc<Vec<NearbyStop>>>>> = LazyLock::new(|| Mutex::new(None));
@@ -23,6 +23,22 @@ pub enum DepartureKind {
         line_code: String,
         station_code: String,
         direction: String,
+    },
+    Ctb {
+        stop_id: String,
+        route: String,
+        direction: String,
+    },
+    Gmb {
+        stop_id: String,
+        route_id: String,
+        route_seq: String,
+    },
+    Lrt {
+        station_id: String,
+        route: String,
+        platform: String,
+        destination: String,
     },
 }
 
@@ -126,6 +142,32 @@ pub fn group_departures(rows: Vec<NearbyDeparture>) -> Vec<NearbyDeparture> {
     let mut grouped = BTreeMap::<(String, String, String, String), NearbyDeparture>::new();
     for row in rows {
         let key = match &row.kind {
+            DepartureKind::Ctb {
+                route, direction, ..
+            } => (
+                "CTB".into(),
+                route.clone(),
+                direction.clone(),
+                String::new(),
+            ),
+            DepartureKind::Gmb {
+                route_id,
+                route_seq,
+                ..
+            } => (
+                "GMB".into(),
+                route_id.clone(),
+                route_seq.clone(),
+                String::new(),
+            ),
+            DepartureKind::Lrt {
+                route, destination, ..
+            } => (
+                "LRT".into(),
+                route.clone(),
+                destination.clone(),
+                String::new(),
+            ),
             DepartureKind::Kmb {
                 route,
                 bound,
@@ -314,6 +356,333 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
     combine(results)
 }
 
+const INDEX_CONCURRENCY: usize = 12;
+const ETA_CONCURRENCY: usize = 6;
+
+#[derive(Clone)]
+struct Service {
+    route: String,
+    id: String,
+    direction: String,
+    destination: String,
+    stops: Option<Vec<(String, String)>>,
+}
+
+#[derive(Default)]
+struct StopIndex {
+    services: Option<Vec<Service>>,
+    stops: BTreeMap<String, NearbyStop>,
+}
+
+static CTB_INDEX: LazyLock<Mutex<StopIndex>> = LazyLock::new(|| Mutex::new(StopIndex::default()));
+static GMB_INDEX: LazyLock<Mutex<StopIndex>> = LazyLock::new(|| Mutex::new(StopIndex::default()));
+
+async fn discover_services(minibus: bool) -> Result<Vec<Service>, String> {
+    let mut services = Vec::new();
+    if minibus {
+        let mut summaries = Vec::new();
+        for region in ["HKI", "KLN", "NT"] {
+            summaries.extend(gmb::routes(region).await?);
+        }
+        let mut pending =
+            stream::iter(summaries.into_iter().map(|summary| async move {
+                gmb::route(&summary.region, &summary.route_code).await
+            }))
+            .buffer_unordered(INDEX_CONCURRENCY);
+        while let Some(result) = pending.next().await {
+            for variant in result? {
+                for direction in variant.directions {
+                    services.push(Service {
+                        route: variant.route_code.clone(),
+                        id: variant.route_id.clone(),
+                        direction: direction.route_seq,
+                        destination: direction.dest_tc,
+                        stops: None,
+                    });
+                }
+            }
+        }
+    } else {
+        for route in ctb::routes().await? {
+            for (direction, destination) in
+                [("outbound", route.dest_tc), ("inbound", route.orig_tc)]
+            {
+                services.push(Service {
+                    route: route.route.clone(),
+                    id: route.route.clone(),
+                    direction: direction.into(),
+                    destination,
+                    stops: None,
+                });
+            }
+        }
+    }
+    Ok(services)
+}
+
+async fn road_index(minibus: bool) -> Result<(Vec<NearbyStop>, Vec<Service>), String> {
+    let mut cache = if minibus { &GMB_INDEX } else { &CTB_INDEX }.lock().await;
+    if cache.services.is_none() {
+        cache.services = Some(discover_services(minibus).await?);
+    }
+    // Completed requests survive cancellation, so a cold-index timeout can resume on retry.
+    let services = cache.services.as_mut().unwrap();
+    let mut pending = stream::iter(services.iter_mut().filter(|s| s.stops.is_none()).map(
+        |service| async move {
+            let stops = if minibus {
+                gmb::route_stops(&service.id, &service.direction)
+                    .await?
+                    .into_iter()
+                    .map(|stop| (stop.stop_id, stop.name_tc))
+                    .collect()
+            } else {
+                ctb::route_stops(&service.route, &service.direction)
+                    .await?
+                    .into_iter()
+                    .map(|stop| (stop.stop, stop.name_tc))
+                    .collect()
+            };
+            service.stops = Some(stops);
+            Ok::<_, String>(())
+        },
+    ))
+    .buffer_unordered(INDEX_CONCURRENCY);
+    while let Some(result) = pending.next().await {
+        result?;
+    }
+    drop(pending);
+    let mut missing = BTreeMap::new();
+    for service in cache.services.as_ref().unwrap() {
+        for (id, name) in service.stops.iter().flatten() {
+            if !cache.stops.contains_key(id) {
+                missing.insert(id.clone(), name.clone());
+            }
+        }
+    }
+    let mut pending = stream::iter(missing.into_iter().map(|(id, name)| async move {
+        let stop = if minibus {
+            let location = gmb::stop_location(&id).await?.coordinates.wgs84;
+            NearbyStop {
+                stop: id,
+                name_tc: name,
+                lat: location.latitude.to_string(),
+                lon: location.longitude.to_string(),
+            }
+        } else {
+            let stop = ctb::stop(&id).await?;
+            NearbyStop {
+                stop: id,
+                name_tc: stop.name_tc,
+                lat: stop.lat,
+                lon: stop.lon,
+            }
+        };
+        Ok::<_, String>(stop)
+    }))
+    .buffer_unordered(INDEX_CONCURRENCY);
+    while let Some(result) = pending.next().await {
+        let stop = result?;
+        cache.stops.insert(stop.stop.clone(), stop);
+    }
+    Ok((
+        cache.stops.values().cloned().collect(),
+        cache.services.as_ref().unwrap().clone(),
+    ))
+}
+
+fn ctb_rows(
+    stop: &NearbyStop,
+    distance_m: f64,
+    route: &str,
+    etas: Vec<ctb::Eta>,
+) -> Vec<NearbyDeparture> {
+    etas.into_iter()
+        .filter_map(|eta| {
+            let direction = eta.dir?;
+            Some(NearbyDeparture {
+                kind: DepartureKind::Ctb {
+                    stop_id: stop.stop.clone(),
+                    route: route.into(),
+                    direction,
+                },
+                route: route.into(),
+                colour: "#e8b500".into(),
+                destination: eta.dest_tc.unwrap_or_default(),
+                stop_name: stop.name_tc.clone(),
+                minutes: minutes_until(eta.eta.as_deref()),
+                distance_m,
+            })
+        })
+        .collect()
+}
+
+fn gmb_rows(
+    stop: &NearbyStop,
+    distance_m: f64,
+    services: &[Service],
+    etas: Vec<gmb::StopEtas>,
+) -> Vec<NearbyDeparture> {
+    etas.into_iter()
+        .filter_map(|eta| {
+            let service = services
+                .iter()
+                .find(|s| s.id == eta.route_id && s.direction == eta.route_seq)?;
+            let minutes = eta
+                .eta
+                .iter()
+                .filter_map(|eta| minutes_until(eta.eta.as_deref()))
+                .min();
+            Some(NearbyDeparture {
+                kind: DepartureKind::Gmb {
+                    stop_id: stop.stop.clone(),
+                    route_id: eta.route_id,
+                    route_seq: eta.route_seq,
+                },
+                route: service.route.clone(),
+                colour: "#198e45".into(),
+                destination: service.destination.clone(),
+                stop_name: stop.name_tc.clone(),
+                minutes,
+                distance_m,
+            })
+        })
+        .collect()
+}
+
+async fn road_operator(
+    minibus: bool,
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+) -> Result<Vec<NearbyDeparture>, String> {
+    let (stops, services) = road_index(minibus).await?;
+    let selected = select_nearby_stops(&stops, lat, lon, radius_m, 8);
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    if minibus {
+        let results = stream::iter(selected.into_iter().map(|(stop, distance)| {
+            let services = &services;
+            async move {
+                Ok(gmb_rows(
+                    stop,
+                    distance,
+                    services,
+                    gmb::stop_etas(&stop.stop).await?,
+                ))
+            }
+        }))
+        .buffer_unordered(ETA_CONCURRENCY)
+        .collect()
+        .await;
+        combine(results)
+    } else {
+        let mut jobs = Vec::new();
+        for (stop, distance) in selected {
+            let routes: std::collections::BTreeSet<_> = services
+                .iter()
+                .filter(|s| s.stops.iter().flatten().any(|(id, _)| id == &stop.stop))
+                .map(|s| s.route.as_str())
+                .collect();
+            for route in routes {
+                jobs.push((stop, distance, route));
+            }
+        }
+        let results = stream::iter(jobs.into_iter().map(|(stop, distance, route)| async move {
+            Ok(ctb_rows(
+                stop,
+                distance,
+                route,
+                ctb::etas(&stop.stop, route).await?,
+            ))
+        }))
+        .buffer_unordered(ETA_CONCURRENCY)
+        .collect()
+        .await;
+        combine(results)
+    }
+}
+
+async fn operator_timeout<T>(
+    name: &str,
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    with_timeout(name, std::time::Duration::from_secs(180), future).await
+}
+
+async fn with_timeout<T>(
+    name: &str,
+    duration: std::time::Duration,
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    use futures::future::{select, Either};
+    let timeout = futures_timer::Delay::new(duration);
+    futures::pin_mut!(future, timeout);
+    match select(future, timeout).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err(format!("{name}: nearby departures timed out")),
+    }
+}
+
+fn lrt_rows(
+    station: &lrt::Station,
+    distance_m: f64,
+    schedule: lrt::Schedule,
+) -> Vec<NearbyDeparture> {
+    schedule
+        .platform_list
+        .into_iter()
+        .flat_map(|platform| {
+            platform
+                .route_list
+                .into_iter()
+                .map(move |route| NearbyDeparture {
+                    kind: DepartureKind::Lrt {
+                        station_id: station.id.clone(),
+                        route: route.route_no.clone(),
+                        platform: platform.platform_id.clone(),
+                        destination: route.dest_ch.clone(),
+                    },
+                    route: route.route_no,
+                    colour: "#d3a809".into(),
+                    destination: route.dest_ch,
+                    stop_name: station.chinese.clone(),
+                    minutes: lrt::arrival_minutes(&route.time_ch),
+                    distance_m,
+                })
+        })
+        .collect()
+}
+
+async fn light_rail(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture>, String> {
+    let stations = lrt::stations()?;
+    let coordinates = lrt::coordinates()?;
+    let mut selected: Vec<_> = stations
+        .iter()
+        .filter_map(|station| {
+            let &(station_lat, station_lon) = coordinates.get(&station.id)?;
+            let distance = haversine_distance(lat, lon, station_lat, station_lon);
+            (distance <= radius_m).then_some((station, distance))
+        })
+        .collect();
+    selected.sort_by(|a, b| a.1.total_cmp(&b.1));
+    selected.truncate(8);
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let results = stream::iter(selected.into_iter().map(|(station, distance)| async move {
+        Ok(lrt_rows(
+            station,
+            distance,
+            lrt::schedule(&station.id).await?,
+        ))
+    }))
+    .buffer_unordered(ETA_CONCURRENCY)
+    .collect()
+    .await;
+    combine(results)
+}
+
 pub async fn nearby_departures(
     lat: f64,
     lon: f64,
@@ -322,13 +691,228 @@ pub async fn nearby_departures(
     if !valid_location(lat, lon, radius_m) {
         return Err("Invalid location or radius".into());
     }
-    let (bus, train) = futures::join!(buses(lat, lon, radius_m), trains(lat, lon, radius_m));
-    combine(vec![bus, train])
+    let (bus, train, citybus, minibus, light_rail) = futures::join!(
+        operator_timeout("KMB", buses(lat, lon, radius_m)),
+        operator_timeout("MTR", trains(lat, lon, radius_m)),
+        operator_timeout("CTB", road_operator(false, lat, lon, radius_m)),
+        operator_timeout("GMB", road_operator(true, lat, lon, radius_m)),
+        operator_timeout("LRT", light_rail(lat, lon, radius_m)),
+    );
+    combine(vec![bus, train, citybus, minibus, light_rail])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn citybus_rows(distance: f64) -> Vec<NearbyDeparture> {
+        let stop: DataResponse<NearbyStop> =
+            serde_json::from_str(include_str!("fixtures/nearby_ctb_stop.json")).unwrap();
+        let etas: DataResponse<Vec<ctb::Eta>> = serde_json::from_str(include_str!(
+            "fixtures/ctb_eta_route_1_stop_001027_both_directions.json"
+        ))
+        .unwrap();
+        ctb_rows(&stop.data, distance, "1", etas.data)
+    }
+
+    fn minibus_rows(distance: f64) -> Vec<NearbyDeparture> {
+        let variants: DataResponse<Vec<gmb::RouteVariant>> =
+            serde_json::from_str(include_str!("fixtures/nearby_gmb_route.json")).unwrap();
+        let services: Vec<_> = variants
+            .data
+            .into_iter()
+            .flat_map(|variant| {
+                variant
+                    .directions
+                    .into_iter()
+                    .map(move |direction| Service {
+                        route: variant.route_code.clone(),
+                        id: variant.route_id.clone(),
+                        direction: direction.route_seq,
+                        destination: direction.dest_tc,
+                        stops: None,
+                    })
+            })
+            .collect();
+        let location: DataResponse<gmb::StopLocation> =
+            serde_json::from_str(include_str!("fixtures/nearby_gmb_stop.json")).unwrap();
+        let location = location.data.coordinates.wgs84;
+        let stop = NearbyStop {
+            stop: "20014489".into(),
+            name_tc: "山頂廣場".into(),
+            lat: location.latitude.to_string(),
+            lon: location.longitude.to_string(),
+        };
+        assert_eq!(
+            select_nearby_stops(
+                std::slice::from_ref(&stop),
+                location.latitude,
+                location.longitude,
+                10.0,
+                1
+            )
+            .len(),
+            1
+        );
+        let etas: DataResponse<Vec<gmb::StopEtas>> =
+            serde_json::from_str(include_str!("fixtures/nearby_gmb_stop_eta.json")).unwrap();
+        gmb_rows(&stop, distance, &services, etas.data)
+    }
+
+    fn light_rail_rows(distance: f64) -> Vec<NearbyDeparture> {
+        let station = lrt::stations()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == "1")
+            .unwrap();
+        let schedule =
+            lrt::parse_schedule(include_str!("fixtures/nearby_lrt_schedule.json")).unwrap();
+        lrt_rows(&station, distance, schedule)
+    }
+
+    #[test]
+    fn builds_citybus_minibus_and_light_rail_rows() {
+        let citybus = citybus_rows(25.0);
+        assert_eq!(citybus.len(), 6);
+        assert!(citybus
+            .iter()
+            .all(|r| r.route == "1" && r.stop_name == "中環 (港澳碼頭)"));
+        assert_eq!(group_departures(citybus).len(), 2);
+
+        let minibus = minibus_rows(50.0);
+        assert_eq!(minibus.len(), 2);
+        assert_eq!(minibus[0].route, "1");
+        assert_eq!(minibus[0].destination, "中環(香港站公共運輸交匯處)");
+        assert!(minibus[0].minutes.is_some());
+        assert_eq!(minibus[1].minutes, None);
+        assert!(
+            matches!(&minibus[0].kind, DepartureKind::Gmb { route_id, route_seq, .. } if route_id == "2006408" && route_seq == "1")
+        );
+
+        let light_rail = light_rail_rows(75.0);
+        assert_eq!(light_rail.len(), 4);
+        assert_eq!(light_rail[0].minutes, Some(0));
+        assert_eq!(light_rail[1].minutes, Some(5));
+        assert_eq!(light_rail[2].minutes, Some(14));
+        assert_eq!(light_rail[3].minutes, None);
+        assert_eq!(group_departures(light_rail).len(), 3);
+    }
+
+    #[test]
+    fn new_operator_rows_handle_empty_and_invalid_data() {
+        let stop = &stops()[0];
+        assert!(ctb_rows(stop, 0.0, "1", vec![]).is_empty());
+        let unknown = ctb::Eta {
+            eta: None,
+            seq: None,
+            rmk_tc: None,
+            dest_tc: None,
+            dir: None,
+        };
+        assert!(ctb_rows(stop, 0.0, "1", vec![unknown.clone()]).is_empty());
+        let invalid_eta = ctb::Eta {
+            dir: Some("O".into()),
+            eta: Some("invalid".into()),
+            ..unknown
+        };
+        assert_eq!(ctb_rows(stop, 0.0, "1", vec![invalid_eta])[0].minutes, None);
+        assert!(gmb_rows(stop, 0.0, &[], vec![]).is_empty());
+        assert!(gmb_rows(
+            stop,
+            0.0,
+            &[],
+            vec![gmb::StopEtas {
+                route_id: "unknown".into(),
+                route_seq: "1".into(),
+                eta: vec![]
+            }]
+        )
+        .is_empty());
+        assert!(serde_json::from_str::<DataResponse<gmb::StopLocation>>(
+            r#"{"data":{"coordinates":{}}}"#
+        )
+        .is_err());
+        assert!(lrt::parse_schedule("invalid").is_err());
+        assert!(lrt_rows(&lrt::stations().unwrap()[0], 0.0, lrt::Schedule::default()).is_empty());
+    }
+
+    #[test]
+    fn groups_new_operators_at_nearest_stop_without_merging_directions_or_variants() {
+        let mut input = citybus_rows(200.0);
+        input.extend(minibus_rows(200.0));
+        input.extend(light_rail_rows(200.0));
+        let mut near = input.clone();
+        for row in &mut near {
+            row.distance_m = 10.0;
+            row.minutes = None;
+        }
+        input.extend(near);
+        let mut variant = minibus_rows(100.0)[0].clone();
+        if let DepartureKind::Gmb { route_id, .. } = &mut variant.kind {
+            *route_id = "another variant".into();
+        }
+        input.push(variant);
+        let mut other_platform = light_rail_rows(200.0)[0].clone();
+        if let DepartureKind::Lrt { platform, .. } = &mut other_platform.kind {
+            *platform = "2".into();
+        }
+        input.push(other_platform);
+        let grouped = group_departures(input);
+        assert_eq!(grouped.len(), 8);
+        assert_eq!(grouped.iter().filter(|r| r.distance_m == 10.0).count(), 7);
+        assert!(grouped[..7].iter().all(|r| r.minutes.is_none()));
+        let mut mixed = rows(10.0);
+        mixed.extend(citybus_rows(10.0));
+        mixed.extend(minibus_rows(10.0));
+        assert_eq!(group_departures(mixed).len(), 6);
+    }
+
+    #[test]
+    fn five_operators_degrade_on_failure_and_timeout() {
+        futures::executor::block_on(async {
+            let duration = std::time::Duration::from_millis(1);
+            let mutex = Mutex::new(());
+            let timed_out = with_timeout("CTB", duration, async {
+                let _guard = mutex.lock().await;
+                futures::future::pending::<Result<Vec<NearbyDeparture>, String>>().await
+            })
+            .await;
+            assert_eq!(
+                timed_out.as_ref().unwrap_err(),
+                "CTB: nearby departures timed out"
+            );
+            assert!(mutex.try_lock().is_some());
+            let result = combine(vec![
+                Err("KMB".into()),
+                Err("MTR".into()),
+                timed_out.clone(),
+                Ok(minibus_rows(10.0)),
+                Err("LRT".into()),
+            ])
+            .unwrap();
+            assert_eq!(result.len(), 2);
+            assert!(combine(vec![
+                Err("KMB".into()),
+                Err("MTR".into()),
+                timed_out,
+                Err("GMB".into()),
+                Err("LRT".into())
+            ])
+            .is_err());
+            assert!(with_timeout("GMB", duration, async {
+                Ok::<_, String>(Vec::<NearbyDeparture>::new())
+            })
+            .await
+            .unwrap()
+            .is_empty());
+            assert_eq!(
+                with_timeout::<()>("LRT", duration, async { Err("offline".into()) })
+                    .await
+                    .unwrap_err(),
+                "offline"
+            );
+        });
+    }
 
     fn stops() -> Vec<NearbyStop> {
         serde_json::from_str::<DataResponse<Vec<NearbyStop>>>(include_str!(
