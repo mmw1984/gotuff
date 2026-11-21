@@ -344,31 +344,33 @@ fn BusDetail(route: BusRoute, favourites: Signal<Vec<Favourite>>) -> Element {
             };
             let result = match result {
                 Ok(mut items) => {
-                    let names = join_all(items.iter().filter(|stop| stop.name_tc.is_empty()).map(
-                        |stop| {
-                            let id = stop.stop.clone();
-                            async move {
-                                if matches!(route.company, Company::Kmb) {
-                                    kmb::stop(&id).await.ok()
-                                } else {
-                                    ctb::stop(&id).await.ok().map(|stop| kmb::Stop {
-                                        stop: stop.stop,
-                                        name_tc: stop.name_tc,
-                                        name_en: stop.name_en,
-                                        seq: stop.seq,
-                                    })
+                    let names = join_all(
+                        items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, stop)| stop.name_tc.is_empty())
+                            .map(|(index, stop)| {
+                                let id = stop.stop.clone();
+                                async move {
+                                    let named = if matches!(route.company, Company::Kmb) {
+                                        kmb::stop(&id).await.ok()
+                                    } else {
+                                        ctb::stop(&id).await.ok().map(|stop| kmb::Stop {
+                                            stop: stop.stop,
+                                            name_tc: stop.name_tc,
+                                            name_en: stop.name_en,
+                                            seq: stop.seq,
+                                        })
+                                    };
+                                    (index, named)
                                 }
-                            }
-                        },
-                    ))
+                            }),
+                    )
                     .await;
-                    let mut replacements = names.into_iter().flatten();
-                    for stop in &mut items {
-                        if stop.name_tc.is_empty() {
-                            if let Some(named) = replacements.next() {
-                                stop.name_tc = named.name_tc;
-                                stop.name_en = named.name_en;
-                            }
+                    for (index, named) in names {
+                        if let Some(named) = named {
+                            items[index].name_tc = named.name_tc;
+                            items[index].name_en = named.name_en;
                         }
                     }
                     Ok(items)
