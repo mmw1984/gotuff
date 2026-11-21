@@ -7,6 +7,9 @@ pub mod gmb;
 pub mod kmb;
 pub mod lrt;
 pub mod mtr;
+// The search UI is integrated in a separate change.
+#[allow(dead_code)]
+pub mod search;
 
 pub type EtaView = (String, String);
 
@@ -63,7 +66,15 @@ pub struct DataResponse<T> {
 }
 
 pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
-    let response = reqwest::Client::new()
+    get_response(&reqwest::Client::new(), url)
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))
+}
+
+async fn get_response(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    let response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, "HKTransit/0.1 (DATA.GOV.HK)")
         .send()
@@ -72,10 +83,7 @@ pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
     if !response.status().is_success() {
         return Err(format!("服務暫時未能使用（{}）", response.status()));
     }
-    response
-        .json()
-        .await
-        .map_err(|error| format!("資料格式錯誤：{error}"))
+    Ok(response)
 }
 
 pub fn minutes_until(eta: Option<&str>) -> Option<i64> {
