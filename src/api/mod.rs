@@ -11,6 +11,9 @@ pub mod kmb;
 pub mod lrt;
 pub mod mtr;
 pub mod nearby;
+// The search UI is integrated in a separate change.
+#[allow(dead_code)]
+pub mod search;
 
 pub type EtaView = (String, String);
 
@@ -77,7 +80,14 @@ pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
 async fn get_response(url: &str) -> Result<reqwest::Response, String> {
     static CLIENT: std::sync::LazyLock<reqwest::Client> =
         std::sync::LazyLock::new(reqwest::Client::new);
-    let response = CLIENT
+    get_response_with(&CLIENT, url).await
+}
+
+async fn get_response_with(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<reqwest::Response, String> {
+    let response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, "HKTransit/0.1 (DATA.GOV.HK)")
         .send()
