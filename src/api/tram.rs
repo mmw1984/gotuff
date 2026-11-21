@@ -88,8 +88,9 @@ pub async fn upcoming_departures(
     stop_code: &str,
     direction: Direction,
 ) -> Result<Vec<Departure>, String> {
-    if !(2..=4).contains(&stop_code.len())
-        || !stop_code
+    let code = mobile_stop_code(stop_code, direction);
+    if !(2..=4).contains(&code.len())
+        || !code
             .bytes()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     {
@@ -98,14 +99,12 @@ pub async fn upcoming_departures(
     let stale = {
         let mut cache = ETAS.lock().await;
         let cache = cache.get_or_insert_with(EtaCache::default);
-        if let Some(rows) = cache.fresh(stop_code, direction, Instant::now()) {
+        if let Some(rows) = cache.fresh(code, direction, Instant::now()) {
             return Ok(rows.to_vec());
         }
-        cache
-            .get(stop_code, direction)
-            .map(|(_, rows)| rows.clone())
+        cache.get(code, direction).map(|(_, rows)| rows.clone())
     };
-    let mut mobile = mobile_departures(stop_code, direction).await;
+    let mut mobile = mobile_departures(code, direction).await;
     let mut received_at = Instant::now();
     if let Err(MobileError::Rejected(error)) = &mobile {
         return Err(error.clone());
@@ -125,9 +124,17 @@ pub async fn upcoming_departures(
         ETAS.lock()
             .await
             .get_or_insert_with(EtaCache::default)
-            .insert(stop_code, direction, received_at, rows.clone());
+            .insert(code, direction, received_at, rows.clone());
     }
     Ok(rows)
+}
+
+fn mobile_stop_code(code: &str, direction: Direction) -> &str {
+    match (code, direction) {
+        ("WMT", Direction::Westbound) => "WM",
+        ("HVT_B" | "HVT_K", _) => "HVT",
+        _ => code,
+    }
 }
 
 fn legacy_direction_matches(code: &str, direction: Direction) -> bool {
@@ -500,6 +507,30 @@ mod tests {
 
     fn actual() -> Vec<Departure> {
         parse_mobile_departures(include_str!("fixtures/tram_mobile_actual.json")).unwrap()
+    }
+
+    #[test]
+    fn maps_website_codes_to_directional_mobile_cache_keys() {
+        assert_eq!(mobile_stop_code("WMT", Direction::Westbound), "WM");
+        assert_eq!(mobile_stop_code("WMT", Direction::Eastbound), "WMT");
+        for direction in [Direction::Eastbound, Direction::Westbound] {
+            for code in ["HVT_B", "HVT_K", "HVT"] {
+                assert_eq!(mobile_stop_code(code, direction), "HVT");
+            }
+            for code in ["WM", "01E", "10W", "KTT", "SKT", "105", ""] {
+                assert_eq!(mobile_stop_code(code, direction), code);
+            }
+        }
+        let mut cache = EtaCache::default();
+        let now = Instant::now();
+        cache.insert(
+            mobile_stop_code("WMT", Direction::Westbound),
+            Direction::Westbound,
+            now,
+            actual(),
+        );
+        assert!(cache.fresh("WM", Direction::Westbound, now).is_some());
+        assert!(cache.fresh("WMT", Direction::Eastbound, now).is_none());
     }
 
     #[test]
