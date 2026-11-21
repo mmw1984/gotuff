@@ -5,10 +5,12 @@ const { test } = require('node:test');
 
 test('live animation sleeps without buses, resumes on data, and stops after expiry or clear', async () => {
   const frames = new Map();
+  const timers = new Map();
   const sockets = [];
   const handlers = {};
   let now = 1000000;
   let frameId = 0;
+  let timerId = 0;
   class Marker {
     setLngLat() { return this; }
     addTo() { return this; }
@@ -20,17 +22,21 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
     hkMapLiveBuses: { interpolatePosition: () => [114.1, 22.3] },
     requestAnimationFrame: (callback) => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: (id) => frames.delete(id),
+    setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; },
+    clearTimeout: (id) => timers.delete(id),
     dispatchEvent() {},
     addEventListener() {},
   };
   const maplibregl = {
     Map: class {
+      addControl() {}
       on(event, handler) { if (typeof handler === 'function') handlers[event] = handler; }
       addSource() {}
       addLayer() {}
       addControl() {}
       getSource() { return { setData() {} }; }
     },
+    AttributionControl: class {},
     Marker,
     AttributionControl: class {},
   };
@@ -46,6 +52,7 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
     WebSocket: class { constructor() { sockets.push(this); } close() {} },
   });
   await window.hkMap.init('map');
+  assert.equal(timers.size, 0);
   handlers.load();
   window.hkMap.setLiveBuses({ route: '1A', direction: 'I', agencies: ['kmb'], stops: [] });
   assert.equal(frames.size, 0);
@@ -71,6 +78,9 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
   assert.equal(frames.size, 0);
   sendBus();
   assert.equal(frames.size, 1);
+  socket.onclose();
+  assert.equal(timers.size, 1);
   window.hkMap.clear();
   assert.equal(frames.size, 0);
+  assert.equal(timers.size, 0);
 });
