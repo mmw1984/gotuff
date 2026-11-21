@@ -1,0 +1,102 @@
+/* Wheels layout spec — measured from screen recording (960px device → 390px CSS).
+   See docs/wheels-layout-spec.md for sources. Paste into assets/main.css. */
+:root {
+    /* safe areas */
+    --home-safe-top: env(safe-area-inset-top, 63px);   /* estimated status band */
+    --home-safe-bottom: env(safe-area-inset-bottom, 14px);
+
+    /* map */
+    --home-map-h: 60vh;                     /* 522px @870 */
+
+    /* promo FAB (top-left) */
+    --home-gift-size: 52px;
+    --home-gift-left: 26px;
+    --home-gift-top: 93px;
+
+    /* filter chips (float over map bottom) */
+    --home-chip-h: 42px;
+    --home-chip-radius: 21px;
+    --home-chip-pad-l: 14px;
+    --home-chip-pad-r: 16px;
+    --home-chip-gap: 11px;
+    --home-chip-row-left: 16px;
+    --home-chip-icon: 23px;
+    --home-chip-icon-gap: 7px;
+    --home-chip-font: 16px;
+    --home-chip-bottom: 17px;               /* chip bottom → sheet top */
+    --home-chip-bg: #ffffff;
+    --home-chip-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+
+    /* sheet */
+    --home-sheet-bg: #f3f5f5;
+    --home-sheet-border: #e4e4e4;
+    --home-dot-size: 6.5px;
+    --home-dot-gap: 5.5px;
+    --home-dot-top: 17px;                   /* sheet top → dot top */
+
+    /* nearby departures list */
+    --home-row-h: 153px;
+    --home-row-pad-x: 30px;
+    --home-row-pad-top: 31px;
+    --home-row-pad-bottom: 35px;
+    --home-route-font: 50px;
+    --home-route-weight: 800;
+    --home-route-gap: 10.5px;               /* route no. → direction line */
+    --home-dir-font: 16px;
+    --home-dir-icon: 16px;
+    --home-dest-font: 20px;
+    --home-dest-weight: 500;
+    --home-dest-gap: 6.5px;                 /* direction → destination */
+    --home-min-font: 48px;
+    --home-min-weight: 800;
+    --home-min-unit-font: 15px;
+    --home-min-unit-gap: 9px;
+    --home-divider: 1px solid #e5e5e5;
+    --home-divider-inset: 30px;
+    --home-badge-h: 40px;
+    --home-badge-radius: 8px;
+    --home-badge-font: 20px;
+    --home-mtr-logo: 28px;
+    --home-mtr-logo-gap: 11px;
+
+    /* bottom floating cluster */
+    --home-fab-size: 68px;
+    --home-fab-bg: #f7f5f3;
+    --home-pill-w: 167px;
+    --home-pill-h: 68px;
+    --home-pill-radius: 34px;
+    --home-pill-pad-l: 30px;
+    --home-pill-font: 17px;
+    --home-cluster-gap: 17px;
+    --home-cluster-side: 26px;
+    --home-cluster-bottom: 37px;            /* from screen bottom; ≈ safe-bottom + 23px */
+    --home-cluster-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    --home-scrolltop-size: 48px;
+    --home-scrolltop-right: 23px;
+    --home-scrolltop-gap: 12px;             /* above add-home FAB */
+
+    /* search keypad */
+    --search-header-center-y: 90px;
+    --search-banner-h: 91px;
+    --search-key-row-h: 63px;
+    --search-key-col-w: 112px;
+    --search-key-font: 24px;
+    --search-key-weight: 700;
+    --search-key-bottom: 78px;              /* last row centre → gesture bar */
+
+    /* route-detail stop list */
+    --route-card-margin-x: 16px;
+    --route-card-h: 89px;
+    --route-card-radius: 16px;
+    --route-stop-row-h: 51px;
+    --route-timeline-w: 4px;
+    --route-timeline-x: 37.5px;             /* line centre from left edge */
+    --route-stop-dot: 16px;
+    --route-stop-dot-stroke: 3px;
+    --route-stop-name-x: 62px;
+    --route-stop-name-font: 17px;
+    --route-stop-offset-font: 14px;
+    --route-stop-pad-r: 26px;
+    --route-divider-inset-l: 63px;
+    --route-divider-inset-r: 25px;
+}
