@@ -493,8 +493,8 @@ pub fn App() -> Element {
     let mut selected_stop = use_signal(|| None::<String>);
     let mut stop_history = use_signal(Vec::<String>::new);
     let mut initial_stop = use_signal(|| None::<String>);
-    let mut current_location = use_signal(|| (22.2976_f64, 114.1722_f64));
-    let mut geolocation_available = use_signal(|| false);
+    let mut device_location = use_signal(|| (22.2976_f64, 114.1722_f64));
+    let mut device_location_available = use_signal(|| false);
     let nearby_rows = use_signal(Vec::<api::nearby::NearbyDeparture>::new);
     let mut nearby_refresh_task = use_signal(|| None::<Task>);
     let mut nearby_retry = use_signal(|| 0_u64);
@@ -502,6 +502,16 @@ pub fn App() -> Element {
     let show_splash = use_signal(|| true);
     let splash_fading = use_signal(|| false);
     let main_css_ready = use_signal(|| false);
+
+    use_effect(move || {
+        let can_go_back =
+            navigation_stack().len() > 1 || !stop_history().is_empty() || nearby_sheet_expanded();
+        document::eval(if can_go_back {
+            "window.HkAndroid?.setBackEnabled(true);"
+        } else {
+            "window.HkAndroid?.setBackEnabled(false);"
+        });
+    });
 
     use_future(|| async move {
         let mut evaluation = document::eval(
@@ -579,7 +589,7 @@ pub fn App() -> Element {
 
     use_effect(move || {
         let home_visible = screen() == Screen::Home;
-        let (lat, lon) = current_location();
+        let (lat, lon) = device_location();
         let _retry = nearby_retry();
         if let Some(previous) = nearby_refresh_task.peek().as_ref() {
             previous.cancel();
@@ -645,12 +655,37 @@ pub fn App() -> Element {
                         dioxus.send({ id: "", kind: "back" });
                     }
                 });
+                window.addEventListener("hk-back", () => {
+                    const state = window.history.state;
+                    if (state && state.hkTransit && !state.root) {
+                        window.history.back();
+                    } else if (document.querySelector(".nearby-sheet.expanded")) {
+                        dioxus.send({
+                            id: "",
+                            kind: "home-sheet",
+                            expanded: false
+                        });
+                    } else {
+                        window.HkAndroid?.moveToBack?.();
+                    }
+                });
                 await new Promise(() => {});
             "#,
         );
         while let Ok(event) = evaluation.recv::<MapEvent>().await {
-            if event.kind == "back" {
-                handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
+            match event.kind.as_str() {
+                "back" => {
+                    handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
+                }
+                "home-sheet" => {
+                    let expanded = nearby_sheet_expanded();
+                    let next = event.expanded.unwrap_or(!expanded);
+                    if expanded && !next {
+                        haptic(Haptic::Soft);
+                    }
+                    nearby_sheet_expanded.set(next);
+                }
+                _ => {}
             }
         }
     });
@@ -658,30 +693,57 @@ pub fn App() -> Element {
     use_future(move || async move {
         let mut evaluation = document::eval(
             r#"
-                if (!navigator.geolocation) {
-                    dioxus.send({ id: "", kind: "location-denied" });
-                } else {
-                    navigator.geolocation.getCurrentPosition(
-                        ({ coords }) => dioxus.send({
+                const requestLocation = () => {
+                    if (typeof window.HkAndroid?.requestLocation === "function") {
+                        window.HkAndroid.requestLocation();
+                    } else if (!navigator.geolocation) {
+                        dioxus.send({ id: "", kind: "location-denied" });
+                    } else {
+                        navigator.geolocation.getCurrentPosition(
+                            ({ coords }) => dioxus.send({
+                                id: "",
+                                kind: "location",
+                                lat: coords.latitude,
+                                lon: coords.longitude
+                            }),
+                            () => dioxus.send({ id: "", kind: "location-denied" }),
+                            { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+                        );
+                    }
+                };
+                window.__hkRequestLocation = requestLocation;
+                window.addEventListener("hk-location", (event) => {
+                    const detail = event.detail || {};
+                    if (Number.isFinite(detail.lat) && Number.isFinite(detail.lon)) {
+                        dioxus.send({
                             id: "",
                             kind: "location",
-                            lat: coords.latitude,
-                            lon: coords.longitude
-                        }),
-                        () => dioxus.send({ id: "", kind: "location-denied" }),
-                        { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
-                    );
-                }
+                            lat: detail.lat,
+                            lon: detail.lon
+                        });
+                    } else {
+                        dioxus.send({ id: "", kind: "location-denied" });
+                    }
+                });
+                requestLocation();
                 await new Promise(() => {});
             "#,
         );
         while let Ok(event) = evaluation.recv::<MapEvent>().await {
-            if event.kind == "location" {
-                if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
-                    geolocation_available.set(true);
-                    current_location.set((lat, lon));
-                    map::set_user_location(lat, lon, true);
+            match event.kind.as_str() {
+                "location" => {
+                    if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
+                        device_location_available.set(true);
+                        device_location.set((lat, lon));
+                        map::set_user_location(lat, lon, true);
+                    }
                 }
+                "location-denied" => {
+                    device_location_available.set(false);
+                    device_location.set((22.2976, 114.1722));
+                    map::set_fallback_location(22.2976, 114.1722, true);
+                }
+                _ => {}
             }
         }
     });
@@ -689,21 +751,139 @@ pub fn App() -> Element {
     use_future(move || async move {
         let mut evaluation = document::eval(
             r#"
-                let startY = null;
-                document.addEventListener("pointerdown", (event) => {
-                    if (event.target.closest(".nearby-sheet-handle")) {
-                        startY = event.clientY;
+                let listStartY = null;
+                let homeDrag = null;
+                const sendHomeSheetSwipe = (startY, endY) => {
+                    const delta = endY - startY;
+                    const expanded = delta < -24 ? true : delta > 24 ? false : null;
+                    if (expanded !== null) {
+                        if (expanded) {
+                            document.querySelector(".nearby-list")?.scrollTo({ top: 0 });
+                        }
+                        dioxus.send({
+                            id: "",
+                            kind: "home-sheet",
+                            expanded
+                        });
                     }
-                }, { passive: true });
-                document.addEventListener("pointerup", (event) => {
-                    if (startY === null) return;
-                    const delta = event.clientY - startY;
+                };
+                const beginSheetDrag = (event, handle, sheetSelector, expandedRatio, collapsedRatio) => {
+                    const sheet = handle.closest(sheetSelector);
+                    if (!sheet) return null;
+                    const overlay = sheet.closest(".home-overlay");
+                    const chips = overlay?.querySelector(".mode-chips");
+                    if (!overlay || !chips) return null;
+                    const min = window.innerHeight * expandedRatio;
+                    const max = window.innerHeight * collapsedRatio;
+                    const position = sheet.getBoundingClientRect().top;
+                    overlay.style.setProperty("--home-sheet-top", `${position}px`);
+                    sheet.style.transition = "none";
+                    chips.style.transition = "none";
+                    try {
+                        handle.setPointerCapture(event.pointerId);
+                    } catch {}
+                    return {
+                        pointerId: event.pointerId,
+                        handle,
+                        sheet,
+                        overlay,
+                        chips,
+                        lastY: event.clientY,
+                        lastTime: event.timeStamp,
+                        position,
+                        min,
+                        max,
+                        velocity: 0
+                    };
+                };
+                const updateSheetDrag = (drag, event) => {
+                    const delta = event.clientY - drag.lastY;
+                    const elapsed = event.timeStamp - drag.lastTime;
+                    if (delta !== 0) {
+                        if (elapsed > 0) drag.velocity = delta / elapsed;
+                        drag.position = Math.max(drag.min, Math.min(drag.max, drag.position + delta));
+                        drag.overlay.style.setProperty("--home-sheet-top", `${drag.position}px`);
+                        drag.lastY = event.clientY;
+                        drag.lastTime = event.timeStamp;
+                    }
+                };
+                const clearSheetDrag = (drag) => {
+                    drag.sheet.style.transition = "";
+                    drag.chips.style.transition = "";
+                    requestAnimationFrame(() => {
+                        drag.overlay.style.removeProperty("--home-sheet-top");
+                    });
+                };
+                const finishHomeDrag = (drag, event) => {
+                    if (event.clientY !== drag.lastY) updateSheetDrag(drag, event);
+                    if (event.timeStamp - drag.lastTime > 100) drag.velocity = 0;
+                    const expanded = Math.abs(drag.velocity) > 0.5
+                        ? drag.velocity < 0
+                        : drag.position < (drag.min + drag.max) / 2;
+                    drag.overlay.classList.toggle("sheet-expanded", expanded);
+                    drag.sheet.classList.toggle("expanded", expanded);
+                    clearSheetDrag(drag);
+                    if (expanded) {
+                        document.querySelector(".nearby-list")?.scrollTo({ top: 0 });
+                    }
                     dioxus.send({
                         id: "",
                         kind: "home-sheet",
-                        expanded: delta < -24 ? true : delta > 24 ? false : null
+                        expanded
                     });
-                    startY = null;
+                };
+                const cancelSheetDrag = (drag) => {
+                    if (drag) clearSheetDrag(drag);
+                };
+                document.addEventListener("pointerdown", (event) => {
+                    const homeHandle = event.target.closest(".nearby-sheet-handle");
+                    if (homeHandle) {
+                        homeDrag = beginSheetDrag(
+                            event,
+                            homeHandle,
+                            ".nearby-sheet",
+                            0.17,
+                            0.575
+                        );
+                        return;
+                    }
+                }, { passive: true });
+                document.addEventListener("pointermove", (event) => {
+                    if (homeDrag && homeDrag.pointerId === event.pointerId) {
+                        updateSheetDrag(homeDrag, event);
+                    }
+                }, { passive: true });
+                document.addEventListener("pointerup", (event) => {
+                    if (homeDrag && homeDrag.pointerId === event.pointerId) {
+                        finishHomeDrag(homeDrag, event);
+                        homeDrag = null;
+                    }
+                }, { passive: true });
+                document.addEventListener("pointercancel", () => {
+                    cancelSheetDrag(homeDrag);
+                    homeDrag = null;
+                }, { passive: true });
+                document.addEventListener("touchstart", (event) => {
+                    const nearbyList = event.target.closest(".nearby-list");
+                    if (
+                        !event.target.closest(".nearby-sheet-handle") &&
+                        nearbyList &&
+                        nearbyList.scrollTop === 0
+                    ) {
+                        listStartY = event.touches[0]?.clientY ?? null;
+                    }
+                }, { passive: true });
+                document.addEventListener("touchend", (event) => {
+                    if (listStartY !== null) {
+                        const touch = event.changedTouches[0];
+                        if (touch) {
+                            sendHomeSheetSwipe(listStartY, touch.clientY);
+                        }
+                        listStartY = null;
+                    }
+                }, { passive: true });
+                document.addEventListener("touchcancel", () => {
+                    listStartY = null;
                 }, { passive: true });
                 await new Promise(() => {});
             "#,
@@ -774,12 +954,6 @@ pub fn App() -> Element {
     let mut last_selected_pin = use_signal(|| None::<String>);
     let on_map_event = move |event: MapEvent| match event.kind.as_str() {
         "near-user" => haptic(Haptic::Soft),
-        "map-center" if !geolocation_available() && screen() == Screen::Home => {
-            if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
-                current_location.set((lat, lon));
-                map::set_user_location(lat, lon, false);
-            }
-        }
         "mtr" => {
             let next_pin = event.id.clone();
             let previous = last_selected_pin();
@@ -857,7 +1031,7 @@ pub fn App() -> Element {
         style { "{critical_css}{main_css}" }
         main {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
-            style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: #000;",
+            style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
             MapView { on_event: on_map_event }
             match screen() {
                 Screen::Home | Screen::Favourites => {
@@ -877,8 +1051,7 @@ pub fn App() -> Element {
                                 aria_label: "定位",
                                 onclick: move |_| {
                                     haptic(Haptic::Medium);
-                                    let (lat, lon) = current_location();
-                                    map::set_user_location(lat, lon, true);
+                                    request_device_location();
                                 },
                                 LocateIcon {}
                             }
@@ -934,14 +1107,11 @@ pub fn App() -> Element {
                                     class: "nearby-sheet-handle",
                                     span {}
                                 }
-                                div { class: "nearby-page-dots",
-                                    span { class: "active" }
-                                    span {}
-                                }
                                 div { class: "nearby-list",
                                     if enabled_modes.contains(&HomeMode::Tram) {
                                         TramStopList {
-                                            location: current_location(),
+                                            device_location,
+                                            device_location_available,
                                             on_open: move |code| push_navigation(screen, navigation_stack, Screen::TramStop { code }),
                                         }
                                     }
@@ -960,8 +1130,12 @@ pub fn App() -> Element {
                                             let row_for_click = departure.clone();
                                             let bus_routes_for_row = bus_routes_for_nearby.clone();
                                             let row_colour = match &departure.kind {
-                                                api::nearby::DepartureKind::Kmb { .. } => "#e8262a",
-                                                api::nearby::DepartureKind::Mtr { line_code, .. } => mtr::line_colour(line_code),
+                                                api::nearby::DepartureKind::Kmb { .. } => "#EF4444",
+                                                api::nearby::DepartureKind::Mtr { line_code, .. } => {
+                                                    mtr::line_colour(line_code)
+                                                }
+                                                api::nearby::DepartureKind::Ctb { .. } => "#0053B9",
+                                                api::nearby::DepartureKind::Gmb { .. } => "#34C759",
                                                 _ => departure.colour.as_str(),
                                             };
                                             rsx! {
@@ -1079,8 +1253,7 @@ pub fn App() -> Element {
                                                     match &departure.kind {
                                                         api::nearby::DepartureKind::Kmb { .. }
                                                         | api::nearby::DepartureKind::Ctb { .. }
-                                                        | api::nearby::DepartureKind::Gmb { .. }
-                                                        | api::nearby::DepartureKind::Lrt { .. } => rsx! {
+                                                        | api::nearby::DepartureKind::Gmb { .. } => rsx! {
                                                             strong {
                                                                 class: "nearby-route-number",
                                                                 style: "color: {row_colour};",
@@ -1089,7 +1262,28 @@ pub fn App() -> Element {
                                                             div { class: "nearby-description",
                                                                 span { class: "nearby-destination",
                                                                     ArrivalArrowIcon {}
-                                                                    "{departure.destination}"
+                                                                    span { class: "nearby-destination-text", "{departure.destination}" }
+                                                                }
+                                                                strong { "{departure.stop_name}" }
+                                                            }
+                                                        },
+                                                        api::nearby::DepartureKind::Lrt { .. } => rsx! {
+                                                            div { class: "nearby-line-info",
+                                                                img {
+                                                                    class: "nearby-mtr-mark",
+                                                                    src: asset!("/assets/logos/mtr.svg"),
+                                                                    alt: "MTR"
+                                                                }
+                                                                span {
+                                                                    class: "nearby-line-pill",
+                                                                    style: "background-color: {row_colour};",
+                                                                    "{departure.route}"
+                                                                }
+                                                            }
+                                                            div { class: "nearby-description",
+                                                                span { class: "nearby-destination",
+                                                                    ArrivalArrowIcon {}
+                                                                    span { class: "nearby-destination-text", "{departure.destination}" }
                                                                 }
                                                                 strong { "{departure.stop_name}" }
                                                             }
@@ -1110,7 +1304,7 @@ pub fn App() -> Element {
                                                             div { class: "nearby-description",
                                                                 span { class: "nearby-destination",
                                                                     ArrivalArrowIcon {}
-                                                                    "{departure.destination}"
+                                                                    span { class: "nearby-destination-text", "{departure.destination}" }
                                                                 }
                                                                 strong { "{departure.stop_name}" }
                                                             }
@@ -1142,7 +1336,9 @@ pub fn App() -> Element {
                                             haptic(Haptic::Medium);
                                             let _ = document::eval("document.querySelector('.nearby-list')?.scrollTo({ top: 0, behavior: 'smooth' })");
                                         },
-                                        "↑"
+                                        AssetMaskIcon {
+                                            src: asset!("/assets/icons/chevron-up.svg").to_string()
+                                        }
                                     }
                                 }
                             }
@@ -1170,8 +1366,12 @@ pub fn App() -> Element {
                                     aria_label: "設定屋企位置",
                                     onclick: move |_| {
                                         haptic(Haptic::Medium);
-                                        let (lat, lon) = current_location();
-                                        map::set_user_location(lat, lon, true);
+                                        let (lat, lon) = device_location();
+                                        if device_location_available() {
+                                            map::set_user_location(lat, lon, true);
+                                        } else {
+                                            map::set_fallback_location(lat, lon, true);
+                                        }
                                     },
                                     HomeAddIcon {}
                                 }
@@ -1221,7 +1421,7 @@ pub fn App() -> Element {
                         selected_stop,
                         stop_history,
                         initial_stop: initial_stop(),
-                        location: geolocation_available().then_some(current_location()),
+                        location: device_location_available().then_some(device_location()),
                         on_close: move |_| {
                             request_navigation_back();
                         },
@@ -1308,6 +1508,10 @@ fn push_browser_history() {
 
 fn request_navigation_back() {
     document::eval("window.history.back();");
+}
+
+fn request_device_location() {
+    document::eval("window.__hkRequestLocation?.();");
 }
 
 fn select_route_stop(
@@ -1727,10 +1931,12 @@ fn GmbSearchRow(
     let selection = options.first().cloned();
     let alternatives = options.clone();
     let region_label = region_name(&summary.region);
+    let visible_id = format!("gmb-visible-{}|{}", summary.region, summary.route_code);
 
     rsx! {
         button {
-            class: "route-result",
+            id: visible_id,
+            class: "route-result gmb-route-result",
             "data-gmb-key": "{summary.region}|{summary.route_code}",
             style: "background: linear-gradient(180deg, #34C759, #2ab44c);",
             onclick: move |_| {
@@ -1815,7 +2021,6 @@ fn RouteDetail(
     let mut retry_stops = use_signal(|| 0_u32);
     let mut route_load_task = use_signal(|| None::<Task>);
     let mut refresh_task = use_signal(|| None::<Task>);
-
     let route_for_load = route.clone();
     let initial_stop_for_load = initial_stop.clone();
     use_effect(use_reactive!(|(route_for_load, initial_stop_for_load)| {
@@ -2099,13 +2304,11 @@ fn RouteDetail(
         .as_ref()
         .is_some_and(|item| store::contains(&favourites(), item));
     let opposite = opposite_bus_route(&route, &bus_routes);
-    let has_opposite = opposite.is_some();
-    let is_inbound = matches!(
-        &route,
-        RouteSelection::Bus(BusRoute { direction, .. })
-            if direction == "I" || direction == "inbound"
-    );
     let eta_data = eta_rows();
+    let has_eta_rows = eta_data
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|rows| !rows.is_empty());
     let selected_clock = eta_data
         .as_ref()
         .and_then(|result| result.as_ref().ok())
@@ -2174,6 +2377,7 @@ fn RouteDetail(
                 aria_label: "重新定位",
                 onclick: move |_| {
                     haptic(Haptic::Medium);
+                    request_device_location();
                     map::recenter();
                 },
                 LocateIcon {}
@@ -2223,7 +2427,12 @@ fn RouteDetail(
                             }
                         }
                     }
-                    div { class: "route-eta-row",
+                    div {
+                        class: if has_eta_rows {
+                            "route-eta-row"
+                        } else {
+                            "route-eta-row eta-empty"
+                        },
                         match eta_data {
                             Some(Ok(ref rows)) if !rows.is_empty() => rsx! {
                                 for eta in rows {
@@ -2271,12 +2480,6 @@ fn RouteDetail(
                         },
                         DirectionSwapIcon {}
                         span { "對頭線" }
-                    }
-                }
-                if has_opposite {
-                    div { class: "route-direction-dots",
-                        span { class: if is_inbound { "" } else { "active" } }
-                        span { class: if is_inbound { "active" } else { "" } }
                     }
                 }
                 if let RouteSelection::Gmb { choice, alternatives } = &route {

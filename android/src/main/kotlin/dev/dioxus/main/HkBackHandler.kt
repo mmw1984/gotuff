@@ -12,54 +12,55 @@ import androidx.appcompat.app.AppCompatActivity
 class HkBackHandler(private val activity: AppCompatActivity, private val webView: WebView) {
     var enabled = false
         private set
-    private val legacy = object : OnBackPressedCallback(false) {
+    private val legacy = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() = dispatch()
     }
-    private var platform: Any? = null
+    private var platform: OnBackInvokedCallback? = null
 
     init {
-        if (Build.VERSION.SDK_INT < 33) activity.onBackPressedDispatcher.addCallback(activity, legacy)
-    }
-
-    fun setEnabled(value: Boolean) {
-        if (enabled == value) return
-        enabled = value
         if (Build.VERSION.SDK_INT >= 33) {
-            if (value) {
-                val callback = if (Build.VERSION.SDK_INT >= 34) {
-                    object : OnBackAnimationCallback {
-                        override fun onBackStarted(event: BackEvent) = progress(event)
-                        override fun onBackProgressed(event: BackEvent) = progress(event)
-                        override fun onBackCancelled() {
-                            webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('hk-back-cancel'))", null)
-                        }
-                        override fun onBackInvoked() = dispatch()
-
-                        private fun progress(event: BackEvent) {
-                            val edge = if (event.swipeEdge == BackEvent.EDGE_LEFT) "left" else "right"
-                            webView.evaluateJavascript(
-                                "window.dispatchEvent(new CustomEvent('hk-back-progress', {detail:{progress:${event.progress},edge:'$edge'}}))", null
-                            )
-                        }
+            val callback = if (Build.VERSION.SDK_INT >= 34) {
+                object : OnBackAnimationCallback {
+                    override fun onBackStarted(event: BackEvent) = progress(event)
+                    override fun onBackProgressed(event: BackEvent) = progress(event)
+                    override fun onBackCancelled() {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('hk-back-cancel'))",
+                            null
+                        )
                     }
-                } else OnBackInvokedCallback { dispatch() }
-                platform = callback
-                activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback
-                )
-            } else {
-                (platform as? OnBackInvokedCallback)?.let {
-                    activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+                    override fun onBackInvoked() = dispatch()
+
+                    private fun progress(event: BackEvent) {
+                        if (!enabled) return
+                        val edge = if (event.swipeEdge == BackEvent.EDGE_LEFT) "left" else "right"
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('hk-back-progress', {detail:{progress:${event.progress},edge:'$edge'}}))",
+                            null
+                        )
+                    }
                 }
-                platform = null
+            } else {
+                OnBackInvokedCallback { dispatch() }
             }
+            platform = callback
+            activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback
+            )
         } else {
-            legacy.isEnabled = value
+            activity.onBackPressedDispatcher.addCallback(activity, legacy)
         }
     }
 
+    fun setEnabled(value: Boolean) {
+        enabled = value
+    }
+
     fun close() {
-        setEnabled(false)
+        if (Build.VERSION.SDK_INT >= 33) {
+            platform?.let { activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            platform = null
+        }
         legacy.remove()
     }
 

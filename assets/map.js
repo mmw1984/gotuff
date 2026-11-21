@@ -16,7 +16,9 @@
   let pinMarkers = [];
   let selectedMarker = null;
   let userMarker = null;
+  let routeLineMarker = null;
   let userLocation = [114.1722, 22.2976];
+  let userLocationAvailable = false;
   let liveConfig = null;
   let liveSockets = new Map();
   let liveBuses = new Map();
@@ -161,11 +163,12 @@
     element.style.height = properties.kind === "lrt" ? "30px" : "22px";
     element.style.cursor = "pointer";
     if (properties.kind === "lrt") {
-      element.innerHTML =
-        '<svg viewBox="0 0 30 30" width="30" height="30" aria-hidden="true">' +
-        '<rect x="2" y="2" width="26" height="26" rx="4" fill="#008f54" stroke="#fff" stroke-width="2"/>' +
-        '<text x="15" y="21" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="700" fill="#fff">出</text>' +
-        "</svg>";
+      const image = document.createElement("img");
+      image.src = markerIcons.lrt;
+      image.alt = "";
+      image.width = 30;
+      image.height = 30;
+      element.appendChild(image);
     } else {
       element.style.backgroundColor = properties.colour;
       element.style.webkitMask =
@@ -242,7 +245,7 @@
       userMarker.remove();
       userMarker = null;
     }
-    if (!loaded) return;
+    if (!loaded || !userLocationAvailable) return;
     const element = document.createElement("div");
     element.style.width = "32px";
     element.style.height = "32px";
@@ -259,6 +262,65 @@
     })
       .setLngLat(userLocation)
       .addTo(map);
+  }
+
+  function routeLineMidpoint(coordinates) {
+    if (!coordinates.length) return null;
+    if (coordinates.length === 1) return coordinates[0];
+    const lengths = [];
+    let totalLength = 0;
+    for (let index = 1; index < coordinates.length; index += 1) {
+      const first = coordinates[index - 1];
+      const second = coordinates[index];
+      const latitude = ((first[1] + second[1]) * Math.PI) / 360;
+      const longitudeDelta = (second[0] - first[0]) * Math.cos(latitude);
+      const latitudeDelta = second[1] - first[1];
+      const length = Math.hypot(longitudeDelta, latitudeDelta);
+      lengths.push(length);
+      totalLength += length;
+    }
+    if (totalLength === 0) return coordinates[0];
+    let remaining = totalLength / 2;
+    for (let index = 0; index < lengths.length; index += 1) {
+      const length = lengths[index];
+      if (remaining <= length || index === lengths.length - 1) {
+        const fraction = length === 0 ? 0 : remaining / length;
+        const first = coordinates[index];
+        const second = coordinates[index + 1];
+        return [
+          first[0] + (second[0] - first[0]) * fraction,
+          first[1] + (second[1] - first[1]) * fraction,
+        ];
+      }
+      remaining -= length;
+    }
+    return coordinates[coordinates.length - 1];
+  }
+
+  function renderRouteLineBubble() {
+    if (routeLineMarker) {
+      routeLineMarker.remove();
+      routeLineMarker = null;
+    }
+    if (!loaded) return;
+    const coordinates = route.features[0]?.geometry?.coordinates || [];
+    const routeName = document
+      .querySelector?.(".route-map-label strong")
+      ?.textContent?.trim();
+    const midpoint = routeLineMidpoint(coordinates);
+    if (!routeName || !midpoint) return;
+    const element = document.createElement("div");
+    element.className = "route-line-bubble";
+    element.style.borderColor = routeColour;
+    element.style.color = routeColour;
+    element.textContent = routeName;
+    routeLineMarker = new maplibregl.Marker({
+      element,
+      anchor: "center",
+    })
+      .setLngLat(midpoint)
+      .addTo(map);
+    routeLineMarker.getElement().style.zIndex = "12";
   }
 
   function removeLiveMarker(key) {
@@ -484,11 +546,16 @@
       clearLiveBuses();
       return;
     }
+    const sameStops =
+      liveConfig &&
+      JSON.stringify(liveConfig.stops.map((stop) => String(stop.id))) ===
+        JSON.stringify(next.stops.map((stop) => String(stop.id)));
     const unchanged =
       liveConfig &&
       liveConfig.route === next.route &&
       liveConfig.direction === next.direction &&
-      liveConfig.agencies.join(",") === next.agencies.join(",");
+      liveConfig.agencies.join(",") === next.agencies.join(",") &&
+      sameStops;
     if (unchanged) {
       liveConfig = next;
       scheduleLiveAnimation();
@@ -513,7 +580,7 @@
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-color": "#ffffff",
-        "line-width": 11,
+        "line-width": 9,
         "line-opacity": 0.95,
       },
     });
@@ -524,7 +591,7 @@
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-color": routeColour,
-        "line-width": 6,
+        "line-width": 5,
         "line-opacity": 0.9,
       },
     });
@@ -621,10 +688,12 @@
           zoom: 15.5,
           attributionControl: false,
         });
-        map.addControl(new maplibregl.AttributionControl({
-          compact: false,
-          customAttribution: '<a href="https://maplibre.org/" target="_blank">MapLibre</a>',
-        }), "top-left");
+        if (maplibregl.AttributionControl) {
+          map.addControl(new maplibregl.AttributionControl({
+            compact: false,
+            customAttribution: '<a href="https://maplibre.org/" target="_blank">MapLibre</a>',
+          }), "top-left");
+        }
         map.on("moveend", () => {
           const center = map.getCenter();
           window.dispatchEvent(
@@ -641,7 +710,10 @@
         map.on("dragend", () => {
           const center = map.project(map.getCenter());
           const location = map.project(userLocation);
-          if (Math.hypot(center.x - location.x, center.y - location.y) <= 25) {
+          if (
+            userLocationAvailable &&
+            Math.hypot(center.x - location.x, center.y - location.y) <= 25
+          ) {
             window.dispatchEvent(
               new CustomEvent("hk-map-event", {
                 detail: { id: "", kind: "near-user" },
@@ -652,6 +724,7 @@
         map.on("load", () => {
           loaded = true;
           addLayers();
+          renderRouteLineBubble();
           renderPinMarkers();
           renderSelectedMarker();
           renderUserMarker();
@@ -692,6 +765,7 @@
         map.setPaintProperty("hk-route-line", "line-color", routeColour);
         map.setPaintProperty("hk-route-outline", "line-color", "#ffffff");
         map.setPaintProperty("hk-stop-circles", "circle-color", routeColour);
+        renderRouteLineBubble();
         renderSelectedMarker();
       }
     },
@@ -743,6 +817,15 @@
     },
     setUserLocation(lat, lon, center) {
       userLocation = [Number(lon), Number(lat)];
+      userLocationAvailable = true;
+      renderUserMarker();
+      if (loaded && center) {
+        map.easeTo({ center: userLocation, zoom: 15.5, duration: 500 });
+      }
+    },
+    setFallbackLocation(lat, lon, center) {
+      userLocation = [Number(lon), Number(lat)];
+      userLocationAvailable = false;
       renderUserMarker();
       if (loaded && center) {
         map.easeTo({ center: userLocation, zoom: 15.5, duration: 500, ...homePadding() });
@@ -759,6 +842,10 @@
       if (selectedMarker) {
         selectedMarker.remove();
         selectedMarker = null;
+      }
+      if (routeLineMarker) {
+        routeLineMarker.remove();
+        routeLineMarker = null;
       }
       if (loaded) {
         map.getSource("hk-stops").setData(stops);

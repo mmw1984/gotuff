@@ -42,6 +42,7 @@ pub fn MapView(on_event: EventHandler<MapEvent>) -> Element {
         let marker_icons = serde_json::json!({
             "stopDot": asset!("/assets/icons/stop-dot.svg").to_string(),
             "liveBus": asset!("/assets/icons/chip-bus.svg").to_string(),
+            "lrt": asset!("/assets/icons/chip-lightrail.svg").to_string(),
             "userLocation": asset!("/assets/icons/user-location.svg").to_string(),
         });
         let marker_icons = serde_json::to_string(&marker_icons).unwrap_or_else(|_| "{}".to_owned());
@@ -182,6 +183,10 @@ pub fn fit_route(coordinates: &[[f64; 2]], focus: Option<[f64; 2]>) {
 
 pub fn set_user_location(lat: f64, lon: f64, center: bool) {
     invoke(&format!("setUserLocation({lat}, {lon}, {center})"));
+}
+
+pub fn set_fallback_location(lat: f64, lon: f64, center: bool) {
+    invoke(&format!("setFallbackLocation({lat}, {lon}, {center})"));
 }
 
 fn invoke(command: &str) {

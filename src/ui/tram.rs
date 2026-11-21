@@ -53,11 +53,20 @@ fn not_found(error: &str) -> bool {
 }
 
 #[component]
-pub(super) fn TramStopList(location: (f64, f64), on_open: EventHandler<String>) -> Element {
+pub(super) fn TramStopList(
+    device_location: Signal<(f64, f64)>,
+    device_location_available: Signal<bool>,
+    on_open: EventHandler<String>,
+) -> Element {
     let mut stops = use_signal(|| None::<Result<Arc<Vec<Stop>>, String>>);
     use_future(move || async move {
         stops.set(Some(tram::stops().await));
     });
+    let location = if device_location_available() {
+        device_location()
+    } else {
+        (22.2976, 114.1722)
+    };
     rsx! {
         match stops() {
             Some(Ok(stops)) => rsx! {
