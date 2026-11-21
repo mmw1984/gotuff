@@ -1649,6 +1649,18 @@ button:disabled {
   font-weight: 600;
 }
 
+.timeline-offset {
+  flex: 0 0 auto;
+  padding-right: 18px;
+  color: #9e9e9e;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-stop.passed {
+  opacity: 0.45;
+}
+
 .sheet-backdrop {
   position: absolute;
   z-index: 5;

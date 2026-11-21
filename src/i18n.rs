@@ -52,6 +52,8 @@ translations! {
     NoArrivalData => "暫時未有到站資料", "No arrival data available";
     NoScheduleData => "暫時未有班次資料", "No schedules available";
     Arriving => "即將抵達", "Arriving";
+    FullRoute => "睇完整路線", "Full route";
+    CollapseRoute => "收起路線", "Collapse route";
 
     LiveRouteSearch => "即時路線搜尋", "Live route search";
     BusOperators => "九巴 · 城巴", "KMB · Citybus";
@@ -142,6 +144,7 @@ localized_formats! {
     pub fn station_count(count: usize) => "{} 個", "{}";
     pub fn destination(name: &str) => "往 {}", "To {}";
     pub fn origin(name: &str) => "由 {}", "From {}";
+    pub fn stop_offset(minutes: i64) => "+{}分", "+{} min";
     pub fn minibus_route(code: &str) => "小巴 {}", "Minibus {}";
     pub fn direction(sequence: &str) => "方向 {}", "Direction {}";
     pub fn line_stations(line: &str) => "{}車站", "{} stations";

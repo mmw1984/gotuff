@@ -13,7 +13,7 @@ use futures_timer::Delay;
 use crate::{
     api::{self, catalog, ctb, gmb, kmb, lrt, mtr},
     haptics::{haptic, Haptic},
-    i18n::{text, Lang, Text},
+    i18n::{self, text, Lang, Text},
     live_update,
     store::{self, Favourite},
 };
@@ -366,16 +366,40 @@ struct RouteStop {
 
 impl RouteStop {
     fn name(&self, lang: Lang) -> &str {
-        let name = match lang {
-            Lang::ZhHk => &self.name_tc,
-            Lang::En => &self.name_en,
-        };
+        let name = i18n::name(lang, &self.name_tc, &self.name_en);
         if name.trim().is_empty() {
             &self.id
         } else {
             name
         }
     }
+}
+
+const STOP_DWELL_SECONDS: f64 = 60.0;
+const BUS_METRES_PER_SECOND: f64 = 4.7;
+
+/// Estimated minutes from `from` to each later stop, from straight-line
+/// distance plus a fixed dwell per stop (fitted to Wheels' route timeline).
+fn stop_offsets(stops: &[RouteStop], from: usize) -> Vec<Option<i64>> {
+    let mut seconds = 0.0;
+    let mut previous = stops.get(from).and_then(|stop| stop.lat.zip(stop.lon));
+    stops
+        .iter()
+        .enumerate()
+        .map(|(index, stop)| {
+            if index <= from {
+                return None;
+            }
+            let point = stop.lat.zip(stop.lon);
+            seconds += STOP_DWELL_SECONDS;
+            if let (Some((lat, lon)), Some((next_lat, next_lon))) = (previous, point) {
+                seconds += api::nearby::haversine_distance(lat, lon, next_lat, next_lon)
+                    / BUS_METRES_PER_SECOND;
+            }
+            previous = point.or(previous);
+            Some((seconds / 60.0).round() as i64)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1983,6 +2007,12 @@ fn RouteDetail(
         .map(|eta| eta.clock.clone())
         .unwrap_or_default();
     let interchange_rows = interchanges();
+    let selected_index = selected_id
+        .as_deref()
+        .and_then(|id| stops.iter().position(|stop| stop.id == id));
+    let offsets = selected_index
+        .map(|index| stop_offsets(&stops, index))
+        .unwrap_or_default();
     let pin_key = active_stop
         .as_ref()
         .map(|stop| format!("{}|{}", route.key(), stop.id));
@@ -2198,19 +2228,21 @@ fn RouteDetail(
                         expanded.toggle();
                     },
                     TimelineIcon { expanded: expanded() }
-                    if expanded() { "收起路線" } else { "睇完整路線" }
+                    if expanded() { {text(lang, Text::CollapseRoute)} } else { {text(lang, Text::FullRoute)} }
                 }
                 div { class: if expanded() { "route-timeline expanded" } else { "route-timeline" },
                     match loaded_stops {
                         Some(Ok(ref route_stops)) => rsx! {
-                            for stop in route_stops.iter().filter(|stop| expanded() || selected_id.as_deref() == Some(stop.id.as_str())) {
+                            for (index, stop) in route_stops.iter().enumerate().filter(|(_, stop)| expanded() || selected_id.as_deref() == Some(stop.id.as_str())) {
                                 {
                                     let stop_id = stop.id.clone();
                                     let selected = selected_id.as_deref() == Some(stop_id.as_str());
+                                    let passed = selected_index.is_some_and(|current| index < current);
+                                    let offset = offsets.get(index).copied().flatten();
                                     rsx! {
                                         button {
                                             key: "{stop.sequence}-{stop.id}",
-                                            class: if selected { "timeline-stop selected" } else { "timeline-stop" },
+                                            class: if selected { "timeline-stop selected" } else if passed { "timeline-stop passed" } else { "timeline-stop" },
                                             onclick: move |_| {
                                                 if selected_stop().as_deref() != Some(stop_id.as_str()) {
                                                     haptic(Haptic::Light);
@@ -2234,6 +2266,8 @@ fn RouteDetail(
                                             }
                                             if selected && !selected_clock.is_empty() {
                                                 span { class: "timeline-sequence", "{selected_clock}" }
+                                            } else if let Some(minutes) = offset {
+                                                span { class: "timeline-offset", {i18n::stop_offset(lang, minutes)} }
                                             }
                                         }
                                     }
@@ -3196,6 +3230,43 @@ mod tests {
         SearchMode,
     };
     use crate::api::gmb::RouteSummary;
+
+    #[test]
+    fn stop_offsets_follow_wheels_timeline_for_kmb_7m() {
+        let stops =
+            crate::api::catalog::route_stops(crate::api::catalog::Operator::Kmb, "7M", "O", "1")
+                .expect("bundled 7M stops")
+                .map(|(sequence, stop)| super::RouteStop {
+                    id: stop.id.clone(),
+                    sequence: sequence.to_string(),
+                    name_tc: stop.name_tc.clone(),
+                    name_en: stop.name_en.clone(),
+                    lat: Some(stop.lat),
+                    lon: Some(stop.lon),
+                })
+                .collect::<Vec<_>>();
+        let offsets = super::stop_offsets(&stops, 0);
+        assert_eq!(offsets[0], None);
+        assert_eq!(offsets[1], Some(3));
+        assert!(offsets.windows(2).skip(1).all(|pair| pair[0] <= pair[1]));
+        assert!(matches!(offsets.last().copied().flatten(), Some(14..=16)));
+        assert!(super::stop_offsets(&stops, 3)[..=3]
+            .iter()
+            .all(Option::is_none));
+    }
+
+    #[test]
+    fn route_stop_names_fall_back_to_the_other_language() {
+        let stop = super::RouteStop {
+            id: "X1".into(),
+            sequence: "1".into(),
+            name_tc: String::new(),
+            name_en: "Lok Fu".into(),
+            lat: None,
+            lon: None,
+        };
+        assert_eq!(stop.name(super::Lang::ZhHk), "Lok Fu");
+    }
 
     #[test]
     fn route_minutes_are_formatted_for_the_map_sheet() {
