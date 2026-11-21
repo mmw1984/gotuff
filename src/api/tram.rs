@@ -113,7 +113,7 @@ pub async fn upcoming_departures(
     if let Ok(rows) = &mut mobile {
         populate_cached_destination_tc(rows, &STOPS);
     }
-    let legacy = if mobile.is_err() {
+    let legacy = if mobile.is_err() && legacy_direction_matches(stop_code, direction) {
         let legacy = legacy_departures(stop_code).await;
         received_at = Instant::now();
         legacy
@@ -128,6 +128,13 @@ pub async fn upcoming_departures(
             .insert(stop_code, direction, received_at, rows.clone());
     }
     Ok(rows)
+}
+
+fn legacy_direction_matches(code: &str, direction: Direction) -> bool {
+    match direction {
+        Direction::Westbound => code.ends_with('W'),
+        Direction::Eastbound => code.ends_with('E'),
+    }
 }
 
 fn populate_cached_destination_tc(rows: &mut [Departure], cache: &Mutex<Option<Arc<Vec<Stop>>>>) {
@@ -655,6 +662,24 @@ mod tests {
                 Ok((rows.clone(), false))
             );
         }
+    }
+
+    #[test]
+    fn legacy_requires_a_matching_direction_suffix() {
+        assert!(legacy_direction_matches("01E", Direction::Eastbound));
+        assert!(legacy_direction_matches("10W", Direction::Westbound));
+        assert!(!legacy_direction_matches("01E", Direction::Westbound));
+        assert!(!legacy_direction_matches("10W", Direction::Eastbound));
+        for code in ["KTT", "WMT", "SKT", "105", "HVT", "WM", ""] {
+            for direction in [Direction::Westbound, Direction::Eastbound] {
+                assert!(!legacy_direction_matches(code, direction));
+            }
+        }
+        let rows = actual();
+        assert_eq!(
+            resolve_departures(Err("mobile".into()), Ok(Vec::new()), Some(&rows)),
+            Ok((rows, false))
+        );
     }
 
     #[test]
