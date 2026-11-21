@@ -16,6 +16,7 @@
 //! of milliseconds per warm query on a midrange phone. These are size-based
 //! estimates. A cold load can take minutes because Citybus and GMB require
 //! per-route requests and Citybus also requires a request per unique stop.
+//! The GMB fallback temporarily holds the ~20 MB government GeoJSON snapshot.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
@@ -814,6 +815,85 @@ async fn gmb_stop_coordinates(id: &str) -> Result<Coordinates, String> {
 }
 
 async fn load_gmb() -> Result<Network, String> {
+    match load_gmb_live().await {
+        Ok(network) => Ok(network),
+        Err(live_error) => async {
+            let response =
+                get_response("https://static.data.gov.hk/td/routes-fares-geojson/JSON_GMB.json")
+                    .await?;
+            let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+            gmb_snapshot(&bytes)
+        }
+        .await
+        .map_err(|error| format!("GMB live: {live_error}. GMB snapshot: {error}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct GmbSnapshot {
+    features: Vec<GmbFeature>,
+}
+
+#[derive(Deserialize)]
+struct GmbFeature {
+    geometry: GmbPoint,
+    properties: GmbProperties,
+}
+
+#[derive(Deserialize)]
+struct GmbPoint {
+    coordinates: [f64; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmbProperties {
+    district: String,
+    route_id: u32,
+    route_seq: u32,
+    route_name_e: String,
+    stop_id: u32,
+    stop_seq: u32,
+    stop_name_c: String,
+    stop_name_e: String,
+}
+
+fn gmb_snapshot(bytes: &[u8]) -> Result<Network, String> {
+    // Transport Department's Routes and fares of public transport (GeoJSON), DATA.GOV.HK.
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let snapshot: GmbSnapshot = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let mut unique = BTreeMap::new();
+    let routes = group_rows(
+        Operator::Gmb,
+        snapshot.features.into_iter().map(|feature| {
+            let props = feature.properties;
+            let id = props.stop_id.to_string();
+            let [lon, lat] = feature.geometry.coordinates;
+            unique.entry(props.stop_id).or_insert_with(|| Stop {
+                id: id.clone(),
+                operator: Operator::Gmb,
+                name_tc: props.stop_name_c,
+                name_en: props.stop_name_e,
+                coordinates: Coordinates { lat, lon },
+            });
+            (
+                props.route_name_e,
+                format!("{}/{}/{}", props.district, props.route_id, props.route_seq),
+                props.stop_seq,
+                id,
+            )
+        }),
+    );
+    if routes.is_empty() {
+        return Err("GMB snapshot contains no route sequences".to_owned());
+    }
+    Ok(Network {
+        stops: unique.into_values().collect(),
+        routes,
+    })
+}
+
+async fn load_gmb_live() -> Result<Network, String> {
     let load = async {
         let (coordinates, hki, kln, nt) = futures::try_join!(
             gmb_coordinates(),
@@ -1266,6 +1346,17 @@ mod tests {
             .stop_ids
             .windows(3)
             .any(|ids| ids == ["455", "500", "510"]));
+        JourneyGraph::build(network).unwrap();
+    }
+
+    #[test]
+    fn reads_gmb_snapshot_in_stop_sequence_order() {
+        let input = include_bytes!("fixtures/journey_gmb_snapshot.json");
+        let network = gmb_snapshot(input).unwrap();
+        assert_eq!(network.stops.len(), 2);
+        assert_eq!(network.routes[0].variant, "HKI/2000001/2");
+        assert_eq!(network.routes[0].stop_ids, ["20000002", "20000001"]);
+        assert_eq!(network.stops[0].coordinates, point(22.30));
         JourneyGraph::build(network).unwrap();
     }
 
