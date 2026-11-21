@@ -24,12 +24,24 @@ if sdk_is_ready; then
   exit 0
 fi
 
-if ! sdkmanager_path=$(command -v sdkmanager); then
-  echo "::error::Android SDK command-line tools (sdkmanager) are missing from PATH."
-  exit 1
+cmdline_tools="$ANDROID_HOME/cmdline-tools/19.0"
+sdkmanager_path="$cmdline_tools/bin/sdkmanager"
+if [[ ! -x "$sdkmanager_path" ]]; then
+  echo "Installing Android SDK command-line tools 19.0"
+  download_dir=$(mktemp -d)
+  trap 'rm -rf "$download_dir"' EXIT
+  archive="$download_dir/commandlinetools.zip"
+  curl --fail --show-error --silent --location --retry 3 --retry-all-errors \
+    --connect-timeout 15 --max-time 120 --retry-max-time 240 --output "$archive" \
+    https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+  printf '%s  %s\n' 7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee "$archive" |
+    sha256sum --check
+  unzip -q "$archive" -d "$download_dir"
+  mkdir -p "$ANDROID_HOME/cmdline-tools"
+  rm -rf "$cmdline_tools"
+  mv "$download_dir/cmdline-tools" "$cmdline_tools"
 fi
 
-mkdir -p "$ANDROID_HOME"
 for attempt in 1 2 3; do
   echo "::group::Install Android SDK $ANDROID_API_LEVEL, build tools $ANDROID_BUILD_TOOLS and NDK $ANDROID_NDK_VERSION (attempt $attempt/3)"
   # sdkmanager can leave a damaged archive or a partially unpacked package.
