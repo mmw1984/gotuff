@@ -1,5 +1,7 @@
 (function () {
   const EARTH_RADIUS_M = 6371000;
+  const routeDistances = new WeakMap();
+  const routeSegments = new WeakMap();
 
   function clampProgress(value) {
     const progress = Number(value);
@@ -57,45 +59,33 @@
     if (!Array.isArray(routeCoordinates) || routeCoordinates.length < 2) {
       return null;
     }
+    let segments = routeSegments.get(routeCoordinates);
+    if (!segments) {
+      segments = new Map();
+      routeSegments.set(routeCoordinates, segments);
+    }
+    const key = `${start[0]},${start[1]}:${end[0]},${end[1]}`;
+    if (segments.has(key)) return segments.get(key);
     const startIndex = nearestCoordinateIndex(routeCoordinates, start);
     const endIndex = nearestCoordinateIndex(routeCoordinates, end);
     if (startIndex < 0 || endIndex < 0 || startIndex === endIndex) {
+      segments.set(key, null);
       return null;
     }
     const coordinates = routeCoordinates.slice(
       Math.min(startIndex, endIndex),
       Math.max(startIndex, endIndex) + 1,
     );
-    return startIndex < endIndex ? coordinates : coordinates.reverse();
+    const segment = startIndex < endIndex ? coordinates : coordinates.reverse();
+    segments.set(key, segment);
+    return segment;
   }
 
   function interpolatePolyline(coordinates, progress) {
     if (!coordinates.length) return null;
     if (coordinates.length === 1) return coordinates[0].slice();
-    const lengths = [];
-    let totalLength = 0;
-    for (let index = 1; index < coordinates.length; index += 1) {
-      const length = distance(coordinates[index - 1], coordinates[index]);
-      lengths.push(length);
-      totalLength += length;
-    }
-    if (totalLength === 0) return coordinates[0].slice();
-
-    let remaining = totalLength * progress;
-    for (let index = 0; index < lengths.length; index += 1) {
-      const length = lengths[index];
-      if (remaining <= length || index === lengths.length - 1) {
-        const fraction = length === 0 ? 0 : Math.min(1, remaining / length);
-        const start = coordinates[index];
-        const end = coordinates[index + 1];
-        return [
-          start[0] + (end[0] - start[0]) * fraction,
-          start[1] + (end[1] - start[1]) * fraction,
-        ];
-      }
-      remaining -= length;
-    }
-    return coordinates[coordinates.length - 1].slice();
+    const distances = cumulativeDistances(coordinates);
+    return pointAtDistance(coordinates, distances, distances[distances.length - 1] * progress);
   }
 
   function distanceAlong(stop) {
@@ -104,12 +94,14 @@
   }
 
   function cumulativeDistances(coordinates) {
+    if (routeDistances.has(coordinates)) return routeDistances.get(coordinates);
     const distances = [0];
     for (let index = 1; index < coordinates.length; index += 1) {
       distances.push(
         distances[index - 1] + distance(coordinates[index - 1], coordinates[index]),
       );
     }
+    routeDistances.set(coordinates, distances);
     return distances;
   }
 

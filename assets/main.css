@@ -27,6 +27,7 @@ body,
 
 body {
   overscroll-behavior: none;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -424,8 +425,7 @@ button:disabled {
 
 .nearby-skeleton span {
   border-radius: 6px;
-  background: linear-gradient(90deg, #eceeef 20%, #f7f8f8 38%, #eceeef 60%);
-  background-size: 400% 100%;
+  background: #eceeef;
   animation: skeleton-wave 1.2s ease-in-out infinite;
 }
 
@@ -454,8 +454,8 @@ button:disabled {
 }
 
 @keyframes skeleton-wave {
-  to {
-    background-position: -120% 0;
+  50% {
+    opacity: 0.45;
   }
 }
 

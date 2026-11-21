@@ -202,6 +202,7 @@
   }
 
   function updateLiveBusPositions() {
+    liveAnimationFrame = null;
     if (!liveConfig || !loaded) {
       liveAnimationFrame = null;
       return;
@@ -229,11 +230,11 @@
       if (current) current.marker.setLngLat(position);
       else addLiveMarker(key, bus._agency, position);
     }
-    liveAnimationFrame = window.requestAnimationFrame(updateLiveBusPositions);
+    scheduleLiveAnimation();
   }
 
   function scheduleLiveAnimation() {
-    if (!loaded || !liveConfig || liveAnimationFrame !== null) return;
+    if (!loaded || !liveConfig || !liveBuses.size || liveAnimationFrame !== null) return;
     liveAnimationFrame = window.requestAnimationFrame(updateLiveBusPositions);
   }
 

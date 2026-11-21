@@ -87,3 +87,32 @@ test('advances bus progress smoothly between tracker updates', () => {
   assert.equal(advancedProgress(bus, 130), 0.55);
   assert.equal(advancedProgress(bus, 300), 1);
 });
+
+test('reuses route geometry calculations between frames and replaces them for new routes', () => {
+  let trigCalls = 0;
+  const math = Object.create(Math);
+  math.sin = (value) => { trigCalls += 1; return Math.sin(value); };
+  const cachedContext = { window: {}, Math: math };
+  runInNewContext(readFileSync(`${__dirname}/map-live-buses.js`, 'utf8'), cachedContext);
+  const interpolate = cachedContext.window.hkMapLiveBuses.interpolatePosition;
+  for (const stops of [sampleStops, sampleStops.map((stop, index) => ({
+    ...stop, distance_along: index * 10300,
+  }))]) {
+    const route = sampleRoute.map((point) => point.slice());
+    interpolate(sampleBus, stops, route);
+    const afterFirstFrame = trigCalls;
+    const position = interpolate({ ...sampleBus, progress: 0.8 }, stops, route);
+    assert.equal(trigCalls, afterFirstFrame);
+    assert.ok(position[0] > 114.17);
+    interpolate(sampleBus, stops, route.map((point) => point.slice()));
+    assert.ok(trigCalls > afterFirstFrame);
+  }
+});
+
+test('handles missing stops and degenerate route geometry', () => {
+  assert.equal(interpolatePosition(sampleBus, [], sampleRoute), null);
+  assert.equal(interpolatePosition(sampleBus, [{ id: sampleBus.last_stop_id, lat: null }], []), null);
+  const stops = sampleStops.map((stop) => ({ ...stop, distance_along: 0 }));
+  const position = interpolatePosition(sampleBus, stops, [[114.1, 22.3], [114.1, 22.3]]);
+  assert.ok(Math.abs(position[0] - 114.163) < 0.000001);
+});
