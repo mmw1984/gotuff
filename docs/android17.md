@@ -145,7 +145,8 @@ PendingIntent to the non-exported `UnpinRouteReceiver`. It immediately cancels
 the notification, removes the refresh Handler callback and emits
 `window.dispatchEvent(new CustomEvent('hk-unpinned'))` into the attached WebView.
 The UI must listen for `hk-unpinned` and clear its pinned state. JS unpin,
-departure expiry and notification-permission loss also emit this event; replacing
+departure expiry, notification-permission loss or denial, and an invalid
+pinRoute payload also emit this event; replacing
 a pin does not. A pending pin permission result is discarded on unpin.
 Listeners detach when their Activity is destroyed; if there is no active
 WebView, there is no JS event delivery and no saved pin to restore on launch.

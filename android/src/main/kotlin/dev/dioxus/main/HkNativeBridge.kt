@@ -28,7 +28,7 @@ class HkNativeBridge private constructor(
     private var requesting = false
     private val onUnpinned: () -> Unit = {
         pending = null
-        if (!closed) webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('hk-unpinned'))", null)
+        emitUnpinned()
     }
     private val permission = activity.activityResultRegistry.register(
         "hk.notifications", ActivityResultContracts.RequestPermission()
@@ -36,7 +36,8 @@ class HkNativeBridge private constructor(
         requesting = false
         val route = pending
         pending = null
-        if (!closed && granted && route != null) notifier.pin(route)
+        if (closed) return@register
+        if (granted && route != null) notifier.pin(route) else emitUnpinned()
     }
 
     init {
@@ -52,6 +53,7 @@ class HkNativeBridge private constructor(
             RoutePin.parse(json)
         } catch (error: IllegalArgumentException) {
             Log.w("HkAndroid", "Invalid pinRoute payload: ${error.message}")
+            emitUnpinned()
             return@onMain
         }
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -71,6 +73,10 @@ class HkNativeBridge private constructor(
     fun unpinRoute() = onMain {
         pending = null
         notifier.clear()
+    }
+
+    private fun emitUnpinned() {
+        if (!closed) webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('hk-unpinned'))", null)
     }
 
     private fun onMain(action: () -> Unit) {
