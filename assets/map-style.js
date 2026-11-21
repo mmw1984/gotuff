@@ -8,26 +8,28 @@ window.hkMapStyle = function (baseStyleJson) {
     const source = layer['source-layer'];
     const paint = layer.paint || (layer.paint = {});
     const layout = layer.layout || (layer.layout = {});
-    if (layer.type === 'background') paint['background-color'] = '#f2efe9';
+    if (layer.type === 'background') paint['background-color'] = '#e9e5e1';
     if (layer.type === 'raster' || layer.type === 'fill-extrusion') layout.visibility = 'none';
     if (layer.type === 'fill') {
       delete paint['fill-pattern'];
-      paint['fill-color'] = '#f2efe9';
-      if (/park|wood|grass|cemetery|pitch/.test(id)) paint['fill-color'] = '#cdebc5';
-      if (id === 'landuse_residential') paint['fill-color'] = '#eeebe6';
-      if (source === 'water') paint['fill-color'] = '#a9d3ee';
+      paint['fill-color'] = '#e9e5e1';
+      if (/park|grass|cemetery|pitch/.test(id)) paint['fill-color'] = '#9ad09a';
+      if (/wood/.test(id)) paint['fill-color'] = '#d0e7c9';
+      if (id === 'landuse_residential') paint['fill-color'] = '#e6e1de';
+      if (source === 'water') paint['fill-color'] = '#90cdf3';
       if (source === 'transportation') paint['fill-color'] = '#fafafa';
       if (source === 'building') {
         delete layer.maxzoom;
-        paint['fill-color'] = '#e0ddd8';
-        paint['fill-outline-color'] = '#d4d1cd';
+        paint['fill-color'] = '#ded4d4';
+        paint['fill-outline-color'] = '#d7cdcd';
       }
     }
     if (layer.type === 'line') {
       if (source === 'transportation') {
-        paint['line-color'] = /rail/.test(id) ? '#b0b0b5' : /casing/.test(id) ? '#c8c8cc' : /motorway|trunk|primary|secondary/.test(id) ? '#ffffff' : '#fafafa';
-      } else if (source === 'waterway') paint['line-color'] = '#a9d3ee';
-      else if (source === 'park') paint['line-color'] = '#c4dfbd';
+        const major = /motorway|trunk|primary|secondary|tertiary/.test(id);
+        paint['line-color'] = /rail/.test(id) ? '#b0b0b5' : /casing/.test(id) ? (major ? '#adb3c6' : '#d5d1d2') : major ? '#bdc2d6' : '#fafafa';
+      } else if (source === 'waterway') paint['line-color'] = '#90cdf3';
+      else if (source === 'park') paint['line-color'] = '#9ac798';
       else paint['line-color'] = '#c8c8cc';
     }
     if (layer.type === 'symbol') {

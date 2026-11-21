@@ -17,12 +17,25 @@ test('restyles roads, water, buildings and bilingual labels without mutating inp
   const before = JSON.stringify(input);
   const output = restyle(input);
   assert.equal(JSON.stringify(input), before);
-  assert.equal(output.layers[0].paint['line-color'], '#ffffff');
-  assert.equal(output.layers[1].paint['fill-color'], '#a9d3ee');
+  assert.equal(output.layers[0].paint['line-color'], '#bdc2d6');
+  assert.equal(output.layers[1].paint['fill-color'], '#90cdf3');
   assert.equal(output.layers[2].maxzoom, undefined);
   assert.equal(output.layers[3].layout.visibility, 'none');
   assert.match(JSON.stringify(output.layers[4].layout['text-field']), /name:zh/);
   assert.match(JSON.stringify(output.layers[4].layout['text-field']), /upcase/);
+});
+
+test('uses blue-grey major roads and white minor roads across road, bridge and tunnel layers', () => {
+  for (const prefix of ['road', 'bridge', 'tunnel']) {
+    for (const kind of ['motorway', 'trunk_primary', 'secondary_tertiary', 'minor', 'service_track', 'street']) {
+      const major = ['motorway', 'trunk_primary', 'secondary_tertiary'].includes(kind);
+      for (const casing of [false, true]) {
+        const id = `${prefix}_${kind}${casing ? '_casing' : ''}`;
+        const output = restyle({ layers: [{ id, type: 'line', 'source-layer': 'transportation' }] });
+        assert.equal(output.layers[0].paint['line-color'], casing ? (major ? '#adb3c6' : '#d5d1d2') : major ? '#bdc2d6' : '#fafafa');
+      }
+    }
+  }
 });
 
 test('accepts an empty style', () => {
