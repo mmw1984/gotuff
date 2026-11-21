@@ -562,7 +562,7 @@ button:disabled {
   display: grid;
   min-height: 154px;
   flex: 0 0 auto;
-  grid-template-columns: 92px minmax(0, 1fr) 60px;
+  grid-template-columns: minmax(92px, max-content) minmax(0, 1fr) 60px;
   align-items: center;
   gap: 8px;
   padding: 0 30px;
@@ -589,11 +589,10 @@ button:disabled {
 }
 
 .nearby-route-number {
-  overflow: hidden;
   font-size: 40px;
   font-weight: 800;
   line-height: 1;
-  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nearby-description {
