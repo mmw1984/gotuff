@@ -1974,10 +1974,24 @@ fn RouteDetail(
                 }
             }
             div { class: "route-map-label",
-                span {
-                    class: "route-wordmark",
-                    style: "color: {route.colour()};",
-                    "{route.operator()}"
+                if route.operator() == "KMB" {
+                    img {
+                        class: "route-operator-logo",
+                        src: asset!("/assets/logos/kmb.svg"),
+                        alt: "KMB",
+                    }
+                } else if route.operator() == "CTB" {
+                    img {
+                        class: "route-operator-logo",
+                        src: asset!("/assets/logos/ctb.svg"),
+                        alt: "Citybus",
+                    }
+                } else {
+                    span {
+                        class: "route-wordmark",
+                        style: "color: {route.colour()};",
+                        "{route.operator()}"
+                    }
                 }
                 strong {
                     style: "color: {route.colour()};",

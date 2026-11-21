@@ -173,7 +173,7 @@
     liveMarkers.delete(key);
   }
 
-  function addLiveMarker(key, agency, coordinates) {
+  function addLiveMarker(key, agency, coordinates, routeNumber) {
     const element = document.createElement("div");
     element.className = "live-bus-marker";
     const colour = agency === "ctb" ? "#0053B9" : "#EF4444";
@@ -184,12 +184,16 @@
     const badge = document.createElement("span");
     badge.className = "live-bus-badge";
     badge.style.backgroundColor = colour;
-    const image = document.createElement("img");
-    image.src = markerIcons.liveBus;
-    image.alt = "";
-    image.width = 18;
-    image.height = 18;
-    badge.appendChild(image);
+    if (routeNumber) {
+      badge.textContent = routeNumber;
+    } else {
+      const image = document.createElement("img");
+      image.src = markerIcons.liveBus;
+      image.alt = "";
+      image.width = 18;
+      image.height = 18;
+      badge.appendChild(image);
+    }
     element.append(pulse, badge);
     const marker = new maplibregl.Marker({
       element,
@@ -228,7 +232,7 @@
       }
       const current = liveMarkers.get(key);
       if (current) current.marker.setLngLat(position);
-      else addLiveMarker(key, bus._agency, position);
+      else addLiveMarker(key, bus._agency, position, liveConfig.route);
     }
     scheduleLiveAnimation();
   }

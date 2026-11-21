@@ -7,6 +7,51 @@ const context = { window: {} };
 runInNewContext(readFileSync(`${__dirname}/map-live-buses.js`, 'utf8'), context);
 const { advancedProgress, interpolatePosition } = context.window.hkMapLiveBuses;
 
+function renderLiveMarker(routeNumber, agency = 'ctb') {
+  const source = readFileSync(`${__dirname}/map.js`, 'utf8');
+  const start = source.indexOf('  function addLiveMarker(');
+  const end = source.indexOf('  function updateLiveBusPositions(', start);
+  const markers = new Map();
+  const createElement = (tagName) => ({
+    tagName,
+    children: [],
+    style: { setProperty() {} },
+    appendChild(child) { this.children.push(child); },
+    append(...children) { this.children.push(...children); },
+  });
+  const sandbox = {
+    document: { createElement },
+    markerIcons: { liveBus: 'bus.svg' },
+    map: {},
+    liveMarkers: markers,
+    maplibregl: { Marker: class {
+      setLngLat() { return this; }
+      addTo() { return this; }
+    } },
+  };
+  runInNewContext(`${source.slice(start, end)}; this.render = addLiveMarker;`, sandbox);
+  sandbox.render('bus', agency, [114.1, 22.3], routeNumber);
+  return markers.get('bus').element.children[1];
+}
+
+test('live marker displays route number safely in operator colour', () => {
+  for (const route of ['1A', 'A123', '<img src=x>']) {
+    const badge = renderLiveMarker(route);
+    assert.equal(badge.textContent, route);
+    assert.equal(badge.children.length, 0);
+    assert.equal(badge.style.backgroundColor, '#0053B9');
+  }
+  assert.equal(renderLiveMarker('1A', 'kmb').style.backgroundColor, '#EF4444');
+});
+
+test('live marker falls back to bus icon for missing or empty route numbers', () => {
+  for (const route of [undefined, null, '']) {
+    const badge = renderLiveMarker(route);
+    assert.equal(badge.children[0].tagName, 'img');
+    assert.equal(badge.children[0].src, 'bus.svg');
+  }
+});
+
 const sampleBus = {
   id: 'uuid',
   route: '1A',

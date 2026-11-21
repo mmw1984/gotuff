@@ -757,8 +757,8 @@ button:disabled {
 
 .live-bus-marker {
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
   pointer-events: none;
 }
 
@@ -779,7 +779,10 @@ button:disabled {
   align-items: center;
   justify-content: center;
   border: 2px solid #fff;
-  border-radius: 9px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
   box-shadow: 0 2px 7px rgba(18, 32, 34, 0.28);
 }
 
@@ -1160,10 +1163,17 @@ button:disabled {
   font-style: italic;
 }
 
+.route-operator-logo {
+  height: 24px;
+  width: auto;
+  align-self: flex-start;
+  object-fit: contain;
+}
+
 .route-map-label strong {
   font-size: 67px;
-  font-weight: 900;
-  letter-spacing: -0.06em;
+  font-weight: 700;
+  letter-spacing: -0.03em;
   line-height: 0.98;
 }
 
