@@ -358,6 +358,8 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
 
 const INDEX_CONCURRENCY: usize = 12;
 const ETA_CONCURRENCY: usize = 6;
+// Cold CTB/GMB indexes retain completed stop requests across cancellation for later refreshes.
+const OPERATOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Clone)]
 struct Service {
@@ -607,7 +609,7 @@ async fn operator_timeout<T>(
     name: &str,
     future: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    with_timeout(name, std::time::Duration::from_secs(180), future).await
+    with_timeout(name, OPERATOR_TIMEOUT, future).await
 }
 
 async fn with_timeout<T>(
