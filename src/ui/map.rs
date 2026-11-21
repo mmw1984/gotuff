@@ -41,7 +41,6 @@ pub fn MapView(on_event: EventHandler<MapEvent>) -> Element {
     use_future(move || async move {
         let marker_icons = serde_json::json!({
             "stopDot": asset!("/assets/icons/stop-dot.svg").to_string(),
-            "busStop": asset!("/assets/icons/bus-stop.svg").to_string(),
             "liveBus": asset!("/assets/icons/chip-bus.svg").to_string(),
             "userLocation": asset!("/assets/icons/user-location.svg").to_string(),
         });

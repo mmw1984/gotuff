@@ -1804,6 +1804,8 @@ fn RouteDetail(
                             ))
                     {
                         stop.distance_along = Some(distance);
+                        (stop.lat, stop.lon) =
+                            api::shape::point_at_distance(&shape, &distances, distance);
                     }
                     map::set_route(&coordinates, &colour);
                     map::set_stops(&map_stops);

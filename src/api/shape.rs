@@ -754,6 +754,18 @@ mod tests {
     }
 
     #[test]
+    fn projected_stop_coordinate_lies_on_route_instead_of_roadside() {
+        let shape = vec![(22.3, 114.1), (22.3, 114.2)];
+        let distances = cumulative_distances(&shape);
+        let stops = [(22.3001, 114.15)];
+        let along = project_stops_onto_shape(&shape, &distances, &stops);
+        let point = point_at_distance(&shape, &distances, along[0]);
+        assert_close(point.0, 22.3, 1e-9);
+        assert_close(point.1, 114.15, 1e-7);
+        assert!(haversine_m(stops[0], point) > 10.0);
+    }
+
+    #[test]
     fn parses_kmb_1_outbound_fixture_into_one_polyline() {
         let shape = kmb_1_shape();
         assert_eq!(shape.len(), 367);

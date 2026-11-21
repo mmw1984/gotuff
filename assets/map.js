@@ -210,16 +210,26 @@
     element.style.width = "24px";
     element.style.height = "36px";
     element.style.cursor = "pointer";
-    element.className = "map-pin-pop";
-    element.style.backgroundColor = routeColour;
-    element.style.webkitMask =
-      `url("${markerIcons.busStop}") center / contain no-repeat`;
-    element.style.mask =
-      `url("${markerIcons.busStop}") center / contain no-repeat`;
+    element.style.color = routeColour;
+    const sign = document.createElement("div");
+    sign.className = "map-pin-pop";
+    sign.style.height = "36px";
+    sign.style.transformOrigin = "bottom center";
+    sign.innerHTML =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 36" width="24" height="36" aria-hidden="true">' +
+      '<path d="M12 18V36" stroke="white" stroke-width="5"/>' +
+      '<path d="M12 18V36" stroke="currentColor" stroke-width="3"/>' +
+      '<rect x="1" y="1" width="22" height="23" rx="4" fill="currentColor" stroke="white" stroke-width="2"/>' +
+      '<rect x="6" y="5" width="12" height="14" rx="2" fill="white"/>' +
+      '<path d="M8 8H16V13H8Z" fill="currentColor"/>' +
+      '<path d="M8 18V21M16 18V21" stroke="white" stroke-width="2"/>' +
+      '<path d="M8 16H10M14 16H16" stroke="currentColor" stroke-width="2"/>' +
+      '</svg>';
+    element.appendChild(sign);
     selectedMarker = new maplibregl.Marker({
       element,
       anchor: "bottom",
-      offset: [0, 1],
+      offset: [0, 0],
     })
       .setLngLat(feature.geometry.coordinates)
       .addTo(map);
