@@ -19,4 +19,7 @@ chrono = { version = "0.4", features = ["serde", "clock"] }
 urlencoding = "2"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
+lto = "thin"
+# Dioxus catches component panics to render its error boundary.
+panic = "unwind"
