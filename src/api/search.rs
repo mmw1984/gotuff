@@ -8,7 +8,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use futures_timer::Delay;
 use serde::Deserialize;
 
-use super::{ctb, get_response, kmb, mtr};
+use super::{ctb, get_response_with, kmb, mtr};
 
 const CATALOG: &str = "https://data.hkbus.app/routeFareList.min.json";
 const CATALOG_MIRROR: &str = "https://hkbus.github.io/hk-bus-crawling/routeFareList.min.json";
@@ -334,7 +334,7 @@ async fn fetch_routes() -> Result<Vec<SearchRoute>, String> {
 }
 
 async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    get_response(client, url)
+    get_response_with(client, url)
         .await?
         .text()
         .await
@@ -343,7 +343,7 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, Strin
 
 async fn fetch_catalog(client: &reqwest::Client) -> Result<Catalog, String> {
     async fn fetch(client: &reqwest::Client, url: &str) -> Result<Catalog, String> {
-        get_response(client, url)
+        get_response_with(client, url)
             .await?
             .json()
             .await

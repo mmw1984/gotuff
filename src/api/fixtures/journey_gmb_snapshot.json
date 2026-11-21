@@ -1,0 +1,33 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {"type": "Point", "coordinates": [114.17, 22.30]},
+      "properties": {
+        "district": "HKI",
+        "routeId": 2000001,
+        "routeSeq": 2,
+        "routeNameE": "12A",
+        "stopId": 20000001,
+        "stopSeq": 2,
+        "stopNameC": "總站",
+        "stopNameE": "Terminus"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {"type": "Point", "coordinates": [114.17, 22.32]},
+      "properties": {
+        "district": "HKI",
+        "routeId": 2000001,
+        "routeSeq": 2,
+        "routeNameE": "12A",
+        "stopId": 20000002,
+        "stopSeq": 1,
+        "stopNameC": "車站",
+        "stopNameE": "Station"
+      }
+    }
+  ]
+}

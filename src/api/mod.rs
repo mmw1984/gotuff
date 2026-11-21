@@ -4,9 +4,13 @@ use serde::{Deserialize, Deserializer};
 
 pub mod ctb;
 pub mod gmb;
+// The planner is exposed for future callers. The app does not have a journey UI yet.
+#[allow(dead_code)]
+pub mod journey;
 pub mod kmb;
 pub mod lrt;
 pub mod mtr;
+pub mod nearby;
 // The search UI is integrated in a separate change.
 #[allow(dead_code)]
 pub mod search;
@@ -66,14 +70,23 @@ pub struct DataResponse<T> {
 }
 
 pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
-    get_response(&reqwest::Client::new(), url)
+    get_response(url)
         .await?
         .json()
         .await
         .map_err(|error| format!("資料格式錯誤：{error}"))
 }
 
-async fn get_response(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+async fn get_response(url: &str) -> Result<reqwest::Response, String> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
+    get_response_with(&CLIENT, url).await
+}
+
+async fn get_response_with(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<reqwest::Response, String> {
     let response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, "HKTransit/0.1 (DATA.GOV.HK)")
