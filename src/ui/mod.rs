@@ -367,16 +367,20 @@ fn BusDetail(route: BusRoute, favourites: Signal<Vec<Favourite>>) -> Element {
                     Company::Kmb => kmb::stop_eta(&stop.stop, &route.route, &route.service_type)
                         .await
                         .map(|items| {
-                            items
+                            api::filter_direction(items, &route.direction, |eta| {
+                                eta.dir.as_deref()
+                            })
                                 .into_iter()
                                 .filter_map(|eta| {
                                     eta.eta.map(|time| (time, eta.rmk_tc.unwrap_or_default()))
                                 })
                                 .take(3)
                                 .collect()
-                        }),
+                    }),
                     Company::Ctb => ctb::etas(&stop.stop, &route.route).await.map(|items| {
-                        items
+                        api::filter_direction(items, &route.direction, |eta| {
+                            eta.dir.as_deref()
+                        })
                             .into_iter()
                             .filter_map(|eta| {
                                 eta.eta.map(|time| (time, eta.rmk_tc.unwrap_or_default()))
@@ -1097,6 +1101,7 @@ fn FavouriteCard(
                 Favourite::Bus {
                     route,
                     company,
+                    direction,
                     service_type,
                     stop_id,
                     ..
@@ -1105,7 +1110,9 @@ fn FavouriteCard(
                         kmb::stop_eta(&stop_id, &route, &service_type)
                             .await
                             .map(|items| {
-                                items
+                                api::filter_direction(items, &direction, |eta| {
+                                    eta.dir.as_deref()
+                                })
                                     .into_iter()
                                     .filter_map(|eta| {
                                         eta.eta.map(|time| {
@@ -1120,7 +1127,9 @@ fn FavouriteCard(
                             })
                     } else {
                         ctb::etas(&stop_id, &route).await.map(|items| {
-                            items
+                            api::filter_direction(items, &direction, |eta| {
+                                eta.dir.as_deref()
+                            })
                                 .into_iter()
                                 .filter_map(|eta| {
                                     eta.eta.map(|time| {

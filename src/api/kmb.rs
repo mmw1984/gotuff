@@ -41,6 +41,8 @@ pub struct Eta {
     #[serde(default)]
     pub eta: Option<String>,
     #[serde(default)]
+    pub dir: Option<String>,
+    #[serde(default)]
     pub eta_seq: Option<u32>,
     #[serde(default)]
     pub rmk_tc: Option<String>,

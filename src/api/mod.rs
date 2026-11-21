@@ -42,6 +42,21 @@ where
     }
 }
 
+pub fn filter_direction<T, F>(items: Vec<T>, direction: &str, get_direction: F) -> Vec<T>
+where
+    F: for<'a> Fn(&'a T) -> Option<&'a str>,
+{
+    let expected = match direction {
+        "outbound" => "O",
+        "inbound" => "I",
+        direction => direction,
+    };
+    items
+        .into_iter()
+        .filter(|item| get_direction(item) == Some(expected))
+        .collect()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct DataResponse<T> {
     pub data: T,
@@ -130,5 +145,23 @@ mod tests {
     #[test]
     fn missing_eta_has_fallback() {
         assert_eq!(eta_label(None), "暫時未有資料");
+    }
+
+    #[test]
+    fn filters_citybus_etas_by_direction() {
+        let response: DataResponse<Vec<ctb::Eta>> = serde_json::from_str(include_str!(
+            "fixtures/ctb_eta_route_1_stop_001027_both_directions.json"
+        ))
+        .unwrap();
+
+        let inbound = filter_direction(response.data.clone(), "inbound", |eta| {
+            eta.dir.as_deref()
+        });
+        let outbound = filter_direction(response.data, "O", |eta| eta.dir.as_deref());
+
+        assert_eq!(inbound.len(), 3);
+        assert!(inbound.iter().all(|eta| eta.dir.as_deref() == Some("I")));
+        assert_eq!(outbound.len(), 3);
+        assert!(outbound.iter().all(|eta| eta.dir.as_deref() == Some("O")));
     }
 }
