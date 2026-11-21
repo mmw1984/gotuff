@@ -13,7 +13,7 @@
 </head>
 <body><main>
 <section id="icons-section">
-<h1>Transit icon study</h1><p>Original vector drawings · 24 px & 64 px · green / grey inline currentColor samples</p>
+<h1>Transit icon study</h1><p>56 original vector drawings · 24 px & 64 px · green / grey inline currentColor samples</p>
 <div class="grid" id="grid"></div>
 <div class="mock" id="mock">
 <div class="chips"><span class="chip"><img src="chip-bus.svg" alt="">巴士</span><span class="chip"><img src="chip-mtr.svg" alt="">地鐵</span><span class="chip"><img src="chip-minibus.svg" alt="">綠van</span><span class="chip"><img src="chip-lightrail.svg" alt="">輕鐵</span></div>
@@ -25,7 +25,7 @@
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="../map-style.js"></script>
 <script>
-const names = ['bookmark','search','home-add','locate','close','back','keyboard','backspace','circular','arrow-circle','swap','live','bus-stop','stop-dot','chip-bus','chip-mtr','chip-minibus','chip-lightrail','user-location'];
+const names = ['arrow-circle','back','backspace','battery','bell','bookmark','bookmark-outline','bus-stop','calendar','chevron-down','chevron-left','chevron-right','chevron-up','chip-bus','chip-lightrail','chip-minibus','chip-mtr','circular','clock','close','compass','copy','ferry','filter','globe','home-add','info','keyboard','layers','list','live','locate','locate-outline','map','mappin-and-ellipse','minus','moon','person','pin','plus','qr','refresh','search','settings','share','stop-dot','sun','swap','timeline','tram','transfer','user-location','walk','warning','wifi-off','xmark'];
 window.iconsReady = Promise.all(names.map(async name => {
   const tile = document.createElement('div');
   tile.className = 'tile';
