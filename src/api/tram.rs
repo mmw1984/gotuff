@@ -106,18 +106,17 @@ pub async fn upcoming_departures(
             .map(|(_, rows)| rows.clone())
     };
     let mut mobile = mobile_departures(stop_code, direction).await;
+    let mut received_at = Instant::now();
     if let Err(MobileError::Rejected(error)) = &mobile {
         return Err(error.clone());
     }
     if let Ok(rows) = &mut mobile {
-        if !rows.is_empty() {
-            if let Ok(stops) = stops().await {
-                populate_destination_tc(rows, &stops);
-            }
-        }
+        populate_cached_destination_tc(rows, &STOPS);
     }
     let legacy = if mobile.is_err() {
-        legacy_departures(stop_code).await
+        let legacy = legacy_departures(stop_code).await;
+        received_at = Instant::now();
+        legacy
     } else {
         Ok(Vec::new())
     };
@@ -126,9 +125,17 @@ pub async fn upcoming_departures(
         ETAS.lock()
             .await
             .get_or_insert_with(EtaCache::default)
-            .insert(stop_code, direction, Instant::now(), rows.clone());
+            .insert(stop_code, direction, received_at, rows.clone());
     }
     Ok(rows)
+}
+
+fn populate_cached_destination_tc(rows: &mut [Departure], cache: &Mutex<Option<Arc<Vec<Stop>>>>) {
+    if let Some(cache) = cache.try_lock() {
+        if let Some(stops) = &*cache {
+            populate_destination_tc(rows, stops);
+        }
+    }
 }
 
 fn populate_destination_tc(rows: &mut [Departure], stops: &[Stop]) {
@@ -537,6 +544,27 @@ mod tests {
         populate_destination_tc(&mut unknown, &[]);
         assert_eq!(unknown[0].destination_tc, unknown[0].destination_en);
         populate_destination_tc(&mut [], &stops);
+    }
+
+    #[test]
+    fn cold_or_busy_metadata_cache_does_not_block_predictions() {
+        let cache = Mutex::new(None);
+        let mut rows = actual();
+        populate_cached_destination_tc(&mut rows, &cache);
+        assert_eq!(rows[0].destination_tc, rows[0].destination_en);
+        let mut guard = cache.try_lock().unwrap();
+        *guard = Some(Arc::new(vec![Stop {
+            code: "WST".to_owned(),
+            name_en: "Shek Tong Tsui".to_owned(),
+            name_tc: "石塘咀總站".to_owned(),
+            lat: 22.0,
+            lon: 114.0,
+        }]));
+        populate_cached_destination_tc(&mut rows, &cache);
+        assert_eq!(rows[0].destination_tc, rows[0].destination_en);
+        drop(guard);
+        populate_cached_destination_tc(&mut rows, &cache);
+        assert_eq!(rows[0].destination_tc, "石塘咀總站");
     }
 
     #[test]
