@@ -14,6 +14,9 @@ pub mod nearby;
 // The search UI is integrated in a separate change.
 #[allow(dead_code)]
 pub mod search;
+// Consumed by the route map, which lands separately.
+#[allow(dead_code)]
+pub mod shape;
 
 pub type EtaView = (String, String);
 
