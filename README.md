@@ -4,12 +4,13 @@
 
 ## 功能
 
-- 巴士路線搜尋（九巴、城巴）、路線方向及站點清單、站點即時 ETA 和收藏
-- 專線小巴按港島、九龍、新界搜尋路線，查看方向、站點和 ETA
-- 港鐵路線／車站搜尋、上下行列車時間及月台
-- 輕鐵車站搜尋、月台及路線到站資料
-- 收藏巴士、小巴、港鐵和輕鐵車站；使用 WebView `localStorage` 保存
-- 以官方公開交通資料 API 為資料來源，沒有使用私人 API
+- 全螢幕香港地圖及巴士、地鐵、綠van、輕鐵模式切換
+- 搜尋九巴、城巴及港島／九龍／新界專線小巴路線
+- 路線地圖、站點清單、方向切換、即時 ETA 和轉乘路線
+- 港鐵及輕鐵地圖車站、列車／月台到站時間
+- 收藏巴士站、小巴站、港鐵及輕鐵車站；使用 WebView `localStorage` 保存
+- 使用 DATA.GOV.HK 公開交通資料 API 和原創設計，沒有使用私人 API 或第三方品牌素材
+- MapLibre GL JS 地圖及 OpenFreeMap Liberty 底圖，保留地圖署名
 
 ## 資料來源
 
@@ -18,6 +19,12 @@
 - [DATA.GOV.HK 專線小巴資料](https://data.gov.hk/)
 - [DATA.GOV.HK 港鐵及輕鐵實時資訊](https://data.gov.hk/)
 - `data/` 內的官方港鐵／輕鐵路線和車站 CSV
+- 港鐵及輕鐵車站座標來自 Wikidata（CC0）及 OpenStreetMap contributors（ODbL）
+- OpenFreeMap 底圖使用 OpenStreetMap contributors 資料（ODbL）；MapLibre GL JS 以 MapLibre 開源授權發佈
+
+## 字型
+
+介面使用 Geist 及 Glow Sans TC Normal 字型，兩者均以 SIL Open Font License 1.1 發佈；授權文本見 `assets/fonts/`。
 
 ## Android
 
