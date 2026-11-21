@@ -372,40 +372,79 @@ struct Service {
 
 #[derive(Default)]
 struct StopIndex {
-    services: Option<Vec<Service>>,
+    regions: BTreeMap<String, Vec<gmb::RouteSummary>>,
+    services: BTreeMap<(String, String), Vec<Service>>,
+    citybus_routes_loaded: bool,
     stops: BTreeMap<String, NearbyStop>,
 }
 
 static CTB_INDEX: LazyLock<Mutex<StopIndex>> = LazyLock::new(|| Mutex::new(StopIndex::default()));
 static GMB_INDEX: LazyLock<Mutex<StopIndex>> = LazyLock::new(|| Mutex::new(StopIndex::default()));
 
-async fn discover_services(minibus: bool) -> Result<Vec<Service>, String> {
-    let mut services = Vec::new();
+async fn complete_missing<K, V, F, Fut>(
+    cache: &mut BTreeMap<K, V>,
+    keys: Vec<K>,
+    fetch: F,
+) -> Result<(), String>
+where
+    K: Ord + Clone,
+    F: Fn(K) -> Fut,
+    Fut: std::future::Future<Output = Result<V, String>>,
+{
+    let missing: Vec<_> = keys
+        .into_iter()
+        .filter(|key| !cache.contains_key(key))
+        .collect();
+    let mut pending = stream::iter(missing.into_iter().map(|key| {
+        let future = fetch(key.clone());
+        async move { (key, future.await) }
+    }))
+    .buffer_unordered(INDEX_CONCURRENCY);
+    while let Some((key, result)) = pending.next().await {
+        cache.insert(key, result?);
+    }
+    Ok(())
+}
+
+async fn discover_services(cache: &mut StopIndex, minibus: bool) -> Result<(), String> {
     if minibus {
-        let mut summaries = Vec::new();
-        for region in ["HKI", "KLN", "NT"] {
-            summaries.extend(gmb::routes(region).await?);
-        }
-        let mut pending =
-            stream::iter(summaries.into_iter().map(|summary| async move {
-                gmb::route(&summary.region, &summary.route_code).await
-            }))
-            .buffer_unordered(INDEX_CONCURRENCY);
-        while let Some(result) = pending.next().await {
-            for variant in result? {
-                for direction in variant.directions {
-                    services.push(Service {
-                        route: variant.route_code.clone(),
-                        id: variant.route_id.clone(),
-                        direction: direction.route_seq,
-                        destination: direction.dest_tc,
-                        stops: None,
-                    });
-                }
-            }
-        }
-    } else {
+        complete_missing(
+            &mut cache.regions,
+            ["HKI", "KLN", "NT"].map(String::from).to_vec(),
+            |region| async move { gmb::routes(&region).await },
+        )
+        .await?;
+        let keys = cache
+            .regions
+            .values()
+            .flatten()
+            .map(|summary| (summary.region.clone(), summary.route_code.clone()))
+            .collect();
+        complete_missing(&mut cache.services, keys, |(region, code)| async move {
+            let variants = gmb::route(&region, &code).await?;
+            Ok(variants
+                .into_iter()
+                .flat_map(|variant| {
+                    variant
+                        .directions
+                        .into_iter()
+                        .map(move |direction| Service {
+                            route: variant.route_code.clone(),
+                            id: variant.route_id.clone(),
+                            direction: direction.route_seq,
+                            destination: direction.dest_tc,
+                            stops: None,
+                        })
+                })
+                .collect())
+        })
+        .await?;
+    } else if !cache.citybus_routes_loaded {
         for route in ctb::routes().await? {
+            let services = cache
+                .services
+                .entry(("CTB".into(), route.route.clone()))
+                .or_default();
             for (direction, destination) in
                 [("outbound", route.dest_tc), ("inbound", route.orig_tc)]
             {
@@ -418,43 +457,46 @@ async fn discover_services(minibus: bool) -> Result<Vec<Service>, String> {
                 });
             }
         }
+        cache.citybus_routes_loaded = true;
     }
-    Ok(services)
+    Ok(())
 }
 
 async fn road_index(minibus: bool) -> Result<(Vec<NearbyStop>, Vec<Service>), String> {
     let mut cache = if minibus { &GMB_INDEX } else { &CTB_INDEX }.lock().await;
-    if cache.services.is_none() {
-        cache.services = Some(discover_services(minibus).await?);
-    }
+    discover_services(&mut cache, minibus).await?;
     // Completed requests survive cancellation, so a cold-index timeout can resume on retry.
-    let services = cache.services.as_mut().unwrap();
-    let mut pending = stream::iter(services.iter_mut().filter(|s| s.stops.is_none()).map(
-        |service| async move {
-            let stops = if minibus {
-                gmb::route_stops(&service.id, &service.direction)
-                    .await?
-                    .into_iter()
-                    .map(|stop| (stop.stop_id, stop.name_tc))
-                    .collect()
-            } else {
-                ctb::route_stops(&service.route, &service.direction)
-                    .await?
-                    .into_iter()
-                    .map(|stop| (stop.stop, stop.name_tc))
-                    .collect()
-            };
-            service.stops = Some(stops);
-            Ok::<_, String>(())
-        },
-    ))
+    let services = &mut cache.services;
+    let mut pending = stream::iter(
+        services
+            .values_mut()
+            .flatten()
+            .filter(|s| s.stops.is_none())
+            .map(|service| async move {
+                let stops = if minibus {
+                    gmb::route_stops(&service.id, &service.direction)
+                        .await?
+                        .into_iter()
+                        .map(|stop| (stop.stop_id, stop.name_tc))
+                        .collect()
+                } else {
+                    ctb::route_stops(&service.route, &service.direction)
+                        .await?
+                        .into_iter()
+                        .map(|stop| (stop.stop, stop.name_tc))
+                        .collect()
+                };
+                service.stops = Some(stops);
+                Ok::<_, String>(())
+            }),
+    )
     .buffer_unordered(INDEX_CONCURRENCY);
     while let Some(result) = pending.next().await {
         result?;
     }
     drop(pending);
     let mut missing = BTreeMap::new();
-    for service in cache.services.as_ref().unwrap() {
+    for service in cache.services.values().flatten() {
         for (id, name) in service.stops.iter().flatten() {
             if !cache.stops.contains_key(id) {
                 missing.insert(id.clone(), name.clone());
@@ -488,7 +530,7 @@ async fn road_index(minibus: bool) -> Result<(Vec<NearbyStop>, Vec<Service>), St
     }
     Ok((
         cache.stops.values().cloned().collect(),
-        cache.services.as_ref().unwrap().clone(),
+        cache.services.values().flatten().cloned().collect(),
     ))
 }
 
@@ -706,6 +748,54 @@ pub async fn nearby_departures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_keeps_completed_requests_and_retries_only_missing_entries() {
+        futures::executor::block_on(async {
+            let mut cache = BTreeMap::new();
+            let result = with_timeout(
+                "discovery",
+                std::time::Duration::from_millis(1),
+                complete_missing(&mut cache, vec![1, 2], |key| async move {
+                    if key == 1 {
+                        Ok(vec!["completed"])
+                    } else {
+                        futures::future::pending().await
+                    }
+                }),
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(cache.get(&1), Some(&vec!["completed"]));
+            assert!(!cache.contains_key(&2));
+
+            let calls = std::cell::RefCell::new(Vec::new());
+            let result = complete_missing(&mut cache, vec![1, 2], |key| {
+                calls.borrow_mut().push(key);
+                futures::future::ready(Err("offline".into()))
+            })
+            .await;
+            assert_eq!(result.unwrap_err(), "offline");
+            assert_eq!(*calls.borrow(), vec![2]);
+            assert!(!cache.contains_key(&2));
+
+            complete_missing(&mut cache, vec![1, 2], |key| {
+                calls.borrow_mut().push(key);
+                futures::future::ready(Ok(Vec::new()))
+            })
+            .await
+            .unwrap();
+            assert_eq!(*calls.borrow(), vec![2, 2]);
+            assert_eq!(cache.get(&2), Some(&Vec::new()));
+            complete_missing(&mut cache, vec![1, 2], |_| {
+                panic!("completed discovery must not be fetched again");
+                #[allow(unreachable_code)]
+                futures::future::ready(Ok(Vec::new()))
+            })
+            .await
+            .unwrap();
+        });
+    }
 
     fn citybus_rows(distance: f64) -> Vec<NearbyDeparture> {
         let stop: DataResponse<NearbyStop> =
