@@ -391,7 +391,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 0 0 calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 94px);
+  padding: 0;
   border-radius: var(--nearby-sheet-radius) var(--nearby-sheet-radius) 0 0;
   background: #fff;
   box-shadow: 0 -3px 18px rgba(19, 33, 35, 0.1);
@@ -406,6 +406,47 @@ button:disabled {
 .home-overlay.sheet-expanded .mode-chips {
   top: calc(17vh - 23px);
   z-index: 6;
+}
+
+.home-page,
+.home-overlay,
+.home-actions {
+  background: transparent;
+}
+
+.home-overlay::before,
+.home-overlay::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: calc(170px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
+  pointer-events: none;
+}
+
+.home-overlay::before {
+  z-index: 18;
+  -webkit-backdrop-filter: blur(6px) saturate(0);
+  backdrop-filter: blur(6px) saturate(0);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 55%);
+  mask-image: linear-gradient(to bottom, transparent, #000 55%);
+}
+
+.home-overlay::after {
+  z-index: 19;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.18));
+  -webkit-backdrop-filter: blur(18px) saturate(0);
+  backdrop-filter: blur(18px) saturate(0);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 25%, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 25%, #000 100%);
+}
+
+.home-actions .round-action,
+.home-actions .search-pill {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(247, 247, 247, 0.38));
+  -webkit-backdrop-filter: blur(12px) saturate(0);
+  backdrop-filter: blur(12px) saturate(0);
 }
 
 .nearby-sheet-handle {
@@ -450,7 +491,8 @@ button:disabled {
   flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-bottom: 8px;
+  padding-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 118px);
+  scroll-padding-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 118px);
   scrollbar-width: none;
 }
 
