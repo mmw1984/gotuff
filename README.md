@@ -19,6 +19,7 @@
 - [DATA.GOV.HK 專線小巴資料](https://data.gov.hk/)
 - [DATA.GOV.HK 港鐵及輕鐵實時資訊](https://data.gov.hk/)
 - `data/` 內的官方港鐵／輕鐵路線和車站 CSV
+- 離線巴士及小巴路線資料來自 DATA.GOV.HK（香港特別行政區政府運輸署）、九巴／龍運及城巴的公開資料，城巴路線站序由 [HK Bus Crawling@2021](https://github.com/hkbus/hk-bus-crawling) 彙整。執行 `python3 .github/scripts/update-route-snapshot.py` 可更新隨程式附送的資料；到站時間仍由各營辦商即時提供。
 - 港鐵及輕鐵車站座標來自 Wikidata（CC0）及 OpenStreetMap contributors（ODbL）
 - OpenFreeMap 底圖使用 OpenStreetMap contributors 資料（ODbL）；MapLibre GL JS 以 MapLibre 開源授權發佈
 

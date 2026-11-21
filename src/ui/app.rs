@@ -1,17 +1,18 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
 
 use dioxus::core::Task;
 use dioxus::prelude::*;
-use futures::future::join_all;
+use futures::{stream, StreamExt};
 use futures_timer::Delay;
 
 use crate::{
-    api::{self, ctb, gmb, kmb, lrt, mtr},
+    api::{self, catalog, ctb, gmb, kmb, lrt, mtr},
     haptics::{haptic, Haptic},
+    i18n::Lang,
     live_update,
     store::{self, Favourite},
 };
@@ -176,7 +177,7 @@ fn search_entries(
     query: &str,
     mode: SearchMode,
     routes: &[api::search::SearchRoute],
-    gmb_summaries: &[gmb::RouteSummary],
+    route_prefix: bool,
 ) -> Vec<SearchEntry> {
     let current = query.trim().to_uppercase();
     if current.is_empty() {
@@ -214,13 +215,24 @@ fn search_entries(
         }
     };
 
-    let mut matching_minibuses = HashSet::new();
-    for route in api::search::search_routes(routes, &current) {
+    let matches = if route_prefix {
+        routes
+            .iter()
+            .filter(|row| row.route.starts_with(&current))
+            .collect()
+    } else {
+        api::search::search_routes(routes, &current)
+    };
+    for route in matches {
         match route.operator {
-            "KMB" if mode != SearchMode::Minibus => {
+            "KMB" | "LWB" | "CTB" if mode != SearchMode::Minibus => {
                 insert_bus(BusRoute {
                     route: route.route.clone(),
-                    company: BusCompany::Kmb,
+                    company: if route.operator == "CTB" {
+                        BusCompany::Ctb
+                    } else {
+                        BusCompany::Kmb
+                    },
                     direction: route.direction.clone(),
                     service_type: route.service_type.clone(),
                     origin: route.origin.clone(),
@@ -228,62 +240,20 @@ fn search_entries(
                     origin_en: route.origin_en.clone(),
                     destination_en: route.destination_en.clone(),
                 });
-                if route.joint_operator == Some("CTB") {
-                    if let Some(direction) = route.joint_direction.clone() {
-                        insert_bus(BusRoute {
-                            route: route.route.clone(),
-                            company: BusCompany::Ctb,
-                            direction,
-                            service_type: route.service_type.clone(),
-                            origin: route.origin.clone(),
-                            destination: route.destination.clone(),
-                            origin_en: route.origin_en.clone(),
-                            destination_en: route.destination_en.clone(),
-                        });
-                    }
-                }
-            }
-            "CTB" if mode != SearchMode::Minibus => {
-                insert_bus(BusRoute {
-                    route: route.route.clone(),
-                    company: BusCompany::Ctb,
-                    direction: route.direction.clone(),
-                    service_type: route.service_type.clone(),
-                    origin: route.origin.clone(),
-                    destination: route.destination.clone(),
-                    origin_en: route.origin_en.clone(),
-                    destination_en: route.destination_en.clone(),
-                });
-                if route.joint_operator == Some("KMB") {
-                    if let Some(direction) = route.joint_direction.clone() {
-                        insert_bus(BusRoute {
-                            route: route.route.clone(),
-                            company: BusCompany::Kmb,
-                            direction,
-                            service_type: route.service_type.clone(),
-                            origin: route.origin.clone(),
-                            destination: route.destination.clone(),
-                            origin_en: route.origin_en.clone(),
-                            destination_en: route.destination_en.clone(),
-                        });
-                    }
-                }
             }
             "GMB" if mode != SearchMode::Bus => {
                 if let Some(region) = route.region.as_ref() {
-                    matching_minibuses.insert((region.clone(), route.route.clone()));
+                    let key = (region.clone(), route.route.clone());
+                    minibuses.entry(key).or_insert_with(|| gmb::RouteSummary {
+                        region: region.clone(),
+                        route_code: route.route.clone(),
+                        route_id: String::new(),
+                    });
                 }
             }
             _ => {}
         }
     }
-    for summary in gmb_summaries {
-        let key = (summary.region.clone(), summary.route_code.clone());
-        if mode != SearchMode::Bus && matching_minibuses.contains(&key) {
-            minibuses.insert(key, summary.clone());
-        }
-    }
-
     let mut entries = buses
         .into_values()
         .map(SearchEntry::Bus)
@@ -291,8 +261,7 @@ fn search_entries(
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| {
         left.route_code()
-            .to_uppercase()
-            .cmp(&right.route_code().to_uppercase())
+            .cmp(right.route_code())
             .then_with(|| left.sort_order().cmp(&right.sort_order()))
             .then_with(|| match (left, right) {
                 (SearchEntry::Bus(left), SearchEntry::Bus(right)) => {
@@ -310,19 +279,22 @@ fn valid_route_letters(
     mode: SearchMode,
     routes: &[api::search::SearchRoute],
 ) -> Vec<char> {
-    let filtered = routes
+    let query = query.trim().to_ascii_uppercase();
+    let keys = routes
         .iter()
-        .filter(|route| match route.operator {
-            "KMB" | "CTB" => mode != SearchMode::Minibus,
-            "GMB" => mode != SearchMode::Bus,
-            _ => false,
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    api::search::valid_keypad_keys(&filtered, query)
-        .into_iter()
+        .filter(|row| matches_search_mode(row, mode))
+        .filter_map(|row| row.route.strip_prefix(&query)?.chars().next())
         .filter(char::is_ascii_alphabetic)
-        .collect()
+        .collect::<std::collections::BTreeSet<_>>();
+    keys.into_iter().collect()
+}
+
+fn matches_search_mode(row: &api::search::SearchRoute, mode: SearchMode) -> bool {
+    match row.operator {
+        "KMB" | "LWB" | "CTB" => mode != SearchMode::Minibus,
+        "GMB" => mode != SearchMode::Bus,
+        _ => false,
+    }
 }
 
 fn gmb_options(summary: &gmb::RouteSummary, variants: &[gmb::RouteVariant]) -> Vec<GmbOption> {
@@ -358,13 +330,27 @@ fn gmb_variant_options(
         .collect()
 }
 
-async fn load_gmb_summaries() -> Result<Vec<gmb::RouteSummary>, String> {
-    let (hki, kln, nt) = futures::join!(gmb::routes("HKI"), gmb::routes("KLN"), gmb::routes("NT"));
-    let mut routes = Vec::new();
-    for region in [hki, kln, nt] {
-        routes.extend(region?);
-    }
-    Ok(routes)
+fn bundled_bus_routes() -> Arc<[BusRoute]> {
+    catalog::routes()
+        .iter()
+        .filter_map(|row| {
+            let company = match row.operator {
+                catalog::Operator::Kmb => BusCompany::Kmb,
+                catalog::Operator::Ctb => BusCompany::Ctb,
+                catalog::Operator::Gmb => return None,
+            };
+            Some(BusRoute {
+                route: row.number().to_owned(),
+                company,
+                direction: row.direction.clone(),
+                service_type: row.service_type().to_owned(),
+                origin: row.origin.clone(),
+                destination: row.destination.clone(),
+                origin_en: row.origin_en.clone(),
+                destination_en: row.destination_en.clone(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -375,6 +361,20 @@ struct RouteStop {
     name_en: String,
     lat: Option<f64>,
     lon: Option<f64>,
+}
+
+impl RouteStop {
+    fn name(&self, lang: Lang) -> &str {
+        let name = match lang {
+            Lang::ZhHk => &self.name_tc,
+            Lang::En => &self.name_en,
+        };
+        if name.trim().is_empty() {
+            &self.id
+        } else {
+            name
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,16 +397,13 @@ pub fn App() -> Element {
             HomeMode::Lrt,
         ])
     });
-    let mut bus_routes = use_signal(Vec::<BusRoute>::new);
-    let mut all_kmb_routes = use_signal(Vec::<BusRoute>::new);
-    let mut search_routes =
-        use_signal(|| None::<Result<std::sync::Arc<[api::search::SearchRoute]>, String>>);
-    let mut search_retry = use_signal(|| 0_u64);
-    let mut gmb_routes = use_signal(|| None::<Result<Vec<gmb::RouteSummary>, String>>);
+    let bus_routes = use_signal(bundled_bus_routes);
+    let search_routes = use_signal(api::search::bundled_index);
+    let mut language = use_signal(Lang::default);
     let gmb_detail_cache = use_signal(GmbDetailCache::new);
     let gmb_loading = use_signal(HashSet::<GmbKey>::new);
-    let mut mtr_lines = use_signal(Vec::<mtr::Line>::new);
-    let mut lrt_stations = use_signal(Vec::<lrt::Station>::new);
+    let mtr_lines = use_signal(|| mtr::lines().unwrap_or_default());
+    let lrt_stations = use_signal(|| lrt::stations().unwrap_or_default());
     let mut favourites = use_signal(Vec::<Favourite>::new);
     let mut favourite_revision = use_signal(|| 0_u64);
     let mut selected_stop = use_signal(|| None::<String>);
@@ -414,91 +411,53 @@ pub fn App() -> Element {
     let mut initial_stop = use_signal(|| None::<String>);
     let mut current_location = use_signal(|| (22.2976_f64, 114.1722_f64));
     let mut geolocation_available = use_signal(|| false);
-    let nearby_rows = use_signal(|| None::<Result<Vec<api::nearby::NearbyDeparture>, String>>);
+    let nearby_rows = use_signal(Vec::<api::nearby::NearbyDeparture>::new);
     let mut nearby_refresh_task = use_signal(|| None::<Task>);
     let mut nearby_retry = use_signal(|| 0_u64);
     let mut nearby_sheet_expanded = use_signal(|| false);
     let show_splash = use_signal(|| true);
     let splash_fading = use_signal(|| false);
     let main_css_ready = use_signal(|| false);
-    let maplibre_css_ready = use_signal(|| false);
-    let mut first_map_load = use_signal(|| false);
 
-    use_effect(move || {
-        let _attempt = search_retry();
-        let mut search_routes = search_routes;
-        spawn(async move {
-            search_routes.set(Some(api::search::route_index().await));
-        });
+    use_future(|| async move {
+        let mut evaluation = document::eval(
+            r#"
+                document.addEventListener("scroll", (event) => {
+                    const row = event.target;
+                    if (!row.matches?.(".route-eta-row")) return;
+                    const cards = row.querySelectorAll(".route-eta-card");
+                    if (cards.length < 2) return;
+                    const width = cards[0].getBoundingClientRect().width;
+                    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+                    const index = Math.round(row.scrollLeft / Math.max(width + gap, 1));
+                    const previous = row.dataset.hkPagerIndex;
+                    row.dataset.hkPagerIndex = String(index);
+                    if (previous !== undefined && previous !== String(index)) {
+                        dioxus.send({ id: String(index), kind: "eta-page" });
+                    }
+                }, { capture: true, passive: true });
+                await new Promise(() => {});
+            "#,
+        );
+        while let Ok(event) = evaluation.recv::<MapEvent>().await {
+            if event.kind == "eta-page" {
+                haptic(Haptic::Light);
+            }
+        }
     });
 
     use_future(live_update::listen_for_native_unpin);
 
     use_future(move || async move {
-        favourites.set(store::load().await);
-
-        let lines = mtr::lines().unwrap_or_default();
-        mtr_lines.set(lines);
-        let stations = lrt::stations().unwrap_or_default();
-        lrt_stations.set(stations);
-
-        let (kmb_result, ctb_result) = futures::join!(kmb::routes(), ctb::routes());
-        let kmb_data = kmb_result.unwrap_or_default();
-        all_kmb_routes.set(
-            kmb_data
-                .iter()
-                .map(|route| BusRoute {
-                    route: route.route.clone(),
-                    company: BusCompany::Kmb,
-                    direction: route.bound.clone(),
-                    service_type: route.service_type.clone(),
-                    origin: route.orig_tc.clone(),
-                    destination: route.dest_tc.clone(),
-                    origin_en: route.orig_en.clone(),
-                    destination_en: route.dest_en.clone(),
-                })
-                .collect(),
-        );
-        let mut merged = kmb::preferred_routes(&kmb_data)
-            .into_iter()
-            .map(|route| BusRoute {
-                route: route.route,
-                company: BusCompany::Kmb,
-                direction: route.bound,
-                service_type: route.service_type,
-                origin: route.orig_tc,
-                destination: route.dest_tc,
-                origin_en: route.orig_en,
-                destination_en: route.dest_en,
-            })
-            .collect::<Vec<_>>();
-        if let Ok(ctb_data) = ctb_result {
-            let mut seen = HashSet::new();
-            merged.extend(ctb_data.into_iter().filter_map(|route| {
-                let direction = match route.bound.as_str() {
-                    "I" | "inbound" => "I",
-                    _ => "O",
-                };
-                seen.insert((route.route.clone(), direction.to_owned()))
-                    .then_some(BusRoute {
-                        route: route.route,
-                        company: BusCompany::Ctb,
-                        direction: direction.to_owned(),
-                        service_type: String::new(),
-                        origin: route.orig_tc,
-                        destination: route.dest_tc,
-                        origin_en: route.orig_en,
-                        destination_en: route.dest_en,
-                    })
-            }));
-        }
-        merged.sort_by(|a, b| {
-            a.route
-                .cmp(&b.route)
-                .then_with(|| a.company.tag().cmp(b.company.tag()))
-                .then_with(|| a.direction.cmp(&b.direction))
+        let settings = store::STORE.load_settings().await.unwrap_or_default();
+        language.set(match settings.language {
+            store::Language::ZhHk => Lang::ZhHk,
+            store::Language::En => Lang::En,
         });
-        bus_routes.set(merged);
+    });
+
+    use_future(move || async move {
+        favourites.set(store::load().await);
     });
 
     use_future(|| async move {
@@ -533,10 +492,6 @@ pub fn App() -> Element {
         std::future::pending::<()>().await;
     });
 
-    use_future(move || async move {
-        gmb_routes.set(Some(load_gmb_summaries().await));
-    });
-
     use_effect(move || {
         let home_visible = screen() == Screen::Home;
         let (lat, lon) = current_location();
@@ -548,9 +503,19 @@ pub fn App() -> Element {
             return;
         }
         let mut nearby_rows = nearby_rows;
+        let bundled = api::nearby::bundled_departures(lat, lon, 500.0);
+        nearby_rows.set(bundled.clone());
         nearby_refresh_task.set(Some(spawn(async move {
+            let mut batches: [Vec<_>; 5] = Default::default();
             loop {
-                nearby_rows.set(Some(api::nearby::nearby_departures(lat, lon, 500.0).await));
+                let _ = api::nearby::nearby_departures(lat, lon, 500.0, |operator, rows| {
+                    if batches[operator].is_empty() && rows.is_empty() {
+                        return;
+                    }
+                    batches[operator] = rows;
+                    nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
+                })
+                .await;
                 Delay::new(Duration::from_secs(30)).await;
             }
         })));
@@ -564,32 +529,22 @@ pub fn App() -> Element {
     });
 
     use_future(move || async move {
-        Delay::new(Duration::from_secs(4)).await;
+        Delay::new(Duration::from_millis(750)).await;
         dismiss_splash(show_splash, splash_fading);
     });
 
     use_future(move || async move {
         let mut main_css_ready = main_css_ready;
-        let mut maplibre_css_ready = maplibre_css_ready;
         let mut evaluation = document::eval(
             r#"
-                const events = [
-                    ["__hkMainCssReady", "hk-main-css-ready", "main-css-ready"],
-                    ["__hkMapLibreCssReady", "hk-maplibre-css-ready", "maplibre-css-ready"],
-                ];
-                for (const [flag, eventName, kind] of events) {
-                    if (window[flag]) dioxus.send({ id: "", kind });
-                    window.addEventListener(eventName, () => dioxus.send({ id: "", kind }));
-                }
+                const ready = () => dioxus.send({ id: "", kind: "main-css-ready" });
+                if (window.__hkMainCssReady) ready();
+                else window.addEventListener("hk-main-css-ready", ready, { once: true });
                 await new Promise(() => {});
             "#,
         );
-        while let Ok(event) = evaluation.recv::<MapEvent>().await {
-            match event.kind.as_str() {
-                "main-css-ready" => main_css_ready.set(true),
-                "maplibre-css-ready" => maplibre_css_ready.set(true),
-                _ => {}
-            }
+        if evaluation.recv::<MapEvent>().await.is_ok() {
+            main_css_ready.set(true);
         }
     });
 
@@ -723,14 +678,13 @@ pub fn App() -> Element {
     });
 
     use_effect(move || {
-        if main_css_ready() && maplibre_css_ready() && first_map_load() {
+        if main_css_ready() {
             dismiss_splash(show_splash, splash_fading);
         }
     });
 
     let mut last_selected_pin = use_signal(|| None::<String>);
     let on_map_event = move |event: MapEvent| match event.kind.as_str() {
-        "ready" => first_map_load.set(true),
         "near-user" => haptic(Haptic::Soft),
         "map-center" if !geolocation_available() && screen() == Screen::Home => {
             if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
@@ -824,36 +778,8 @@ pub fn App() -> Element {
             match screen() {
                 Screen::Home => {
                     let enabled_modes = home_modes();
-                    let nearby_state = nearby_rows();
-                    let departures = nearby_state
-                        .as_ref()
-                        .and_then(|result| result.as_ref().ok())
-                        .map(|rows| nearby_for_modes(rows, &enabled_modes))
-                        .unwrap_or_default();
-                    let nearby_error = nearby_state
-                        .as_ref()
-                        .and_then(|result| result.as_ref().err())
-                        .cloned();
-                    let nearby_loading = nearby_state.is_none();
-                    let all_kmb = all_kmb_routes();
+                    let departures = nearby_for_modes(&nearby_rows.read(), &enabled_modes);
                     let bus_routes_for_nearby = bus_routes();
-                    let fallback_departures = if nearby_state.as_ref().is_some_and(|state| {
-                        state.as_ref().is_ok_and(|rows| rows.is_empty())
-                    }) {
-                        fallback_nearby_for_modes(
-                            &all_kmb,
-                            &mtr_lines(),
-                            &enabled_modes,
-                            current_location(),
-                        )
-                    } else {
-                        Vec::new()
-                    };
-                    let departures = if departures.is_empty() {
-                        fallback_departures
-                    } else {
-                        departures
-                    };
                     rsx! {
                         div {
                             class: if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
@@ -934,34 +860,19 @@ pub fn App() -> Element {
                                             on_open: move |code| push_navigation(screen, navigation_stack, Screen::TramStop { code }),
                                         }
                                     }
-                                    if let Some(error) = nearby_error {
+                                    if departures.is_empty() && !enabled_modes.contains(&HomeMode::Tram) {
                                         div { class: "nearby-message",
-                                            span { "附近班次暫時未能載入" }
-                                            small { "{error}" }
+                                            span { "附近暫時未有班次" }
                                             button {
                                                 onclick: move |_| nearby_retry.set(nearby_retry() + 1),
                                                 "重試"
                                             }
-                                        }
-                                    } else if nearby_loading {
-                                        for _ in 0..3 {
-                                            div { class: "nearby-skeleton",
-                                                span {}
-                                                span {}
-                                                span {}
-                                            }
-                                        }
-                                    } else if departures.is_empty() {
-                                        div { class: "nearby-message",
-                                            span { "附近暫時未有班次" }
-                                            small { "預設位置尖沙咀，請稍後再試" }
                                         }
                                     }
                                     for departure in departures {
                                         {
                                             let row_key = format!("{:?}", departure.kind);
                                             let row_for_click = departure.clone();
-                                            let all_kmb_for_row = all_kmb.clone();
                                             let bus_routes_for_row = bus_routes_for_nearby.clone();
                                             let row_colour = match &departure.kind {
                                                 api::nearby::DepartureKind::Kmb { .. } => "#e8262a",
@@ -981,16 +892,12 @@ pub fn App() -> Element {
                                                             bound,
                                                             service_type,
                                                         } => {
-                                                            let route = all_kmb_for_row.iter()
-                                                                .find(|candidate| candidate.route == *route
+                                                            let route = bus_routes_for_row.iter()
+                                                                .find(|candidate| candidate.company == BusCompany::Kmb
+                                                                    && candidate.route == *route
                                                                     && candidate.direction == *bound
                                                                     && candidate.service_type == *service_type)
                                                                 .cloned()
-                                                                .or_else(|| bus_routes_for_row.iter()
-                                                                    .find(|candidate| candidate.route == *route
-                                                                        && candidate.direction == *bound
-                                                                        && candidate.service_type == *service_type)
-                                                                    .cloned())
                                                                 .unwrap_or_else(|| BusRoute {
                                                                     route: route.clone(),
                                                                     company: BusCompany::Kmb,
@@ -1198,20 +1105,8 @@ pub fn App() -> Element {
                             key: "{key}",
                             mode,
                             route_index: search_routes(),
-                            gmb_routes: gmb_routes(),
                             gmb_detail_cache,
                             gmb_loading,
-                            on_retry_search: move |_| {
-                                search_routes.set(None);
-                                search_retry.set(search_retry() + 1);
-                            },
-                            on_retry_gmb: move |_| {
-                                gmb_routes.set(None);
-                                let mut gmb_routes = gmb_routes;
-                                spawn(async move {
-                                    gmb_routes.set(Some(load_gmb_summaries().await));
-                                });
-                            },
                             on_close: move |_| request_navigation_back(),
                             on_open: move |route| {
                                 selected_stop.set(None);
@@ -1228,7 +1123,7 @@ pub fn App() -> Element {
                         route,
                         route_index: search_routes(),
                         bus_routes: bus_routes(),
-                        all_kmb_routes: all_kmb_routes(),
+                        lang: language(),
                         favourites,
                         selected_stop,
                         stop_history,
@@ -1398,88 +1293,12 @@ fn nearby_for_modes(
         .collect()
 }
 
-fn fallback_nearby_for_modes(
-    routes: &[BusRoute],
-    lines: &[mtr::Line],
-    modes: &HashSet<HomeMode>,
-    location: (f64, f64),
-) -> Vec<api::nearby::NearbyDeparture> {
-    let mut rows = Vec::new();
-    if modes.contains(&HomeMode::Bus) {
-        let mut kmb_routes: Vec<_> = routes
-            .iter()
-            .filter(|route| route.company == BusCompany::Kmb)
-            .cloned()
-            .collect();
-        kmb_routes.sort_by(|a, b| {
-            a.route
-                .cmp(&b.route)
-                .then_with(|| a.service_type.cmp(&b.service_type))
-                .then_with(|| (a.direction != "O").cmp(&(b.direction != "O")))
-        });
-        kmb_routes.dedup_by(|a, b| a.route == b.route && a.service_type == b.service_type);
-        rows.extend(
-            kmb_routes
-                .into_iter()
-                .take(8)
-                .map(|route| api::nearby::NearbyDeparture {
-                    kind: api::nearby::DepartureKind::Kmb {
-                        stop_id: String::new(),
-                        route: route.route.clone(),
-                        bound: route.direction.clone(),
-                        service_type: route.service_type.clone(),
-                    },
-                    route: route.route,
-                    colour: "#EF4444".into(),
-                    destination: route.destination,
-                    stop_name: "路線概覽".into(),
-                    minutes: None,
-                    distance_m: 0.0,
-                }),
-        );
-    }
-    if modes.contains(&HomeMode::Mtr) {
-        for line in lines {
-            let nearest = line
-                .stations
-                .iter()
-                .filter_map(|station| {
-                    let (lat, lon) = (station.lat?, station.lon?);
-                    let distance =
-                        api::nearby::haversine_distance(location.0, location.1, lat, lon);
-                    (distance <= 500.0).then_some((station, distance))
-                })
-                .min_by(|left, right| left.1.total_cmp(&right.1));
-            if let Some((station, distance_m)) = nearest {
-                rows.push(api::nearby::NearbyDeparture {
-                    kind: api::nearby::DepartureKind::Mtr {
-                        line_code: line.code.clone(),
-                        station_code: station.code.clone(),
-                        direction: "UP".into(),
-                    },
-                    route: line.code.clone(),
-                    colour: line.colour.clone(),
-                    destination: mtr::line_name(&line.code).to_owned(),
-                    stop_name: station.chinese.clone(),
-                    minutes: None,
-                    distance_m,
-                });
-            }
-        }
-    }
-    rows.sort_by(|a, b| a.route.cmp(&b.route).then_with(|| a.kind.cmp(&b.kind)));
-    rows
-}
-
 #[component]
 fn SearchScreen(
     mode: SearchMode,
-    route_index: Option<Result<std::sync::Arc<[api::search::SearchRoute]>, String>>,
-    gmb_routes: Option<Result<Vec<gmb::RouteSummary>, String>>,
+    route_index: Arc<[api::search::SearchRoute]>,
     gmb_detail_cache: Signal<GmbDetailCache>,
-    mut gmb_loading: Signal<HashSet<GmbKey>>,
-    on_retry_search: EventHandler<()>,
-    on_retry_gmb: EventHandler<()>,
+    gmb_loading: Signal<HashSet<GmbKey>>,
     on_close: EventHandler<()>,
     on_open: EventHandler<RouteSelection>,
 ) -> Element {
@@ -1487,79 +1306,16 @@ fn SearchScreen(
     let mut keyboard_enabled = use_signal(|| false);
     let mut backspace_hold = use_signal(|| None::<Task>);
     let mut long_pressed_backspace = use_signal(|| false);
-    let active_gmb_fetches = use_signal(|| 0_usize);
-    let pending_gmb_fetches = use_signal(VecDeque::<GmbKey>::new);
-    let route_rows = route_index
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .map(|routes| routes.to_vec())
-        .unwrap_or_default();
-    let gmb_summaries = gmb_routes
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .cloned()
-        .unwrap_or_default();
-    use_future(move || async move {
-        let mut evaluation = document::eval(
-            r#"
-                const root = document.querySelector(".search-results");
-                if (root && "IntersectionObserver" in window) {
-                    const observeRows = () => {
-                        root.querySelectorAll("[data-gmb-key]").forEach((row) => {
-                            if (row.dataset.hkObserved) return;
-                            row.dataset.hkObserved = "true";
-                            observer.observe(row);
-                        });
-                    };
-                    const observer = new IntersectionObserver((items) => {
-                        for (const item of items) {
-                            if (!item.isIntersecting) continue;
-                            dioxus.send({
-                                id: item.target.dataset.gmbKey || "",
-                                kind: "gmb-visible"
-                            });
-                            observer.unobserve(item.target);
-                        }
-                    }, { root, rootMargin: "120px 0px" });
-                    observeRows();
-                    new MutationObserver(observeRows).observe(root, {
-                        childList: true,
-                        subtree: true
-                    });
-                }
-                await new Promise(() => {});
-            "#,
-        );
-        while let Ok(event) = evaluation.recv::<MapEvent>().await {
-            if event.kind != "gmb-visible" {
-                continue;
-            }
-            let Some((region, route)) = event.id.split_once('|') else {
-                continue;
-            };
-            queue_gmb_prefetch(
-                (region.to_owned(), route.to_owned()),
-                gmb_detail_cache,
-                gmb_loading,
-                active_gmb_fetches,
-                pending_gmb_fetches,
-            );
-        }
-    });
-
+    const PAGE_SIZE: usize = 48;
+    let mut shown = use_signal(|| PAGE_SIZE);
+    let mut prefix_only = use_signal(|| true);
     let current = query().trim().to_uppercase();
-    let entries = search_entries(&current, mode, &route_rows, &gmb_summaries);
-    let valid_letters = valid_route_letters(&current, mode, &route_rows);
-    let search_index_error = route_index
-        .as_ref()
-        .and_then(|result| result.as_ref().err())
-        .cloned();
-    let search_index_loading = route_index.is_none();
-    let gmb_error = gmb_routes
-        .as_ref()
-        .and_then(|result| result.as_ref().err())
-        .cloned();
-    let gmb_loading_routes = gmb_routes.is_none();
+    let index = Arc::clone(&route_index);
+    let results = use_memo(move || search_entries(&query.read(), mode, &index, prefix_only()));
+    let results = results.read();
+    let entries = results.iter().take(shown());
+    let has_more = results.len() > shown();
+    let valid_letters = valid_route_letters(&current, mode, &route_index);
 
     rsx! {
         section { class: "search-screen",
@@ -1577,31 +1333,18 @@ fn SearchScreen(
                         placeholder: "",
                         readonly: !keyboard_enabled(),
                         onfocus: move |_| keyboard_enabled.set(true),
-                        oninput: move |event| query.set(event.value().to_uppercase()),
+                        oninput: move |event| {
+                            shown.set(PAGE_SIZE);
+                            let value = event.value().to_uppercase();
+                            prefix_only.set(value.len() == 1 && value.as_bytes()[0].is_ascii_alphanumeric());
+                            query.set(value);
+                        },
                     }
                 }
             }
             div { class: "search-results",
                 if !current.is_empty() {
-                    if search_index_loading {
-                        div { class: "search-loading", "載入路線索引…" }
-                    }
-                    if let Some(error) = search_index_error.as_ref() {
-                        div { class: "gmb-search-error",
-                            span { "路線索引載入失敗：{error}" }
-                            button {
-                                class: "gmb-retry",
-                                onclick: move |_| on_retry_search.call(()),
-                                "重試"
-                            }
-                        }
-                    }
-                    if entries.is_empty()
-                        && search_index_error.is_none()
-                        && !search_index_loading
-                        && gmb_error.is_none()
-                        && !gmb_loading_routes
-                    {
+                    if results.is_empty() {
                         div { class: "empty-results", "暫時未有符合路線" }
                     }
                     for entry in entries {
@@ -1648,12 +1391,16 @@ fn SearchScreen(
                                 }
                                 SearchEntry::Gmb(summary) => {
                                     let key = (summary.region.clone(), summary.route_code.clone());
-                                    let variant_rows = gmb_detail_cache()
+                                    let details = gmb_detail_cache.read();
+                                    let variants = details
                                         .get(&key)
                                         .and_then(|result| result.as_ref().ok())
-                                        .map(|variants| gmb_variant_options(&summary, variants))
-                                        .filter(|groups| !groups.is_empty())
-                                        .unwrap_or_else(|| vec![Vec::new()]);
+                                        .map(Vec::as_slice)
+                                        .unwrap_or_else(|| catalog::gmb_variants(&key.0, &key.1));
+                                    let mut variant_rows = gmb_variant_options(summary, variants);
+                                    if variant_rows.is_empty() {
+                                        variant_rows.push(Vec::new());
+                                    }
                                     rsx! {
                                         for (variant_index, options) in variant_rows.into_iter().enumerate() {
                                             GmbSearchRow {
@@ -1670,18 +1417,11 @@ fn SearchScreen(
                                 }
                             }
                         }
-                    if mode != SearchMode::Bus {
-                        if let Some(error) = gmb_error {
-                            div { class: "gmb-search-error",
-                                span { "綠van路線載入失敗：{error}" }
-                                button {
-                                    class: "gmb-retry",
-                                    onclick: move |_| on_retry_gmb.call(()),
-                                    "重試"
-                                }
-                            }
-                        } else if gmb_loading_routes {
-                            div { class: "search-loading", "載入綠van路線…" }
+                    if has_more {
+                        button {
+                            class: "gmb-retry",
+                            onclick: move |_| shown += PAGE_SIZE,
+                            "顯示更多路線"
                         }
                     }
                 }
@@ -1693,13 +1433,13 @@ fn SearchScreen(
                             button {
                             key: "{letter}",
                             onclick: {
-                                    let routes = route_rows.clone();
-                                    move |_| insert_search_key(
-                                        query,
-                                        letter,
-                                        mode,
-                                        &routes,
-                                    )
+                                    let routes = Arc::clone(&route_index);
+                                    move |_| {
+                                        if insert_search_key(query, letter, mode, &routes) {
+                                            shown.set(PAGE_SIZE);
+                                            prefix_only.set(true);
+                                        }
+                                    }
                                 },
                                 "{letter}"
                             }
@@ -1711,13 +1451,13 @@ fn SearchScreen(
                         button {
                             key: "{digit}",
                             onclick: {
-                                let routes = route_rows.clone();
-                                move |_| insert_search_key(
-                                    query,
-                                    digit,
-                                    mode,
-                                    &routes,
-                                )
+                                let routes = Arc::clone(&route_index);
+                                move |_| {
+                                        if insert_search_key(query, digit, mode, &routes) {
+                                            shown.set(PAGE_SIZE);
+                                            prefix_only.set(true);
+                                        }
+                                    }
                             },
                             "{digit}"
                         }
@@ -1733,13 +1473,13 @@ fn SearchScreen(
                     }
                     button {
                         onclick: {
-                            let routes = route_rows.clone();
-                            move |_| insert_search_key(
-                                query,
-                                '0',
-                                mode,
-                                &routes,
-                            )
+                            let routes = Arc::clone(&route_index);
+                            move |_| {
+                                        if insert_search_key(query, '0', mode, &routes) {
+                                            shown.set(PAGE_SIZE);
+                                            prefix_only.set(true);
+                                        }
+                                    }
                         },
                         "0"
                     }
@@ -1781,6 +1521,7 @@ fn SearchScreen(
                                 return;
                             }
                             value.pop();
+                            shown.set(PAGE_SIZE);
                             query.set(value);
                             haptic(Haptic::Soft);
                         },
@@ -1797,21 +1538,18 @@ fn insert_search_key(
     key: char,
     mode: SearchMode,
     routes: &[api::search::SearchRoute],
-) {
-    let next = format!("{}{key}", query());
-    let has_match = api::search::search_routes(routes, &next)
+) -> bool {
+    let next = format!("{}{key}", query.peek().trim());
+    let has_match = routes
         .iter()
-        .any(|route| match route.operator {
-            "KMB" | "CTB" => mode != SearchMode::Minibus,
-            "GMB" => mode != SearchMode::Bus,
-            _ => false,
-        });
+        .any(|route| matches_search_mode(route, mode) && route.route.starts_with(&next));
     if !has_match {
         invalid_key_feedback();
-        return;
+        return false;
     }
     query.set(next);
     haptic(Haptic::Rigid);
+    true
 }
 
 fn invalid_key_feedback() {
@@ -1888,51 +1626,9 @@ fn GmbSearchRow(
     }
 }
 
-fn queue_gmb_prefetch(
-    key: GmbKey,
-    details: Signal<GmbDetailCache>,
-    mut loading: Signal<HashSet<GmbKey>>,
-    active: Signal<usize>,
-    mut pending: Signal<VecDeque<GmbKey>>,
-) {
-    if details.peek().contains_key(&key)
-        || loading.peek().contains(&key)
-        || pending.peek().contains(&key)
-    {
-        return;
-    }
-    if active() >= 12 {
-        loading.write().insert(key.clone());
-        pending.write().push_back(key);
-        return;
-    }
-    start_gmb_prefetch(key, details, loading, active, pending);
-}
-
-fn start_gmb_prefetch(
-    key: GmbKey,
-    mut details: Signal<GmbDetailCache>,
-    mut loading: Signal<HashSet<GmbKey>>,
-    mut active: Signal<usize>,
-    mut pending: Signal<VecDeque<GmbKey>>,
-) {
-    active.set(active() + 1);
-    loading.write().insert(key.clone());
-    spawn(async move {
-        let result = gmb::route(&key.0, &key.1).await;
-        details.write().insert(key.clone(), result);
-        loading.write().remove(&key);
-        active.set(active().saturating_sub(1));
-        let next = pending.write().pop_front();
-        if let Some(next) = next {
-            start_gmb_prefetch(next, details, loading, active, pending);
-        }
-    });
-}
-
 fn live_tracker_agencies(
     route: &RouteSelection,
-    route_index: Option<&Result<Arc<[api::search::SearchRoute]>, String>>,
+    route_index: &[api::search::SearchRoute],
 ) -> Vec<&'static str> {
     let RouteSelection::Bus(bus) = route else {
         return Vec::new();
@@ -1941,18 +1637,14 @@ fn live_tracker_agencies(
         BusCompany::Kmb => "kmb",
         BusCompany::Ctb => "ctb",
     };
-    let is_joint_kmb_ctb = route_index
-        .and_then(|result| result.as_ref().ok())
-        .is_some_and(|routes| {
-            routes.iter().any(|candidate| {
-                candidate.route.eq_ignore_ascii_case(&bus.route)
-                    && (bus.service_type.is_empty() || candidate.service_type == bus.service_type)
-                    && matches!(
-                        (candidate.operator, candidate.joint_operator),
-                        ("KMB", Some("CTB")) | ("CTB", Some("KMB"))
-                    )
-            })
-        });
+    let is_joint_kmb_ctb = route_index.iter().any(|candidate| {
+        candidate.route.eq_ignore_ascii_case(&bus.route)
+            && (bus.company == BusCompany::Ctb || candidate.service_type == bus.service_type)
+            && matches!(
+                (candidate.operator, candidate.joint_operator),
+                ("KMB" | "LWB", Some("CTB")) | ("CTB", Some("KMB"))
+            )
+    });
     if is_joint_kmb_ctb {
         vec!["kmb", "ctb"]
     } else {
@@ -1971,9 +1663,9 @@ fn bus_direction_code(direction: &str) -> &'static str {
 #[component]
 fn RouteDetail(
     route: RouteSelection,
-    route_index: Option<Result<Arc<[api::search::SearchRoute]>, String>>,
-    bus_routes: Vec<BusRoute>,
-    all_kmb_routes: Vec<BusRoute>,
+    route_index: Arc<[api::search::SearchRoute]>,
+    bus_routes: Arc<[BusRoute]>,
+    lang: Lang,
     favourites: Signal<Vec<Favourite>>,
     selected_stop: Signal<Option<String>>,
     stop_history: Signal<Vec<String>>,
@@ -1985,46 +1677,21 @@ fn RouteDetail(
     let mut eta_rows = use_signal(|| None::<Result<Vec<EtaDisplay>, String>>);
     let mut interchanges = use_signal(Vec::<kmb::InterchangeEta>::new);
     let mut expanded = use_signal(|| false);
+    let mut retry_stops = use_signal(|| 0_u32);
     let mut route_load_task = use_signal(|| None::<Task>);
     let mut refresh_task = use_signal(|| None::<Task>);
-
-    use_future(|| async move {
-        let mut evaluation = document::eval(
-            r#"
-                document.addEventListener("scroll", (event) => {
-                    const row = event.target;
-                    if (!row.matches?.(".route-eta-row")) return;
-                    const cards = row.querySelectorAll(".route-eta-card");
-                    if (cards.length < 2) return;
-                    const width = cards[0].getBoundingClientRect().width;
-                    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
-                    const index = Math.round(row.scrollLeft / Math.max(width + gap, 1));
-                    const previous = row.dataset.hkPagerIndex;
-                    row.dataset.hkPagerIndex = String(index);
-                    if (previous !== undefined && previous !== String(index)) {
-                        dioxus.send({ id: String(index), kind: "eta-page" });
-                    }
-                }, true);
-                await new Promise(() => {});
-            "#,
-        );
-        while let Ok(event) = evaluation.recv::<MapEvent>().await {
-            if event.kind == "eta-page" {
-                haptic(Haptic::Light);
-            }
-        }
-    });
 
     let route_for_load = route.clone();
     let initial_stop_for_load = initial_stop.clone();
     use_effect(use_reactive!(|(route_for_load, initial_stop_for_load)| {
+        let _retry = retry_stops();
         if let Some(previous) = route_load_task.write().take() {
             previous.cancel();
         }
         if let Some(previous) = refresh_task.write().take() {
             previous.cancel();
         }
-        route_stops.set(Some(Err("載入中".to_owned())));
+        route_stops.set(None);
         eta_rows.set(None);
         interchanges.set(Vec::new());
         selected_stop.set(None);
@@ -2033,7 +1700,13 @@ fn RouteDetail(
         let mut route_stops = route_stops;
         let mut selected_stop = selected_stop;
         let task = spawn(async move {
-            let result = load_route_stops(&route).await;
+            let result = match bundled_route_stops(&route) {
+                Some(stops) => Ok(stops),
+                None => match load_route_stops(&route).await {
+                    Ok(stops) if stops.is_empty() => Err("暫時未有路線站點".to_owned()),
+                    result => result,
+                },
+            };
             if let Ok(stops) = &result {
                 selected_stop.set(
                     initial_stop
@@ -2052,7 +1725,7 @@ fn RouteDetail(
     let mut projected_map_stops = use_signal(Vec::<super::map::MapStop>::new);
     let route_colour = route.colour().to_owned();
     let route_for_map = route.clone();
-    use_effect(use_reactive!(|(route_for_map, route_colour)| {
+    use_effect(use_reactive!(|(route_for_map, route_colour, lang)| {
         if let Some(previous) = map_task.write().take() {
             previous.cancel();
         }
@@ -2063,7 +1736,7 @@ fn RouteDetail(
                     .filter_map(|stop| {
                         Some(super::map::MapStop {
                             id: stop.id.clone(),
-                            name: stop.name_tc.clone(),
+                            name: stop.name(lang).to_owned(),
                             lat: stop.lat?,
                             lon: stop.lon?,
                             distance_along: None,
@@ -2077,6 +1750,8 @@ fn RouteDetail(
                     .iter()
                     .map(|stop| [stop.lon, stop.lat])
                     .collect::<Vec<_>>();
+                map::set_route(&fallback, &route_colour);
+                map::fit(&fallback);
                 let first_stop = map_stops.first().map(|stop| (stop.lat, stop.lon));
                 let route = route_for_map.clone();
                 let colour = route_colour.clone();
@@ -2100,37 +1775,32 @@ fn RouteDetail(
                         }
                         RouteSelection::Gmb { .. } => None,
                     };
+                    let Some(shape) = shape else {
+                        return;
+                    };
                     let coordinates = shape
-                        .as_ref()
-                        .map(|shape| {
-                            shape
-                                .iter()
-                                .map(|(lat, lon)| [*lon, *lat])
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or(fallback);
+                        .iter()
+                        .map(|(lat, lon)| [*lon, *lat])
+                        .collect::<Vec<_>>();
                     let mut map_stops = map_stops;
-                    if let Some(shape) = shape {
-                        let distances = api::shape::cumulative_distances(&shape);
-                        let stop_coordinates = map_stops
-                            .iter()
-                            .map(|stop| (stop.lat, stop.lon))
-                            .collect::<Vec<_>>();
-                        for (stop, distance) in
-                            map_stops
-                                .iter_mut()
-                                .zip(api::shape::project_stops_onto_shape(
-                                    &shape,
-                                    &distances,
-                                    &stop_coordinates,
-                                ))
-                        {
-                            stop.distance_along = Some(distance);
-                        }
+                    let distances = api::shape::cumulative_distances(&shape);
+                    let stop_coordinates = map_stops
+                        .iter()
+                        .map(|stop| (stop.lat, stop.lon))
+                        .collect::<Vec<_>>();
+                    for (stop, distance) in
+                        map_stops
+                            .iter_mut()
+                            .zip(api::shape::project_stops_onto_shape(
+                                &shape,
+                                &distances,
+                                &stop_coordinates,
+                            ))
+                    {
+                        stop.distance_along = Some(distance);
                     }
                     map::set_route(&coordinates, &colour);
                     map::set_stops(&map_stops);
-                    map::fit(&coordinates);
                     projected_map_stops.set(map_stops);
                 });
                 map_task.set(Some(task));
@@ -2146,7 +1816,7 @@ fn RouteDetail(
     use_effect(use_reactive!(|(route_for_live_buses, route_index)| {
         let stops = projected_map_stops();
         if let RouteSelection::Bus(bus) = &route_for_live_buses {
-            let agencies = live_tracker_agencies(&route_for_live_buses, route_index.as_ref());
+            let agencies = live_tracker_agencies(&route_for_live_buses, &route_index);
             map::set_live_buses(
                 &bus.route,
                 bus_direction_code(&bus.direction),
@@ -2183,25 +1853,29 @@ fn RouteDetail(
         let route = route_for_refresh.clone();
         let mut eta_rows = eta_rows;
         let mut interchanges = interchanges;
+        eta_rows.set(None);
+        interchanges.set(Vec::new());
         let task = spawn(async move {
-            if let RouteSelection::Bus(BusRoute {
-                company: BusCompany::Kmb,
-                route,
-                ..
-            }) = &route
-            {
-                interchanges.set(kmb::stop_etas(&stop.id).await.unwrap_or_default());
-                let mut items = interchanges();
-                let mut seen = HashSet::new();
-                items.retain(|item| item.route != *route && seen.insert(item.route.clone()));
-                interchanges.set(items);
-            } else {
-                interchanges.set(Vec::new());
-            }
-            loop {
-                eta_rows.set(Some(fetch_route_etas(&route, &stop).await));
-                Delay::new(Duration::from_secs(30)).await;
-            }
+            let load_interchanges = async {
+                if let RouteSelection::Bus(BusRoute {
+                    company: BusCompany::Kmb,
+                    route,
+                    ..
+                }) = &route
+                {
+                    let mut items = kmb::stop_etas(&stop.id).await.unwrap_or_default();
+                    let mut seen = HashSet::new();
+                    items.retain(|item| item.route != *route && seen.insert(item.route.clone()));
+                    interchanges.set(items);
+                }
+            };
+            let refresh_etas = async {
+                loop {
+                    eta_rows.set(Some(fetch_route_etas(&route, &stop).await));
+                    Delay::new(Duration::from_secs(30)).await;
+                }
+            };
+            futures::join!(refresh_etas, load_interchanges);
         });
         refresh_task.set(Some(task));
     }));
@@ -2223,7 +1897,7 @@ fn RouteDetail(
     let is_favourite = favorite_candidate
         .as_ref()
         .is_some_and(|item| store::contains(&favourites(), item));
-    let opposite = opposite_bus_route(&route, &bus_routes, &all_kmb_routes);
+    let opposite = opposite_bus_route(&route, &bus_routes);
     let has_opposite = opposite.is_some();
     let is_inbound = matches!(
         &route,
@@ -2330,7 +2004,7 @@ fn RouteDetail(
                         div {
                             span { class: "route-destination", "{route.destination()}" }
                             span { class: "selected-stop-name",
-                                "{active_stop.as_ref().map(|stop| stop.name_tc.as_str()).unwrap_or(\"選擇上車站\")}"
+                                "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(\"選擇上車站\")}"
                             }
                         }
                     }
@@ -2430,15 +2104,14 @@ fn RouteDetail(
                 div { class: if expanded() { "route-timeline expanded" } else { "route-timeline" },
                     match loaded_stops {
                         Some(Ok(ref route_stops)) => rsx! {
-                            for stop in route_stops {
+                            for stop in route_stops.iter().filter(|stop| expanded() || selected_id.as_deref() == Some(stop.id.as_str())) {
                                 {
                                     let stop_id = stop.id.clone();
                                     let selected = selected_id.as_deref() == Some(stop_id.as_str());
                                     rsx! {
                                         button {
-                                            key: "{stop.id}",
+                                            key: "{stop.sequence}-{stop.id}",
                                             class: if selected { "timeline-stop selected" } else { "timeline-stop" },
-                                            style: if !selected && !expanded() { "display:none;" } else { "" },
                                             onclick: move |_| {
                                                 if selected_stop().as_deref() != Some(stop_id.as_str()) {
                                                     haptic(Haptic::Light);
@@ -2451,10 +2124,7 @@ fn RouteDetail(
                                             },
                                             span { class: "timeline-marker" }
                                             span { class: "timeline-name",
-                                                "{stop.name_tc}"
-                                                if !stop.name_en.is_empty() {
-                                                    small { "{stop.name_en}" }
-                                                }
+                                                "{stop.name(lang)}"
                                                 if selected && !interchange_rows.is_empty() {
                                                     span { class: "timeline-interchanges",
                                                         for item in interchange_rows.iter().take(8) {
@@ -2471,7 +2141,12 @@ fn RouteDetail(
                                 }
                             }
                         },
-                        Some(Err(ref error)) => rsx! { div { class: "empty-results", "{error}" } },
+                        Some(Err(ref error)) => rsx! {
+                            div { class: "empty-results",
+                                "{error}"
+                                button { class: "gmb-retry", onclick: move |_| retry_stops += 1, "重試" }
+                            }
+                        },
                         None => rsx! { div { class: "search-loading", "載入路線…" } },
                     }
                 }
@@ -2494,25 +2169,7 @@ fn open_gmb_route(
 
     if !loading.peek().contains(&key) {
         fetch_gmb_route(summary, details, loading, on_open);
-        return;
     }
-
-    spawn(async move {
-        loop {
-            Delay::new(Duration::from_millis(50)).await;
-            if let Some(result) = details.peek().get(&key).cloned() {
-                if let Ok(variants) = result {
-                    emit_gmb_selection(&summary, &variants, on_open);
-                    return;
-                }
-                break;
-            }
-            if !loading.peek().contains(&key) {
-                break;
-            }
-        }
-        fetch_gmb_route(summary, details, loading, on_open);
-    });
 }
 
 fn fetch_gmb_route(
@@ -2545,6 +2202,41 @@ fn emit_gmb_selection(
             alternatives: options,
         });
     }
+}
+
+fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
+    let (operator, id, direction, service_type) = match route {
+        RouteSelection::Bus(bus) if bus.company == BusCompany::Kmb => (
+            catalog::Operator::Kmb,
+            bus.route.as_str(),
+            bus_direction_code(&bus.direction),
+            bus.service_type.as_str(),
+        ),
+        RouteSelection::Bus(bus) => (
+            catalog::Operator::Ctb,
+            bus.route.as_str(),
+            bus_direction_code(&bus.direction),
+            "1",
+        ),
+        RouteSelection::Gmb { choice, .. } => (
+            catalog::Operator::Gmb,
+            choice.route_id.as_str(),
+            choice.route_seq.as_str(),
+            "",
+        ),
+    };
+    Some(
+        catalog::route_stops(operator, id, direction, service_type)?
+            .map(|(sequence, stop)| RouteStop {
+                id: stop.id.clone(),
+                sequence: sequence.to_string(),
+                name_tc: stop.name_tc.clone(),
+                name_en: stop.name_en.clone(),
+                lat: Some(stop.lat),
+                lon: Some(stop.lon),
+            })
+            .collect(),
+    )
 }
 
 async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, String> {
@@ -2584,20 +2276,35 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
                 .collect())
         }
         RouteSelection::Bus(route) => {
-            let direction = if route.direction == "I" {
+            let direction = if bus_direction_code(&route.direction) == "I" {
                 "inbound"
             } else {
                 "outbound"
             };
             let stops = ctb::route_stops(&route.route, direction).await?;
-            let details = join_all(stops.iter().map(|stop| {
+            let details = stream::iter(stops.iter().map(|stop| {
                 let id = stop.stop.clone();
-                async move { (id.clone(), ctb::stop(&id).await.ok()) }
+                async move {
+                    if let Some(stop) = catalog::stop(catalog::Operator::Ctb, &id) {
+                        return (
+                            id.clone(),
+                            Some(ctb::Stop {
+                                stop: id,
+                                seq: 0,
+                                name_tc: stop.name_tc.clone(),
+                                name_en: stop.name_en.clone(),
+                                lat: Some(stop.lat),
+                                lon: Some(stop.lon),
+                            }),
+                        );
+                    }
+                    (id.clone(), ctb::stop(&id).await.ok())
+                }
             }))
-            .await
-            .into_iter()
-            .filter_map(|(id, detail)| detail.map(|detail| (id, detail)))
-            .collect::<HashMap<_, _>>();
+            .buffer_unordered(8)
+            .filter_map(|(id, detail)| async { detail.map(|detail| (id, detail)) })
+            .collect::<HashMap<_, _>>()
+            .await;
             Ok(stops
                 .into_iter()
                 .map(|stop| {
@@ -2623,14 +2330,22 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
         }
         RouteSelection::Gmb { choice, .. } => {
             let stops = gmb::route_stops(&choice.route_id, &choice.route_seq).await?;
-            let coordinates = join_all(stops.iter().map(|stop| {
+            let coordinates = stream::iter(stops.iter().map(|stop| {
                 let id = stop.stop_id.clone();
-                async move { (id.clone(), gmb::stop_coordinates(&id).await.ok().flatten()) }
+                async move {
+                    let coordinates = if let Some(stop) = catalog::stop(catalog::Operator::Gmb, &id)
+                    {
+                        Some((stop.lat, stop.lon))
+                    } else {
+                        gmb::stop_coordinates(&id).await.ok().flatten()
+                    };
+                    (id, coordinates)
+                }
             }))
-            .await
-            .into_iter()
-            .collect::<HashMap<_, _>>();
-            Ok(stops
+            .buffer_unordered(8)
+            .collect::<HashMap<_, _>>()
+            .await;
+            let mut stops = stops
                 .into_iter()
                 .map(|stop| {
                     let coordinate = coordinates.get(&stop.stop_id).copied().flatten();
@@ -2643,7 +2358,9 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
                         lon: coordinate.map(|point| point.1),
                     }
                 })
-                .collect())
+                .collect::<Vec<_>>();
+            stops.sort_by_key(|stop| stop.sequence.parse::<u32>().unwrap_or(u32::MAX));
+            Ok(stops)
         }
     }
 }
@@ -2699,27 +2416,19 @@ fn eta_display(value: Option<&str>, remark: Option<&str>) -> EtaDisplay {
     }
 }
 
-fn opposite_bus_route(
-    route: &RouteSelection,
-    preferred: &[BusRoute],
-    all_kmb: &[BusRoute],
-) -> Option<BusRoute> {
+fn opposite_bus_route(route: &RouteSelection, routes: &[BusRoute]) -> Option<BusRoute> {
     let RouteSelection::Bus(route) = route else {
         return None;
     };
     let opposite = if route.direction == "O" { "I" } else { "O" };
-    let routes = if route.company == BusCompany::Kmb {
-        all_kmb
-    } else {
-        preferred
-    };
     routes
         .iter()
         .find(|candidate| {
             candidate.company == route.company
                 && candidate.route == route.route
                 && candidate.direction == opposite
-                && candidate.service_type == route.service_type
+                && (candidate.company == BusCompany::Ctb
+                    || candidate.service_type == route.service_type)
         })
         .cloned()
 }
@@ -2747,9 +2456,9 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
 
 fn toggle_favourite(mut favourites: Signal<Vec<Favourite>>, candidate: Favourite) {
     let mut items = favourites();
-    if let Some(index) = items.iter().position(|item| item == &candidate) {
-        items.remove(index);
-    } else {
+    let previous_len = items.len();
+    items.retain(|item| !item.same_stop(&candidate));
+    if items.len() == previous_len {
         items.push(candidate);
     }
     store::save(&items);
@@ -3393,6 +3102,61 @@ mod tests {
     }
 
     #[test]
+    fn bundled_letter_search_returns_only_routes_with_that_prefix() {
+        let routes = crate::api::search::bundled_index();
+        let letters = valid_route_letters("", SearchMode::Bus, &routes);
+        for letter in ["A", "O"] {
+            assert!(letters.contains(&letter.chars().next().unwrap()));
+            let rows = search_entries(letter, SearchMode::Bus, &routes, true);
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|row| row.route_code().starts_with(letter)));
+        }
+    }
+
+    #[test]
+    fn joint_search_uses_each_operators_own_service_type() {
+        let routes = crate::api::search::bundled_index();
+        let results = search_entries("富蝶", SearchMode::Bus, &routes, false);
+        let services = results
+            .iter()
+            .filter_map(|entry| match entry {
+                SearchEntry::Bus(row) if row.company == BusCompany::Kmb && row.route == "307P" => {
+                    Some(row.service_type.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(services, ["2"]);
+    }
+
+    #[test]
+    fn bundled_kmb_route_details_keep_stop_order_and_use_one_language() {
+        use super::{bundled_bus_routes, bundled_route_stops, Lang, RouteSelection};
+
+        let routes = bundled_bus_routes();
+        let bus = routes
+            .iter()
+            .find(|row| {
+                row.company == BusCompany::Kmb
+                    && row.route == "1"
+                    && row.direction == "O"
+                    && row.service_type == "1"
+            })
+            .unwrap();
+        let stops = bundled_route_stops(&RouteSelection::Bus(bus.clone())).unwrap();
+        assert_eq!(stops[0].name(Lang::ZhHk), "竹園邨總站");
+        assert_eq!(stops[0].name(Lang::En), "CHUK YUEN ESTATE BUS TERMINUS");
+        assert!(stops
+            .last()
+            .unwrap()
+            .name(Lang::ZhHk)
+            .starts_with("尖沙咀碼頭"));
+        assert!(stops.windows(2).all(|pair| {
+            pair[0].sequence.parse::<u32>().unwrap() < pair[1].sequence.parse::<u32>().unwrap()
+        }));
+    }
+
+    #[test]
     fn unified_search_merges_bus_and_gmb_routes_and_letters() {
         let route = |route: &str,
                      operator: &'static str,
@@ -3426,25 +3190,7 @@ mod tests {
             route("1", "GMB", "1", "", Some("KLN")),
             route("14M", "GMB", "1", "", Some("HKI")),
         ];
-        let summaries = vec![
-            RouteSummary {
-                route_code: "1".to_owned(),
-                route_id: "hki-1".to_owned(),
-                region: "HKI".to_owned(),
-            },
-            RouteSummary {
-                route_code: "1".to_owned(),
-                route_id: "kln-1".to_owned(),
-                region: "KLN".to_owned(),
-            },
-            RouteSummary {
-                route_code: "14M".to_owned(),
-                route_id: "hki-14m".to_owned(),
-                region: "HKI".to_owned(),
-            },
-        ];
-
-        let results = search_entries("1", SearchMode::All, &routes, &summaries);
+        let results = search_entries("1", SearchMode::All, &routes, true);
         assert_eq!(results.len(), 6);
         assert_eq!(
             results

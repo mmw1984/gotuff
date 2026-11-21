@@ -2,6 +2,7 @@ use chrono::TimeZone;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
+pub mod catalog;
 pub mod ctb;
 pub mod ferry;
 pub mod gmb;
@@ -132,10 +133,68 @@ pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
         .map_err(|error| format!("資料格式錯誤：{error}"))
 }
 
+pub async fn get_route_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
+    retry_route_request(
+        || async {
+            let response = client()
+                .get(url)
+                .header(reqwest::header::USER_AGENT, "HKTransit/0.1 (DATA.GOV.HK)")
+                .send()
+                .await
+                .map_err(|error| {
+                    (
+                        error.is_connect() || error.is_timeout(),
+                        format!("網絡連線失敗：{error}"),
+                    )
+                })?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err((
+                    status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT,
+                    format!("服務暫時未能使用（{status}）"),
+                ));
+            }
+            response.json().await.map_err(|error: reqwest::Error| {
+                (
+                    error.is_timeout() || error.is_body(),
+                    format!("資料格式錯誤：{error}"),
+                )
+            })
+        },
+        std::time::Duration::from_millis(350),
+    )
+    .await
+}
+
+async fn retry_route_request<T, F, Fut>(
+    mut attempt: F,
+    pause: std::time::Duration,
+) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, (bool, String)>>,
+{
+    match attempt().await {
+        Ok(value) => return Ok(value),
+        Err((false, error)) => return Err(error),
+        Err((true, _)) => futures_timer::Delay::new(pause).await,
+    }
+    attempt().await.map_err(|(_, error)| error)
+}
+
+fn client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(4))
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .expect("HTTP client")
+    });
+    &CLIENT
+}
+
 async fn get_response(url: &str) -> Result<reqwest::Response, String> {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> =
-        std::sync::LazyLock::new(reqwest::Client::new);
-    get_response_with(&CLIENT, url).await
+    get_response_with(client(), url).await
 }
 
 async fn get_response_with(
@@ -183,6 +242,36 @@ pub fn eta_label(eta: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_requests_retry_transient_failures_once() {
+        use std::{future::ready, time::Duration};
+
+        type Attempt = Result<i32, (bool, &'static str)>;
+        let run = |first: Attempt, second: Attempt| {
+            let mut attempts = 0;
+            let result = futures::executor::block_on(retry_route_request(
+                || {
+                    attempts += 1;
+                    ready(
+                        if attempts == 1 { first } else { second }
+                            .map_err(|(retry, error): (_, &str)| (retry, error.to_owned())),
+                    )
+                },
+                Duration::ZERO,
+            ));
+            (result, attempts)
+        };
+        let (result, count) = run(Err((true, "timeout")), Ok(42));
+        assert_eq!(result, Ok(42));
+        assert_eq!(count, 2);
+        let (result, count) = run(Err((false, "missing")), Ok(42));
+        assert_eq!(result, Err("missing".to_owned()));
+        assert_eq!(count, 1);
+        let (result, count) = run(Err((true, "timeout")), Err((true, "offline")));
+        assert_eq!(result, Err("offline".to_owned()));
+        assert_eq!(count, 2);
+    }
 
     fn future_time() -> chrono::DateTime<chrono::Utc> {
         chrono::Utc::now() + chrono::Duration::minutes(5)

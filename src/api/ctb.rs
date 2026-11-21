@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{get_json, DataResponse};
+use super::{get_json, get_route_json, DataResponse};
 
 const BASE: &str = "https://rt.data.gov.hk/v2/transport/citybus";
 
@@ -58,7 +58,7 @@ pub async fn routes() -> Result<Vec<Route>, String> {
 }
 
 pub async fn route_stops(route: &str, direction: &str) -> Result<Vec<Stop>, String> {
-    let response: DataResponse<Vec<Stop>> = get_json(&format!(
+    let response: DataResponse<Vec<Stop>> = get_route_json(&format!(
         "{BASE}/route-stop/CTB/{}/{}",
         encode(route),
         direction
@@ -71,7 +71,7 @@ pub async fn route_stops(route: &str, direction: &str) -> Result<Vec<Stop>, Stri
 
 pub async fn stop(stop_id: &str) -> Result<Stop, String> {
     let response: DataResponse<Stop> =
-        get_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
+        get_route_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
     Ok(response.data)
 }
 

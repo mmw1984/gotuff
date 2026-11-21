@@ -1000,15 +1000,20 @@ button:disabled {
 
 .keypad-letters {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   min-height: 50px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
   align-items: center;
   justify-content: flex-start;
   gap: 12px;
   margin: 0 0 4px;
-  padding-left: 44px;
+  padding-inline: 16px;
 }
 
 .keypad-letters button {
+  flex: 0 0 auto;
   width: 30px;
   min-width: 30px;
   height: 42px;
@@ -1451,17 +1456,13 @@ button:disabled {
 
 .timeline-name {
   display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
   flex-direction: column;
   gap: 1px;
   font-size: 16px;
   font-weight: 600;
-}
-
-.timeline-name small {
-  color: #98a1a2;
-  font-size: 11px;
-  font-weight: 450;
 }
 
 .timeline-sequence {

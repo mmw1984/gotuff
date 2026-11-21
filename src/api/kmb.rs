@@ -1,9 +1,10 @@
+#[cfg(test)]
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{get_json, DataResponse};
+use super::{get_json, get_route_json, DataResponse};
 
 const BASE: &str = "https://data.etabus.gov.hk/v1/transport/kmb";
 
@@ -78,7 +79,8 @@ pub async fn routes() -> Result<Vec<Route>, String> {
     Ok(response.data)
 }
 
-pub fn preferred_routes(routes: &[Route]) -> Vec<Route> {
+#[cfg(test)]
+fn preferred_routes(routes: &[Route]) -> Vec<Route> {
     let mut preferred = Vec::<Route>::new();
     let mut indexes = HashMap::<(String, String), usize>::new();
     for route in routes {
@@ -101,7 +103,7 @@ pub async fn route_stops(
     service_type: &str,
 ) -> Result<Vec<Stop>, String> {
     let direction = if bound == "O" { "outbound" } else { "inbound" };
-    let response: DataResponse<Vec<Stop>> = get_json(&format!(
+    let response: DataResponse<Vec<Stop>> = get_route_json(&format!(
         "{BASE}/route-stop/{}/{direction}/{}",
         encode(route),
         encode(service_type)

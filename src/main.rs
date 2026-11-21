@@ -6,6 +6,7 @@ mod store;
 mod ui;
 
 fn main() {
+    std::thread::spawn(api::catalog::initialise_stops);
     #[cfg(feature = "desktop")]
     {
         dioxus::LaunchBuilder::desktop().launch(ui::App);

@@ -96,6 +96,21 @@ fn migrates_legacy_favourites_and_uses_the_new_key_after_edits() {
 }
 
 #[test]
+fn citybus_bookmarks_keep_their_identity_when_the_snapshot_changes() {
+    let stop = |direction: &str, service_type: &str, stop_name: &str| Favourite::Bus {
+        route: "720".into(),
+        company: "CTB".into(),
+        direction: direction.into(),
+        service_type: service_type.into(),
+        stop_id: "003155".into(),
+        stop_name: stop_name.into(),
+    };
+    let saved = [stop("OI", "", "嘉亨灣")];
+    assert!(contains(&saved, &stop("O", "1", "西灣河 (嘉亨灣)")));
+    assert!(!contains(&saved, &stop("I", "1", "西灣河 (嘉亨灣)")));
+}
+
+#[test]
 fn guards_saves_before_and_during_load() {
     block_on(async {
         let backend = MemoryStorage::default();

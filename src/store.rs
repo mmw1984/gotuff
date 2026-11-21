@@ -100,6 +100,39 @@ pub enum Favourite {
 }
 
 impl Favourite {
+    pub fn same_stop(&self, other: &Self) -> bool {
+        let citybus_key = |direction: &str| match direction {
+            "I" | "IO" | "inbound" => Some('I'),
+            "O" | "OI" | "outbound" => Some('O'),
+            _ => None,
+        };
+        match (self, other) {
+            (
+                Self::Bus {
+                    route,
+                    company,
+                    direction,
+                    stop_id,
+                    ..
+                },
+                Self::Bus {
+                    route: other_route,
+                    company: other_company,
+                    direction: other_direction,
+                    stop_id: other_stop,
+                    ..
+                },
+            ) if company == "CTB" && other_company == company => {
+                route == other_route
+                    && stop_id == other_stop
+                    && (direction == other_direction
+                        || citybus_key(direction)
+                            .is_some_and(|bound| Some(bound) == citybus_key(other_direction)))
+            }
+            _ => self == other,
+        }
+    }
+
     pub fn title(&self) -> String {
         match self {
             Self::Bus {
@@ -117,7 +150,7 @@ impl Favourite {
 }
 
 pub fn contains(items: &[Favourite], candidate: &Favourite) -> bool {
-    items.iter().any(|item| item == candidate)
+    items.iter().any(|item| item.same_stop(candidate))
 }
 
 pub async fn load() -> Vec<Favourite> {

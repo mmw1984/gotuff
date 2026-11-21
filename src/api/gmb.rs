@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::get_json;
+use super::{get_json, get_route_json};
 
 const BASE: &str = "https://data.etagmb.gov.hk";
 
@@ -143,26 +143,23 @@ pub struct StopEtas {
     pub eta: Vec<Eta>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub struct StopLocation {
     pub coordinates: Coordinates,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub struct Coordinates {
     pub wgs84: Wgs84,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub struct Wgs84 {
     pub latitude: f64,
     pub longitude: f64,
-}
-
-pub async fn stop_location(stop_id: &str) -> Result<StopLocation, String> {
-    let response: super::DataResponse<StopLocation> =
-        get_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
-    Ok(response.data)
 }
 
 pub async fn stop_etas(stop_id: &str) -> Result<Vec<StopEtas>, String> {
@@ -186,7 +183,7 @@ pub async fn routes(region: &str) -> Result<Vec<RouteSummary>, String> {
 }
 
 pub async fn route(region: &str, route_code: &str) -> Result<Vec<RouteVariant>, String> {
-    let response: RouteResponse = get_json(&format!(
+    let response: RouteResponse = get_route_json(&format!(
         "{BASE}/route/{}/{}",
         encode(region),
         encode(route_code)
@@ -196,7 +193,7 @@ pub async fn route(region: &str, route_code: &str) -> Result<Vec<RouteVariant>, 
 }
 
 pub async fn route_stops(route_id: &str, route_seq: &str) -> Result<Vec<Stop>, String> {
-    let response: RouteStopsResponse = get_json(&format!(
+    let response: RouteStopsResponse = get_route_json(&format!(
         "{BASE}/route-stop/{}/{}",
         encode(route_id),
         encode(route_seq)
@@ -206,7 +203,8 @@ pub async fn route_stops(route_id: &str, route_seq: &str) -> Result<Vec<Stop>, S
 }
 
 pub async fn stop_coordinates(stop_id: &str) -> Result<Option<(f64, f64)>, String> {
-    let response: StopResponse = get_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
+    let response: StopResponse =
+        get_route_json(&format!("{BASE}/stop/{}", encode(stop_id))).await?;
     Ok(response
         .data
         .coordinates

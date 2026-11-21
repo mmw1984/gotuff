@@ -8,7 +8,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use futures_timer::Delay;
 use serde::Deserialize;
 
-use super::{ctb, get_response_with, kmb, mtr};
+use super::{catalog, ctb, get_response_with, kmb, mtr};
 
 const CATALOG: &str = "https://data.hkbus.app/routeFareList.min.json";
 const CATALOG_MIRROR: &str = "https://hkbus.github.io/hk-bus-crawling/routeFareList.min.json";
@@ -42,6 +42,40 @@ pub struct SearchRoute {
     pub route_id: Option<String>,
     /// GMB region (HKI, KLN, or NT).
     pub region: Option<String>,
+}
+
+pub fn bundled_index() -> Arc<[SearchRoute]> {
+    static ROUTES: std::sync::LazyLock<Arc<[SearchRoute]>> = std::sync::LazyLock::new(|| {
+        catalog::routes()
+            .iter()
+            .map(|row| {
+                let (operator, joint) = match row.operator {
+                    catalog::Operator::Kmb => (if row.long_win { "LWB" } else { "KMB" }, "CTB"),
+                    catalog::Operator::Ctb => ("CTB", "KMB"),
+                    catalog::Operator::Gmb => ("GMB", ""),
+                };
+                let joint_operator = (!row.joint_direction.is_empty()).then_some(joint);
+                SearchRoute {
+                    operator,
+                    operator_colour: operator_colour(operator, row.number()),
+                    route: row.number().to_owned(),
+                    origin: row.origin.clone(),
+                    destination: row.destination.clone(),
+                    origin_en: row.origin_en.clone(),
+                    destination_en: row.destination_en.clone(),
+                    joint_operator,
+                    joint_operator_colour: joint_operator
+                        .map(|code| operator_colour(code, row.number())),
+                    joint_direction: joint_operator.map(|_| row.joint_direction.clone()),
+                    direction: row.direction.clone(),
+                    service_type: row.service_type().to_owned(),
+                    route_id: (row.operator == catalog::Operator::Gmb).then(|| row.id.clone()),
+                    region: (row.operator == catalog::Operator::Gmb).then(|| row.region.clone()),
+                }
+            })
+            .collect()
+    });
+    Arc::clone(&ROUTES)
 }
 
 /// Load the route index once per app process. Calls share the same in-flight

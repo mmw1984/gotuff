@@ -2014,6 +2014,7 @@ dependencies = [
  "chrono",
  "csv",
  "dioxus",
+ "flate2",
  "futures",
  "futures-timer",
  "hk-planner",
