@@ -95,23 +95,28 @@ pub async fn upcoming_departures(
     {
         return Err(format!("無效電車站代碼：{stop_code}"));
     }
-    let mut cache = ETAS.lock().await;
-    let cache = cache.get_or_insert_with(EtaCache::default);
-    if let Some(rows) = cache.fresh(stop_code, direction, Instant::now()) {
-        return Ok(rows.to_vec());
-    }
+    let stale = {
+        let mut cache = ETAS.lock().await;
+        let cache = cache.get_or_insert_with(EtaCache::default);
+        if let Some(rows) = cache.fresh(stop_code, direction, Instant::now()) {
+            return Ok(rows.to_vec());
+        }
+        cache
+            .get(stop_code, direction)
+            .map(|(_, rows)| rows.clone())
+    };
     let mobile = mobile_departures(stop_code, direction).await;
     let legacy = if mobile.is_err() {
         legacy_departures(stop_code).await
     } else {
         Ok(Vec::new())
     };
-    let stale = cache
-        .get(stop_code, direction)
-        .map(|(_, rows)| rows.as_slice());
-    let (rows, fresh) = resolve_departures(mobile, legacy, stale)?;
+    let (rows, fresh) = resolve_departures(mobile, legacy, stale.as_deref())?;
     if fresh {
-        cache.insert(stop_code, direction, Instant::now(), rows.clone());
+        ETAS.lock()
+            .await
+            .get_or_insert_with(EtaCache::default)
+            .insert(stop_code, direction, Instant::now(), rows.clone());
     }
     Ok(rows)
 }
