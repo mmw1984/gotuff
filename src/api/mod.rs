@@ -7,6 +7,7 @@ pub mod gmb;
 pub mod kmb;
 pub mod lrt;
 pub mod mtr;
+pub mod nearby;
 
 pub type EtaView = (String, String);
 
