@@ -3,6 +3,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
 pub mod ctb;
+pub mod ferry;
 pub mod gmb;
 // The planner is exposed for future callers. The app does not have a journey UI yet.
 #[allow(dead_code)]
@@ -11,14 +12,44 @@ pub mod kmb;
 pub mod lrt;
 pub mod mtr;
 pub mod nearby;
+// Static rail dataset for upcoming map and nearby features.
+#[allow(dead_code)]
+pub mod rail_data;
 // The search UI is integrated in a separate change.
 #[allow(dead_code)]
 pub mod search;
 // Consumed by the route map, which lands separately.
 #[allow(dead_code)]
 pub mod shape;
+pub mod tram;
 
-pub type EtaView = (String, String);
+async fn get_text(url: &str, referer: &str) -> Result<String, String> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
+    CLIENT
+        .get(url)
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (compatible; HKTransit/0.1)",
+        )
+        .header(reqwest::header::REFERER, referer)
+        .timeout(std::time::Duration::from_secs(90))
+        .send()
+        .await
+        .map_err(|error| format!("網絡連線失敗：{error}"))?
+        .error_for_status()
+        .map_err(|error| format!("服務暫時未能使用：{error}"))?
+        .text()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))
+}
+
+pub fn minutes_until_at(
+    departure: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> i64 {
+    (departure - now).num_minutes().max(0)
+}
 
 pub fn deserialize_string<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
@@ -48,6 +79,27 @@ where
             .map_err(|_| serde::de::Error::custom("expected a 32-bit unsigned integer")),
         other => Err(serde::de::Error::custom(format!(
             "expected a 32-bit unsigned integer, found {other}"
+        ))),
+    }
+}
+
+pub fn deserialize_option_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(value) => value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("expected a floating-point number")),
+        serde_json::Value::String(value) if value.trim().is_empty() => Ok(None),
+        serde_json::Value::String(value) => {
+            value.parse().map(Some).map_err(serde::de::Error::custom)
+        }
+        other => Err(serde::de::Error::custom(format!(
+            "expected a floating-point number, found {other}"
         ))),
     }
 }
@@ -141,6 +193,22 @@ mod tests {
         let response: DataResponse<Vec<serde_json::Value>> =
             serde_json::from_str(r#"{"data":[{"route":"1A"}]}"#).unwrap();
         assert_eq!(response.data[0]["route"], "1A");
+    }
+
+    #[test]
+    fn parses_coordinates_from_numbers_and_strings() {
+        #[derive(Deserialize)]
+        struct Coordinates {
+            #[serde(deserialize_with = "deserialize_option_f64")]
+            lat: Option<f64>,
+            #[serde(deserialize_with = "deserialize_option_f64")]
+            lon: Option<f64>,
+        }
+
+        let coordinates: Coordinates =
+            serde_json::from_str(r#"{"lat":"22.32","lon":114.17}"#).unwrap();
+        assert_eq!(coordinates.lat, Some(22.32));
+        assert_eq!(coordinates.lon, Some(114.17));
     }
 
     #[test]

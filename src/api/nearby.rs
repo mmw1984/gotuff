@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
@@ -33,6 +31,7 @@ pub enum DepartureKind {
         stop_id: String,
         route_id: String,
         route_seq: String,
+        region: String,
     },
     Lrt {
         station_id: String,
@@ -367,6 +366,7 @@ struct Service {
     id: String,
     direction: String,
     destination: String,
+    region: String,
     stops: Option<Vec<(String, String)>>,
 }
 
@@ -425,6 +425,7 @@ async fn discover_services(cache: &mut StopIndex, minibus: bool) -> Result<(), S
             Ok(variants
                 .into_iter()
                 .flat_map(|variant| {
+                    let region = region.clone();
                     variant
                         .directions
                         .into_iter()
@@ -433,6 +434,7 @@ async fn discover_services(cache: &mut StopIndex, minibus: bool) -> Result<(), S
                             id: variant.route_id.clone(),
                             direction: direction.route_seq,
                             destination: direction.dest_tc,
+                            region: region.clone(),
                             stops: None,
                         })
                 })
@@ -453,6 +455,7 @@ async fn discover_services(cache: &mut StopIndex, minibus: bool) -> Result<(), S
                     id: route.route.clone(),
                     direction: direction.into(),
                     destination,
+                    region: String::new(),
                     stops: None,
                 });
             }
@@ -517,8 +520,8 @@ async fn road_index(minibus: bool) -> Result<(Vec<NearbyStop>, Vec<Service>), St
             NearbyStop {
                 stop: id,
                 name_tc: stop.name_tc,
-                lat: stop.lat,
-                lon: stop.lon,
+                lat: stop.lat.map(|lat| lat.to_string()).unwrap_or_default(),
+                lon: stop.lon.map(|lon| lon.to_string()).unwrap_or_default(),
             }
         };
         Ok::<_, String>(stop)
@@ -581,6 +584,7 @@ fn gmb_rows(
                     stop_id: stop.stop.clone(),
                     route_id: eta.route_id,
                     route_seq: eta.route_seq,
+                    region: service.region.clone(),
                 },
                 route: service.route.clone(),
                 colour: "#198e45".into(),
@@ -700,12 +704,10 @@ fn lrt_rows(
 
 async fn light_rail(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture>, String> {
     let stations = lrt::stations()?;
-    let coordinates = lrt::coordinates()?;
     let mut selected: Vec<_> = stations
         .iter()
         .filter_map(|station| {
-            let &(station_lat, station_lon) = coordinates.get(&station.id)?;
-            let distance = haversine_distance(lat, lon, station_lat, station_lon);
+            let distance = haversine_distance(lat, lon, station.lat?, station.lon?);
             (distance <= radius_m).then_some((station, distance))
         })
         .collect();
@@ -822,6 +824,7 @@ mod tests {
                         id: variant.route_id.clone(),
                         direction: direction.route_seq,
                         destination: direction.dest_tc,
+                        region: "HKI".into(),
                         stops: None,
                     })
             })
@@ -880,6 +883,7 @@ mod tests {
         assert!(
             matches!(&minibus[0].kind, DepartureKind::Gmb { route_id, route_seq, .. } if route_id == "2006408" && route_seq == "1")
         );
+        assert!(matches!(&minibus[0].kind, DepartureKind::Gmb { region, .. } if region == "HKI"));
 
         let light_rail = light_rail_rows(75.0);
         assert_eq!(light_rail.len(), 4);
