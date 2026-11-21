@@ -1,0 +1,9 @@
+.operator-wordmark {
+  font-family: 'Arial Narrow', 'Liberation Sans Narrow', sans-serif;
+  font-stretch: condensed;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+.operator-kmb { color: #e53935; }
+.operator-ctb { color: #2764a3; }
+.operator-mtr { color: #a6243a; }

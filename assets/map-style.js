@@ -1,0 +1,59 @@
+/* OpenFreeMap Liberty → quiet, bilingual transit basemap. */
+window.hkMapStyle = function (baseStyleJson) {
+  const style = JSON.parse(JSON.stringify(baseStyleJson));
+  const english = ['coalesce', ['get', 'name:en'], ['get', 'name_en'], ['get', 'name:latin'], ''];
+  const chinese = ['coalesce', ['get', 'name:zh'], ['get', 'name:nonlatin'], ['get', 'name'], ''];
+  for (const layer of style.layers) {
+    const id = layer.id;
+    const source = layer['source-layer'];
+    const paint = layer.paint || (layer.paint = {});
+    const layout = layer.layout || (layer.layout = {});
+    if (layer.type === 'background') paint['background-color'] = '#f2efe9';
+    if (layer.type === 'raster' || layer.type === 'fill-extrusion') layout.visibility = 'none';
+    if (layer.type === 'fill') {
+      delete paint['fill-pattern'];
+      paint['fill-color'] = '#f2efe9';
+      if (/park|wood|grass|cemetery|pitch/.test(id)) paint['fill-color'] = '#cdebc5';
+      if (id === 'landuse_residential') paint['fill-color'] = '#eeebe6';
+      if (source === 'water') paint['fill-color'] = '#a9d3ee';
+      if (source === 'transportation') paint['fill-color'] = '#fafafa';
+      if (source === 'building') {
+        delete layer.maxzoom;
+        paint['fill-color'] = '#e0ddd8';
+        paint['fill-outline-color'] = '#d4d1cd';
+      }
+    }
+    if (layer.type === 'line') {
+      if (source === 'transportation') {
+        paint['line-color'] = /rail/.test(id) ? '#b0b0b5' : /casing/.test(id) ? '#c8c8cc' : /motorway|trunk|primary|secondary/.test(id) ? '#ffffff' : '#fafafa';
+      } else if (source === 'waterway') paint['line-color'] = '#a9d3ee';
+      else if (source === 'park') paint['line-color'] = '#c4dfbd';
+      else paint['line-color'] = '#c8c8cc';
+    }
+    if (layer.type === 'symbol') {
+      const uppercase = source === 'transportation_name' || source === 'place';
+      if (layout['text-field']) {
+        const en = uppercase ? ['upcase', english] : english;
+        layout['text-field'] = ['case', ['==', english, ''], chinese, ['==', english, chinese], en, ['concat', en, '\n', chinese]];
+        layout['text-font'] = ['Noto Sans Regular'];
+        layout['text-transform'] = 'none';
+        layout['text-letter-spacing'] = uppercase ? 0.08 : 0;
+        paint['text-color'] = '#6b6b6b';
+        paint['text-halo-color'] = '#ffffff';
+        paint['text-halo-width'] = 1.2;
+        paint['text-halo-blur'] = 0.5;
+      }
+      delete layout['icon-image'];
+      if (!layout['text-field'] || /shield|airport/.test(id)) layout.visibility = 'none';
+      if (source === 'poi') {
+        if (id === 'poi_transit') layout.visibility = 'none';
+        else {
+          layer.filter = ['all', layer.filter || true, ['any', ['in', ['get', 'class'], ['literal', ['school', 'college', 'park']]], ['in', ['get', 'subclass'], ['literal', ['school', 'university', 'park']]]]];
+          layout['text-size'] = 10;
+          layout['text-offset'] = [0, 0];
+        }
+      }
+    }
+  }
+  return style;
+};
