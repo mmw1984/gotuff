@@ -30,9 +30,7 @@ fn main() {
     glyph_files.retain(|rel| rel.ends_with(".pbf"));
     glyph_files.sort();
     let mut files = Vec::new();
-    for dir in ["assets/sprites"] {
-        collect(&root.join(dir), &root, &mut files);
-    }
+    collect(&root.join("assets/sprites"), &root, &mut files);
     files.retain(|rel| rel.ends_with(".json") || rel.ends_with(".png"));
     files.sort();
     // Pack every glyph range into one blob — the localmap protocol then
@@ -66,7 +64,7 @@ fn main() {
     write_if_changed(&root.join("assets/fonts-idx.json"), idx.as_bytes());
     let mut body = String::from("static LOCAL_MAP_ASSETS: &[(&str, manganis::Asset)] = &[");
     for rel in &files {
-        let logical = rel.strip_prefix("assets/").unwrap_or(&rel);
+        let logical = rel.strip_prefix("assets/").unwrap_or(rel);
         body.push_str(&format!(
             "({logical:?}, asset!(\"/{rel}\")),",
             logical = logical,

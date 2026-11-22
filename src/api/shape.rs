@@ -51,9 +51,10 @@ const STOP_MATCH_TOLERANCE_M: f64 = 30.0;
 /// skipping the two portal queries means the straight stop-to-stop
 /// placeholder line (and the live-marker suppression that goes with it) is
 /// only ever visible on the very first open of a route.
-static SHAPE_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, Vec<(f64, f64)>>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+type ShapeCacheMap = std::collections::HashMap<String, Vec<(f64, f64)>>;
+
+static SHAPE_CACHE: std::sync::LazyLock<std::sync::Mutex<ShapeCacheMap>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// A bundled Community-GTFS route entry: the shape kept Google-encoded (a
 /// few kilobytes per route instead of a decoded `Vec` held for the whole
@@ -1189,7 +1190,7 @@ mod tests {
             };
             let parts: Vec<Vec<[f64; 2]>> = serde_json::from_str(&parts).unwrap();
             let mut shape = stitch_parts(parts);
-            let Some(stops) = catalog::route_stops(*operator, *route, *bound, "1") else {
+            let Some(stops) = catalog::route_stops(*operator, route, bound, "1") else {
                 println!("{route} {bound}: no catalog stops");
                 continue;
             };

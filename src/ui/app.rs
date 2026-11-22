@@ -74,16 +74,9 @@ const LOCATE_RECENTER_MAX_ACCURACY_M: f64 = 300.0;
 /// Search via Back (e.g. returning from a route) keeps the generic slide-in.
 static SEARCH_JUST_OPENED: GlobalSignal<bool> = Signal::global(|| false);
 
-/// The home screen Search was opened from, kept for the length of the open
-/// morph so Home stays mounted *under* the growing page — the card expands
-/// over the real home (pill included) instead of a bare map, which is what
-/// makes it read as the pill becoming the page rather than a white mask.
-static SEARCH_OPEN_FROM: GlobalSignal<Option<Screen>> = Signal::global(|| None);
-
-/// Brief window after Search pops back to Home during which a ghost copy of
-/// the search screen stays mounted over Home so it can shrink into the pill —
-/// the reverse half of the morph instead of an instant unmount.
 static SEARCH_CLOSING: GlobalSignal<bool> = Signal::global(|| false);
+
+static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
 
 fn live_source_label() -> &'static str {
     match LIVE_PREF() {
@@ -1238,7 +1231,7 @@ pub fn App() -> Element {
                         let locate_fix = fresh
                             && event
                                 .accuracy
-                                .map_or(true, |a| a <= LOCATE_RECENTER_MAX_ACCURACY_M)
+                                .is_none_or(|a| a <= LOCATE_RECENTER_MAX_ACCURACY_M)
                             && LOCATE_RECENTER_UNTIL().is_some_and(|until| Instant::now() < until);
                         // Only fresh fixes move the camera — a stale
                         // last-known emit can be kilometres off and the user
@@ -1570,11 +1563,14 @@ pub fn App() -> Element {
                 initial_stop.set((!station.is_empty()).then(|| station.to_owned()));
                 // Direction 2 is the UP direction; at its terminus the only
                 // departing trains run DOWN, so default the other way.
-                let direction = rail_data::mtr_line(line)
+                let direction = if rail_data::mtr_line(line)
                     .and_then(|line| line.stations.first())
                     .is_some_and(|first| *first == station)
-                    .then_some(1)
-                    .unwrap_or(2);
+                {
+                    1
+                } else {
+                    2
+                };
                 push_navigation(
                     screen,
                     navigation_stack,
@@ -1660,21 +1656,25 @@ pub fn App() -> Element {
         asset!("/assets/fonts/GlowSansTC-Medium.woff2"),
         asset!("/assets/fonts/GlowSansTC-Bold.woff2"),
     );
-    // During the open morph Home stays the rendered layer underneath the
-    // growing search page, so the card expands over the real home (and its
-    // pill) instead of a bare map — that's what makes the pill read as
-    // becoming the page rather than a white mask sliding over the map.
     let current_screen = screen();
-    let displayed = match (SEARCH_OPEN_FROM(), current_screen.clone()) {
-        (Some(previous), Screen::Search(_)) => previous,
-        (_, screen) => screen,
-    };
-    let favourites_open = matches!(displayed, Screen::Favourites);
-    let is_home = matches!(displayed, Screen::Home | Screen::Favourites);
     let search_mode = match current_screen {
         Screen::Search(mode) => Some(mode),
         _ => None,
     };
+    let under_search = if search_mode.is_some() {
+        navigation_stack
+            .read()
+            .iter()
+            .rev()
+            .nth(1)
+            .cloned()
+            .filter(|prev| matches!(prev, Screen::Home | Screen::Favourites))
+    } else {
+        None
+    };
+    let displayed = under_search.unwrap_or_else(|| current_screen.clone());
+    let favourites_open = matches!(displayed, Screen::Favourites);
+    let is_home = matches!(displayed, Screen::Home | Screen::Favourites);
     let search_key = match search_mode {
         Some(SearchMode::Bus) => "search-bus",
         Some(SearchMode::Minibus) => "search-gmb",
@@ -1750,7 +1750,7 @@ if (window.__hkMeasurePill !== measurePill) {
                     rsx! {
                         div {
                             class: if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
-                            "inert": favourites_open.then_some(""),
+                            "inert": (favourites_open || search_mode.is_some()).then_some(""),
                             div { class: "home-map-watermark",
                                 span { class: "osm-attrib", "© OpenStreetMap" }
                                 div { class: "home-wm-brand",
@@ -2313,20 +2313,12 @@ if (window.__hkMeasurePill !== measurePill) {
                                         haptic(Haptic::Light);
                                         *SEARCH_JUST_OPENED.write() = true;
                                         *SEARCH_CLOSING.write() = false;
-                                        // Keep this screen mounted beneath the
-                                        // growing page for the morph, then let
-                                        // it drop once the page has covered it.
-                                        *SEARCH_OPEN_FROM.write() = Some(screen());
-                                        spawn(async move {
-                                            Delay::new(Duration::from_millis(540)).await;
-                                            *SEARCH_OPEN_FROM.write() = None;
-                                        });
                                         push_navigation(screen, navigation_stack, Screen::Search(SearchMode::All));
                                     },
                                     SearchIcon {}
                                     span { class: "search-prompt",
                                         "想"
-                                        SearchWord {}
+                                        SearchWord { live: search_mode.is_none() && !SEARCH_CLOSING() }
                                         "？"
                                     }
                                 }
@@ -2812,8 +2804,7 @@ fn handle_navigation_back(
     if leaving_search && matches!(next, Screen::Home | Screen::Favourites) {
         *SEARCH_CLOSING.write() = true;
         spawn(async move {
-            // Matches the 420ms collapse animation (plus a frame of slack).
-            Delay::new(Duration::from_millis(440)).await;
+            Delay::new(Duration::from_millis(475)).await;
             *SEARCH_CLOSING.write() = false;
         });
     }
@@ -2963,6 +2954,17 @@ fn SearchScreen(
             } else {
                 "search-screen"
             },
+            div { class: "search-morph-pill", aria_hidden: "true",
+                span { class: "search-morph-pill-label",
+                    SearchIcon {}
+                    span { class: "search-prompt",
+                        "想"
+                        SearchWord {}
+                        "？"
+                    }
+                }
+            }
+            div { class: "search-morph-clip",
             header { class: "search-header",
                 button {
                     class: "back-button",
@@ -3312,6 +3314,7 @@ fn SearchScreen(
                         BackspaceIcon {}
                     }
                 }
+            }
             }
         }
     }
@@ -4042,7 +4045,7 @@ fn RouteDetail(
                 map::set_live_buses(&bus.route, direction, &agencies, &stops, &bounds);
             }
             RouteSelection::Gmb { .. } => {
-                map::set_live_buses(&selection.route(), "", &[], &stops, &[])
+                map::set_live_buses(selection.route(), "", &[], &stops, &[])
             }
             RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => {
                 map::set_live_buses("", "", &[], &[], &[])
@@ -6870,15 +6873,19 @@ fn SearchIcon() -> Element {
 }
 
 #[component]
-fn SearchWord() -> Element {
-    let mut flipped = use_signal(|| false);
+fn SearchWord(#[props(default = false)] live: bool) -> Element {
+    let mut is_live = use_signal(|| live);
+    is_live.set(live);
     use_future(move || async move {
         loop {
             Delay::new(Duration::from_secs(5)).await;
-            flipped.toggle();
+            if is_live() {
+                let current = *SEARCH_WORD_FLIPPED.peek();
+                *SEARCH_WORD_FLIPPED.write() = !current;
+            }
         }
     });
-    let active = flipped();
+    let active = SEARCH_WORD_FLIPPED();
     rsx! {
         span { class: "search-word",
             for (index, ch) in "去邊度".chars().enumerate() {

@@ -217,6 +217,15 @@
       return;
     }
     if (!backTarget) return;
+    if (backTarget.classList?.contains("search-screen")) {
+      Object.assign(backTarget.style, {
+        animation: "", overflow: "", borderRadius: "",
+        transition: "transform 200ms cubic-bezier(.2,1.4,.4,1)",
+        transform: "translateX(0) scale(1)",
+      });
+      backTimer = setTimeout(clearBack, 210);
+      return;
+    }
     Object.assign(backTarget.style, {
       transition: "transform 200ms cubic-bezier(.2,1.4,.4,1), border-radius 200ms ease-out",
       transform: "translateX(0) scale(1)", borderRadius: "0px",

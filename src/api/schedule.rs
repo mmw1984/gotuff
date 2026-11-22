@@ -82,7 +82,9 @@ struct GmbWindow {
 /// GMB route-endpoint windows keyed by `(region, route_code)` — the pack
 /// omits supplementary, dedicated and overnight workings, and this fills
 /// that gap so they are still filtered by their real service hours.
-static GMB_WINDOWS: LazyLock<std::sync::Mutex<HashMap<(String, String), Vec<GmbWindow>>>> =
+type GmbWindowMap = HashMap<(String, String), Vec<GmbWindow>>;
+
+static GMB_WINDOWS: LazyLock<std::sync::Mutex<GmbWindowMap>> =
     LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// `"HH:MM:SS"` -> minutes after midnight.

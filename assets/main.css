@@ -963,6 +963,12 @@ button:disabled {
   color: #fff;
 }
 
+.app-shell:has(> .search-screen) .search-pill {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
 .search-screen {
   position: absolute;
   z-index: 5;
@@ -977,83 +983,187 @@ button:disabled {
   animation: search-enter 240ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
-/* Reveal the real search field with the rounded surface, instead of covering
-   the Home pill with an opaque, empty shape on the first frame. */
+.search-morph-pill {
+  display: none;
+}
+
+.search-morph-clip {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .search-screen:is(.search-fresh, .search-closing) {
-  --search-morph-duration: 520ms;
-  --search-morph-curve: cubic-bezier(0.35, 0, 0.25, 1);
+  --search-morph-curve: cubic-bezier(0.3, 0.8, 0.3, 1);
   --search-pill-insets:
     var(--search-from-top, 0px) var(--search-from-right, 0px)
     var(--search-from-bottom, 0px) var(--search-from-left, 0px);
-  animation:
-    search-morph var(--search-morph-duration) var(--search-morph-curve) both,
-    search-surface-reveal var(--search-morph-duration) ease-in-out both;
+  background: transparent;
+  clip-path: none;
+  overflow: visible;
+  animation: none;
 }
 
 .search-screen.search-closing {
-  --search-morph-duration: 420ms;
   pointer-events: none;
-  animation:
-    search-morph var(--search-morph-duration) var(--search-morph-curve) both reverse,
-    search-close-handoff var(--search-morph-duration) ease-in-out both;
 }
 
-/* Opening keeps content at its final position: it crossfades in once the
-   painted surface has nearly finished expanding. */
-.search-screen.search-fresh > :is(.search-header, .search-results, .route-keypad) {
-  animation: search-open-content var(--search-morph-duration) ease-in-out both;
+.search-screen:is(.search-fresh, .search-closing) .search-morph-pill {
+  position: absolute;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+  overflow: hidden;
+  pointer-events: none;
+  background: #fff;
 }
 
-.search-screen.search-closing > :is(.search-header, .search-results, .route-keypad) {
-  animation: search-close-content var(--search-morph-duration) ease-out both;
-}
-
-/* This is only the existing surface's finish; the Home pill supplies the
-   real label and icon at the end of the handoff. */
-.search-screen:is(.search-fresh, .search-closing)::before {
+.search-screen:is(.search-fresh, .search-closing) .search-morph-pill::before {
   content: "";
   position: absolute;
-  z-index: -1;
-  pointer-events: none;
+  inset: 0;
+  border-radius: inherit;
   background: var(--search-pill-fill);
   box-shadow: var(--search-pill-edge);
+  pointer-events: none;
+}
+
+.search-morph-pill-label {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  color: #c0c0c5;
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.6px;
+  white-space: nowrap;
+}
+
+.search-morph-pill-label .asset-mask-icon {
+  width: 16px;
+  height: 16px;
+  opacity: 0.2;
+}
+
+.search-screen:is(.search-fresh, .search-closing) .search-morph-clip > .route-keypad {
+  animation: none;
+}
+
+.search-screen.search-fresh .search-morph-pill {
+  animation: search-pill-box-open 480ms var(--search-morph-curve) both;
+}
+
+.search-screen.search-fresh .search-morph-pill::before {
+  animation: search-pill-tint-open 480ms ease-out both;
+}
+
+.search-screen.search-fresh .search-morph-pill-label {
+  animation: search-pill-label-open 480ms ease-out both;
+}
+
+.search-screen.search-fresh .search-morph-clip {
   animation:
-    search-pill-surface-morph var(--search-morph-duration) var(--search-morph-curve) both,
-    search-open-pill-finish var(--search-morph-duration) ease-in-out both;
+    search-clip-open 480ms var(--search-morph-curve) both,
+    search-content-open 480ms ease-out both;
 }
 
-.search-screen.search-closing::before {
+.search-screen.search-closing .search-morph-pill {
+  animation: search-pill-box-close 460ms var(--search-morph-curve) both;
+}
+
+.search-screen.search-closing .search-morph-pill::before {
+  animation: search-pill-tint-close 460ms ease-out both;
+}
+
+.search-screen.search-closing .search-morph-pill-label {
+  animation: search-pill-label-close 460ms ease-out both;
+}
+
+.search-screen.search-closing .search-morph-clip {
   animation:
-    search-pill-surface-morph var(--search-morph-duration) var(--search-morph-curve) both reverse,
-    search-close-pill-finish var(--search-morph-duration) ease-in-out both;
+    search-clip-close 460ms var(--search-morph-curve) both,
+    search-content-close 460ms ease-out both;
 }
 
-@keyframes search-open-content {
-  0%, 53% { opacity: 0; }
-  83%, 100% { opacity: 1; }
+@keyframes search-pill-box-open {
+  0% {
+    inset: var(--search-pill-insets);
+    border-radius: var(--search-from-radius, 36px);
+    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(28, 41, 43, 0);
+  }
+
+  25% {
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(28, 41, 43, 0.08);
+  }
+
+  100% {
+    inset: 0;
+    border-radius: var(--search-to-radius, 28px);
+    box-shadow: 0 4px 30px rgba(0, 0, 0, 0), 0 0 0 1px rgba(28, 41, 43, 0);
+  }
 }
 
-@keyframes search-close-content {
-  from { opacity: 1; }
-  20%, 100% { opacity: 0; }
+@keyframes search-pill-box-close {
+  0% {
+    inset: 0;
+    border-radius: var(--search-to-radius, 28px);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(28, 41, 43, 0.05);
+  }
+
+  30% {
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(28, 41, 43, 0.09);
+  }
+
+  100% {
+    inset: var(--search-pill-insets);
+    border-radius: var(--search-from-radius, 36px);
+    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(28, 41, 43, 0);
+  }
 }
 
-@keyframes search-open-pill-finish {
-  0%, 48% { opacity: 1; }
-  83%, 100% { opacity: 0; }
+@keyframes search-pill-tint-open {
+  0%, 18% { opacity: 1; }
+  68%, 100% { opacity: 0; }
 }
 
-@keyframes search-close-pill-finish {
-  0%, 12% { opacity: 0; }
-  48%, 100% { opacity: 1; }
+@keyframes search-pill-tint-close {
+  0% { opacity: 0; }
+  32%, 100% { opacity: 1; }
 }
 
-@keyframes search-close-handoff {
-  0%, 64% { opacity: 1; }
-  100% { opacity: 0; }
+@keyframes search-pill-label-open {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  22%, 100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
 }
 
-@keyframes search-morph {
+@keyframes search-pill-label-close {
+  0%, 24% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+
+  60%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes search-clip-open {
   from {
     clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px));
   }
@@ -1063,22 +1173,24 @@ button:disabled {
   }
 }
 
-@keyframes search-surface-reveal {
-  0%, 8% { opacity: 0; }
-  62% { opacity: 0.92; }
-  100% { opacity: 1; }
-}
-
-@keyframes search-pill-surface-morph {
+@keyframes search-clip-close {
   from {
-    inset: var(--search-pill-insets);
-    border-radius: var(--search-from-radius, 36px);
+    clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
   }
 
   to {
-    inset: 0;
-    border-radius: var(--search-to-radius, 28px);
+    clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px));
   }
+}
+
+@keyframes search-content-open {
+  0%, 34% { opacity: 0; }
+  82%, 100% { opacity: 1; }
+}
+
+@keyframes search-content-close {
+  0% { opacity: 1; }
+  18%, 100% { opacity: 0; }
 }
 
 @keyframes search-enter {
@@ -1494,16 +1606,26 @@ button:disabled {
 @media (prefers-reduced-motion: reduce) {
   .route-keypad,
   .search-screen,
-  .search-screen:is(.search-fresh, .search-closing),
-  .search-screen:is(.search-fresh, .search-closing)::before,
-  .search-screen.search-fresh > :is(.search-header, .search-results, .route-keypad),
-  .search-screen.search-closing > :is(.search-header, .search-results, .route-keypad) {
+  .search-screen:is(.search-fresh, .search-closing) .search-morph-pill,
+  .search-screen:is(.search-fresh, .search-closing) .search-morph-pill::before,
+  .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
+  .search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
     animation: none;
   }
 
-  /* Without the collapse animation the closing page would linger static. */
+  .search-screen.search-fresh {
+    background: #fff;
+    clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
+  }
+
+  .search-screen.search-fresh .search-morph-pill,
   .search-closing {
     display: none;
+  }
+
+  .app-shell:has(> .search-screen.search-closing) .search-pill {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 

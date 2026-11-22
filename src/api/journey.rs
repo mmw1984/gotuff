@@ -627,8 +627,10 @@ struct PedResult {
     steps: Arc<[PedStep]>,
 }
 
+type PedKey = ([u64; 2], [u64; 2]);
+
 async fn pedroute(from: Coordinates, to: Coordinates) -> Option<PedResult> {
-    static CACHE: OnceLock<Mutex<HashMap<([u64; 2], [u64; 2]), PedResult>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PedKey, PedResult>>> = OnceLock::new();
     let key = (
         [from.lat.to_bits(), from.lon.to_bits()],
         [to.lat.to_bits(), to.lon.to_bits()],
