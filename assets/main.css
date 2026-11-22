@@ -4059,12 +4059,12 @@ body:not(.entrance-done) .home-bottom-glass {
 
 .walk-nav-maneuver {
   display: flex;
-  width: 44px;
-  height: 44px;
+  width: 52px;
+  height: 52px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  border-radius: 14px;
+  border-radius: 16px;
   background: #e8f1fd;
   color: #1a73e8;
 }
@@ -4076,8 +4076,8 @@ body:not(.entrance-done) .home-bottom-glass {
 }
 
 .walk-nav-maneuver svg {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
 }
 
 .walk-nav-instruction-body {
@@ -4089,10 +4089,10 @@ body:not(.entrance-done) .home-bottom-glass {
 }
 
 .walk-nav-distance {
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 700;
   line-height: 1.15;
-  color: #172426;
+  color: #188038;
 }
 
 .walk-nav-instruction.off-route .walk-nav-distance,
@@ -4101,10 +4101,17 @@ body:not(.entrance-done) .home-bottom-glass {
 }
 
 .walk-nav-text {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.35;
   color: #3c4a4d;
+}
+
+.walk-nav-steps {
+  font-size: 12px;
+  font-weight: 600;
+  color: #8b979a;
+  letter-spacing: 0.02em;
 }
 
 .walk-nav-instruction.off-route .walk-nav-text,
@@ -4168,10 +4175,10 @@ body:not(.entrance-done) .home-bottom-glass {
 }
 
 .walk-nav-eta-minutes {
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 700;
   line-height: 1.1;
-  color: #172426;
+  color: #188038;
 }
 
 .walk-nav-eta-unit {
@@ -4250,47 +4257,70 @@ body:not(.entrance-done) .home-bottom-glass {
   position: absolute;
   right: 16px;
   bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 96px);
-  min-height: 44px;
-  padding: 10px 16px;
+  display: flex;
+  width: 48px;
+  height: 48px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   border: none;
-  border-radius: 22px;
+  border-radius: 50%;
   background: rgba(255, 255, 255, 0.94);
   box-shadow: 0 8px 24px rgba(19, 33, 35, 0.22);
   color: #1a73e8;
-  font-size: 15px;
-  font-weight: 700;
   animation: nav-card-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   pointer-events: auto;
 }
 
+.walk-nav-recenter .asset-mask-icon {
+  width: 22px;
+  height: 22px;
+}
+
 .walk-nav-recenter:active {
-  transform: scale(0.94);
+  transform: scale(0.92);
 }
 
 /* Ground-aligned navigation arrow: drawn pointing north, MapLibre rotates
-   and pitches it onto the map plane. */
+   and pitches it onto the map plane. The beam fans out ahead of the puck
+   like Google's heading wedge. */
 .walk-nav-arrow {
   position: relative;
-  width: 26px;
-  height: 26px;
+  width: 88px;
+  height: 88px;
+  pointer-events: none;
+}
+
+.walk-nav-beam {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(26, 115, 232, 0.5), rgba(26, 115, 232, 0));
+  clip-path: polygon(50% 50%, 31% 1%, 69% 1%);
+}
+
+.walk-nav-disc {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: #1a73e8;
   box-shadow:
     0 0 0 3px #fff,
     0 6px 16px rgba(19, 33, 35, 0.35);
-  filter: drop-shadow(0 2px 3px rgba(19, 33, 35, 0.3));
-  pointer-events: none;
+  transform: translate(-50%, -50%);
 }
 
-.walk-nav-arrow::before {
-  position: absolute;
-  top: -9px;
-  left: 50%;
-  border-right: 8px solid transparent;
-  border-bottom: 12px solid #1a73e8;
-  border-left: 8px solid transparent;
-  content: "";
-  transform: translateX(-50%);
+/* Destination flag: stays upright in the viewport (pitchAlignment) so it
+   reads like the Google/Amap endpoint pin against the tilted map. */
+.walk-nav-dest {
+  width: 34px;
+  height: 44px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 44'%3E%3Cpath d='M17 0C7.6 0 0 7.6 0 17c0 12.75 17 27 17 27s17-14.25 17-27C34 7.6 26.4 0 17 0Z' fill='%23e73337'/%3E%3Ccircle cx='17' cy='17' r='5.5' fill='%23fff'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  filter: drop-shadow(0 3px 4px rgba(19, 33, 35, 0.35));
+  pointer-events: none;
 }
 
 .walk-nav-start {
