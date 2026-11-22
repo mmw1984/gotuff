@@ -92,10 +92,20 @@ pub enum Favourite {
         line: String,
         station: String,
         station_name: String,
+        /// Route-page bookmarks carry the bound they were saved from; station
+        /// sheet bookmarks and older saves have none.
+        #[serde(default)]
+        direction: Option<u8>,
     },
     Lrt {
         station_id: String,
         station_name: String,
+        /// Route-page bookmarks carry the route/direction they were saved
+        /// from; station sheet bookmarks and older saves have none.
+        #[serde(default)]
+        route: Option<String>,
+        #[serde(default)]
+        direction: Option<u8>,
     },
 }
 
@@ -129,6 +139,21 @@ impl Favourite {
                         || citybus_key(direction)
                             .is_some_and(|bound| Some(bound) == citybus_key(other_direction)))
             }
+            (
+                Self::Mtr { line, station, .. },
+                Self::Mtr {
+                    line: other_line,
+                    station: other_station,
+                    ..
+                },
+            ) => line == other_line && station == other_station,
+            (
+                Self::Lrt { station_id, .. },
+                Self::Lrt {
+                    station_id: other_station,
+                    ..
+                },
+            ) => station_id == other_station,
             _ => self == other,
         }
     }
@@ -151,6 +176,15 @@ impl Favourite {
 
 pub fn contains(items: &[Favourite], candidate: &Favourite) -> bool {
     items.iter().any(|item| item.same_stop(candidate))
+}
+
+/// Moves the favourite at `from` to `to`, clamped into range.
+pub fn reorder(items: &mut Vec<Favourite>, from: usize, to: usize) {
+    if from >= items.len() {
+        return;
+    }
+    let item = items.remove(from);
+    items.insert(to.min(items.len()), item);
 }
 
 pub async fn load() -> Vec<Favourite> {

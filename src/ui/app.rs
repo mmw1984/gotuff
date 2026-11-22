@@ -118,7 +118,6 @@ enum Screen {
     WalkNavigation(WalkNavRequest),
     PickDestination,
 
-    // Station-sheet variant: dispatch arm and sheet exist, entry point pending.
     #[allow(dead_code)]
     MtrStation {
         line: String,
@@ -2480,8 +2479,21 @@ if (window.__hkMeasurePill !== measurePill) {
                             FavouritesSheet {
                                 favourites,
                                 revision: favourite_revision(),
+                                lang: language(),
                                 on_close: move |_| request_navigation_back(),
                                 on_remove: move |item| remove_favourite(favourites, &item),
+                                on_open: move |item| {
+                                    let routes = bus_routes();
+                                    open_favourite(
+                                        screen,
+                                        navigation_stack,
+                                        selected_stop,
+                                        stop_history,
+                                        initial_stop,
+                                        &routes,
+                                        item,
+                                    );
+                                },
                             }
                         }
                     }
@@ -5499,18 +5511,23 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
             stop_name: stop.name_tc.clone(),
         }),
         RouteSelection::Rail {
-            code, light_rail, ..
+            code,
+            light_rail,
+            direction,
         } => {
             if *light_rail {
                 Some(Favourite::Lrt {
                     station_id: stop.id.clone(),
                     station_name: stop.name_tc.clone(),
+                    route: Some(code.clone()),
+                    direction: Some(*direction),
                 })
             } else {
                 Some(Favourite::Mtr {
                     line: code.clone(),
                     station: stop.id.clone(),
                     station_name: stop.name_tc.clone(),
+                    direction: Some(*direction),
                 })
             }
         }
@@ -5617,6 +5634,7 @@ fn MtrStationSheet(
         line: line.clone(),
         station: station.clone(),
         station_name: station_name.clone(),
+        direction: None,
     };
     let is_favourite = store::contains(&favourites(), &favourite);
     let schedule_data = schedule();
@@ -5743,6 +5761,8 @@ fn LrtStationSheet(
     let favourite = Favourite::Lrt {
         station_id: station.clone(),
         station_name: station_name.clone(),
+        route: None,
+        direction: None,
     };
     let is_favourite = store::contains(&favourites(), &favourite);
     let schedule_data = schedule();
@@ -5813,48 +5833,120 @@ fn LrtStationSheet(
     }
 }
 
+/// One grip-drag in progress on the favourites list: the row height measured
+/// at drag start plus the item's logical position, so each move recomputes
+/// the target index from total displacement instead of accumulating drift.
+#[derive(Clone, Copy)]
+struct FavouriteDrag {
+    pointer_id: i32,
+    start_y: f64,
+    row_height: f64,
+    from: usize,
+    current: usize,
+}
+
 #[component]
 fn FavouritesSheet(
     favourites: Signal<Vec<Favourite>>,
     revision: u64,
+    lang: Lang,
     on_close: EventHandler<()>,
     on_remove: EventHandler<Favourite>,
+    on_open: EventHandler<Favourite>,
 ) -> Element {
     let items = favourites();
+    let item_count = items.len();
+    let mut editing = use_signal(|| false);
+    let mut drag = use_signal(|| None::<FavouriteDrag>);
+    let mut finish_drag = move || {
+        if drag.write().take().is_some() {
+            store::save(&favourites.peek());
+        }
+    };
     rsx! {
         div { class: "sheet-backdrop favourites-backdrop",
             section {
                 class: "favourites-sheet",
+                "data-editing": editing().then_some(""),
                 role: "dialog",
                 aria_modal: true,
-                aria_label: "收藏",
+                aria_label: text(lang, Text::Favourites),
                 "data-draggable-sheet": "favourites",
+                onpointermove: move |event| {
+                    let Some(state) = drag() else {
+                        return;
+                    };
+                    if event.pointer_id() != state.pointer_id {
+                        return;
+                    }
+                    let travelled = event.client_coordinates().y - state.start_y;
+                    let steps = (travelled / state.row_height).round() as isize;
+                    let last = item_count.saturating_sub(1) as isize;
+                    let target = (state.from as isize + steps).clamp(0, last) as usize;
+                    if target != state.current {
+                        store::reorder(&mut favourites.write(), state.current, target);
+                        if let Some(state) = drag.write().as_mut() {
+                            state.current = target;
+                        }
+                    }
+                },
+                onpointerup: move |event| {
+                    if drag().is_some_and(|state| state.pointer_id == event.pointer_id()) {
+                        finish_drag();
+                    }
+                },
+                onpointercancel: move |_| finish_drag(),
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
                 header { class: "favourites-header", "data-sheet-grip": "",
-                    button {
-                        class: "favourites-done",
-                        "data-sheet-action": "",
-                        aria_label: "完成",
-                        onclick: move |_| on_close.call(()),
-                        "完成"
+                    div { class: "favourites-header-side",
+                        if item_count > 0 {
+                            button {
+                                class: "favourites-edit",
+                                aria_label: text(lang, if editing() { Text::Done } else { Text::Edit }),
+                                onclick: move |_| {
+                                    haptic(Haptic::Light);
+                                    if editing() {
+                                        finish_drag();
+                                    }
+                                    editing.toggle();
+                                },
+                                {text(lang, if editing() { Text::Done } else { Text::Edit })}
+                            }
+                        }
+                    }
+                    h2 { "{text(lang, Text::Favourites)}" }
+                    div { class: "favourites-header-side end",
+                        button {
+                            class: "sheet-icon close favourites-close",
+                            "data-sheet-action": "",
+                            aria_label: text(lang, Text::Close),
+                            onclick: move |_| on_close.call(()),
+                            CloseIcon {}
+                        }
                     }
                 }
                 if items.is_empty() {
                     div { class: "favourites-empty", "data-sheet-grip": "",
                         BookmarkIcon {}
-                        strong { "未有收藏" }
-                        p { "收藏常用車站，方便快速查看" }
+                        strong { "{text(lang, Text::NoFavourites)}" }
+                        p { "{text(lang, Text::SaveFrequentStops)}" }
+                        p { class: "favourites-empty-hint", "{text(lang, Text::FavouritesHelp)}" }
                     }
                 } else {
                     div { class: "favourites-list",
-                        for item in items {
+                        for (index, item) in items.iter().enumerate() {
                             {
                                 let key = serde_json::to_string(&item).unwrap_or_else(|_| item.title());
                                 rsx! {
                                     FavouriteCard {
                                         key: "{key}",
+                                        index,
                                         item: item.clone(),
                                         revision,
+                                        lang,
+                                        editing: editing(),
+                                        drag,
+                                        on_open: move |item| on_open.call(item),
                                         on_remove: move |item| on_remove.call(item),
                                     }
                                 }
@@ -5868,8 +5960,73 @@ fn FavouritesSheet(
 }
 
 #[component]
-fn FavouriteCard(item: Favourite, revision: u64, on_remove: EventHandler<Favourite>) -> Element {
-    let eta = use_signal(|| "載入中".to_owned());
+fn FavouriteCardBody(item: Favourite, lang: Lang) -> Element {
+    let badge = favourite_badge(&item);
+    let colour = favourite_colour(&item);
+    let colour_dark = darken_hex(colour);
+    let name = favourite_stop_name(&item);
+    rsx! {
+        match &item {
+            Favourite::Mtr { line, .. } => rsx! {
+                div { class: "nearby-line-info",
+                    style: "color: {colour};",
+                    img {
+                        class: "nearby-mtr-mark",
+                        src: asset!("/assets/logos/mtr.svg"),
+                        alt: "MTR",
+                    }
+                    span {
+                        class: "nearby-line-pill",
+                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
+                        span { "{i18n::mtr_line_name(lang, line)}" }
+                    }
+                }
+            },
+            Favourite::Lrt { .. } => rsx! {
+                div { class: "nearby-line-info",
+                    style: "color: {colour};",
+                    img {
+                        class: "nearby-mtr-mark",
+                        src: asset!("/assets/logos/mtr.svg"),
+                        alt: "MTR",
+                    }
+                    span {
+                        class: "nearby-line-pill",
+                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
+                        span { "{text(lang, Text::LightRail)}" }
+                    }
+                }
+            },
+            _ => rsx! {
+                strong {
+                    class: "nearby-route-number",
+                    style: "color: {colour};",
+                    "{badge}"
+                }
+            },
+        }
+        div { class: "nearby-description",
+            span { class: "nearby-destination",
+                ArrivalArrowIcon {}
+                span { class: "nearby-destination-text", "{favourite_mode_label(&item, lang)}" }
+            }
+            strong { "{name}" }
+        }
+    }
+}
+
+#[component]
+fn FavouriteCard(
+    index: usize,
+    item: Favourite,
+    revision: u64,
+    lang: Lang,
+    editing: bool,
+    mut drag: Signal<Option<FavouriteDrag>>,
+    on_open: EventHandler<Favourite>,
+    on_remove: EventHandler<Favourite>,
+) -> Element {
+    let etas = use_signal(|| vec![text(lang, Text::Loading).to_owned()]);
     let mut refresh_task = use_signal(|| None::<Task>);
     let item_for_refresh = item.clone();
     use_effect(use_reactive!(|(item_for_refresh, revision)| {
@@ -5878,69 +6035,84 @@ fn FavouriteCard(item: Favourite, revision: u64, on_remove: EventHandler<Favouri
             previous.cancel();
         }
         let item = item_for_refresh.clone();
-        let mut eta = eta;
+        let mut etas = etas;
         refresh_task.set(Some(spawn(async move {
-            eta.set(favourite_eta_label(&item).await);
+            etas.set(favourite_etas(&item).await);
         })));
     }));
-    let badge = favourite_badge(&item);
-    let colour = favourite_colour(&item);
-    let colour_dark = darken_hex(colour);
-    let name = favourite_stop_name(&item);
-    rsx! {
-        article { class: "favourite-card",
-            match &item {
-                Favourite::Mtr { line, .. } => rsx! {
-                    div { class: "nearby-line-info",
-                        style: "color: {colour};",
-                        img {
-                            class: "nearby-mtr-mark",
-                            src: asset!("/assets/logos/mtr.svg"),
-                            alt: "MTR",
-                        }
-                        span {
-                            class: "nearby-line-pill",
-                            style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
-                            span { "{mtr::line_name(line)}" }
-                        }
+    let title = item.title();
+    let dragging = drag().is_some_and(|state| state.current == index);
+    if editing {
+        rsx! {
+            article {
+                class: if dragging { "favourite-card editing dragging" } else { "favourite-card editing" },
+                button {
+                    class: "favourite-remove",
+                    aria_label: "{text(lang, Text::RemoveFavourite)} · {title}",
+                    onclick: move |_| {
+                        haptic(Haptic::Soft);
+                        on_remove.call(item.clone());
+                    },
+                    AssetMaskIcon {
+                        src: asset!("/assets/icons/minus.svg").to_string()
                     }
-                },
-                Favourite::Lrt { .. } => rsx! {
-                    div { class: "nearby-line-info",
-                        style: "color: {colour};",
-                        img {
-                            class: "nearby-mtr-mark",
-                            src: asset!("/assets/logos/mtr.svg"),
-                            alt: "MTR",
-                        }
-                        span {
-                            class: "nearby-line-pill",
-                            style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
-                            span { "輕鐵" }
-                        }
-                    }
-                },
-                _ => rsx! {
-                    strong {
-                        class: "nearby-route-number",
-                        style: "color: {colour};",
-                        "{badge}"
-                    }
-                },
-            }
-            div { class: "nearby-description",
-                span { class: "nearby-destination",
-                    ArrivalArrowIcon {}
-                    span { class: "nearby-destination-text", "{favourite_mode_label(&item)}" }
                 }
-                strong { "{name}" }
+                FavouriteCardBody { item: item.clone(), lang }
+                button {
+                    class: "favourite-grip",
+                    aria_label: text(lang, Text::ReorderFavourite),
+                    onpointerdown: move |event| {
+                        if !event.is_primary() {
+                            return;
+                        }
+                        let start_y = event.client_coordinates().y;
+                        haptic(Haptic::Light);
+                        spawn(async move {
+                            let evaluation = document::eval(
+                                r#"(() => {
+                                    const card = document.querySelector(".favourites-list .favourite-card");
+                                    return card ? card.getBoundingClientRect().height + 9 : 0;
+                                })()"#,
+                            );
+                            let row_height = evaluation
+                                .join::<f64>()
+                                .await
+                                .unwrap_or(0.0)
+                                .max(1.0);
+                            drag.set(Some(FavouriteDrag {
+                                pointer_id: event.pointer_id(),
+                                start_y,
+                                row_height,
+                                from: index,
+                                current: index,
+                            }));
+                        });
+                    },
+                    AssetMaskIcon {
+                        src: asset!("/assets/icons/list.svg").to_string()
+                    }
+                }
             }
-            span { class: "favourite-eta", "{eta}" }
+        }
+    } else {
+        rsx! {
             button {
-                class: "remove-favourite",
-                aria_label: "移除收藏",
-                onclick: move |_| on_remove.call(item.clone()),
-                CloseIcon {}
+                class: "favourite-card",
+                aria_label: "{title}",
+                onclick: move |_| {
+                    haptic(Haptic::Light);
+                    on_open.call(item.clone());
+                },
+                FavouriteCardBody { item: item.clone(), lang }
+                span { class: "favourite-etas",
+                    for (eta_index, label) in etas().into_iter().enumerate() {
+                        span {
+                            key: "eta-{eta_index}",
+                            class: if eta_index == 0 { "favourite-eta" } else { "favourite-eta next" },
+                            "{label}"
+                        }
+                    }
+                }
             }
         }
     }
@@ -5976,17 +6148,23 @@ fn favourite_stop_name(item: &Favourite) -> String {
     }
 }
 
-fn favourite_mode_label(item: &Favourite) -> &'static str {
-    match item {
-        Favourite::Bus { company, .. } if company == "KMB" => "九巴",
-        Favourite::Bus { .. } => "城巴",
-        Favourite::Minibus { .. } => "綠van",
-        Favourite::Mtr { .. } => "港鐵",
-        Favourite::Lrt { .. } => "輕鐵",
-    }
+fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
+    i18n::operator_name(
+        lang,
+        match item {
+            Favourite::Bus { company, .. } if company == "KMB" => i18n::Operator::Kmb,
+            Favourite::Bus { .. } => i18n::Operator::Citybus,
+            Favourite::Minibus { .. } => i18n::Operator::GreenMinibus,
+            Favourite::Mtr { .. } => i18n::Operator::Mtr,
+            Favourite::Lrt { .. } => i18n::Operator::LightRail,
+        },
+    )
 }
 
-async fn favourite_eta_label(item: &Favourite) -> String {
+/// Up to two upcoming departures for a bookmark card; a lone fallback label
+/// keeps the slot honest when the feed has nothing.
+async fn favourite_etas(item: &Favourite) -> Vec<String> {
+    let fallback = || vec![api::eta_label(None)];
     match item {
         Favourite::Bus {
             route,
@@ -5999,13 +6177,18 @@ async fn favourite_eta_label(item: &Favourite) -> String {
             .await
             .ok()
             .map(|etas| {
-                api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
-                    .next()
-                    .and_then(|eta| eta.eta.as_deref().map(|value| api::eta_label(Some(value))))
-                    .unwrap_or_else(|| api::eta_label(None))
+                    .take(2)
+                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .collect::<Vec<_>>();
+                if labels.is_empty() {
+                    fallback()
+                } else {
+                    labels
+                }
             })
-            .unwrap_or_else(|| api::eta_label(None)),
+            .unwrap_or_else(fallback),
         Favourite::Bus {
             route,
             direction,
@@ -6015,13 +6198,18 @@ async fn favourite_eta_label(item: &Favourite) -> String {
             .await
             .ok()
             .map(|etas| {
-                api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
-                    .next()
-                    .and_then(|eta| eta.eta.as_deref().map(|value| api::eta_label(Some(value))))
-                    .unwrap_or_else(|| api::eta_label(None))
+                    .take(2)
+                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .collect::<Vec<_>>();
+                if labels.is_empty() {
+                    fallback()
+                } else {
+                    labels
+                }
             })
-            .unwrap_or_else(|| api::eta_label(None)),
+            .unwrap_or_else(fallback),
         Favourite::Minibus {
             route_id,
             route_seq,
@@ -6030,29 +6218,241 @@ async fn favourite_eta_label(item: &Favourite) -> String {
         } => gmb::eta(route_id, route_seq, stop_seq)
             .await
             .ok()
-            .and_then(|etas| etas.into_iter().next())
-            .and_then(|eta| eta.eta)
-            .map(|eta| api::eta_label(Some(&eta)))
-            .unwrap_or_else(|| api::eta_label(None)),
+            .map(|etas| {
+                let labels = etas
+                    .into_iter()
+                    .take(2)
+                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .collect::<Vec<_>>();
+                if labels.is_empty() {
+                    fallback()
+                } else {
+                    labels
+                }
+            })
+            .unwrap_or_else(fallback),
+        // Station-level bookmark: the two labels are the next train on each
+        // platform, not the next two on the same one.
         Favourite::Mtr { line, station, .. } => mtr::schedule(line, station)
             .await
             .ok()
-            .and_then(|schedule| schedule.up.first().or(schedule.down.first()).cloned())
-            .map(|train| api::minutes_label(train.minutes()))
-            .unwrap_or_else(|| api::minutes_label(None)),
+            .map(|schedule| {
+                let labels = [schedule.up.first(), schedule.down.first()]
+                    .into_iter()
+                    .flatten()
+                    .map(|train| api::minutes_label(train.minutes()))
+                    .collect::<Vec<_>>();
+                if labels.is_empty() {
+                    vec![api::minutes_label(None)]
+                } else {
+                    labels
+                }
+            })
+            .unwrap_or_else(|| vec![api::minutes_label(None)]),
         Favourite::Lrt { station_id, .. } => lrt::schedule(station_id)
             .await
             .ok()
-            .and_then(|schedule| {
-                schedule
+            .map(|schedule| {
+                let labels = schedule
                     .platform_list
                     .into_iter()
-                    .find_map(|platform| platform.route_list.into_iter().next())
+                    .flat_map(|platform| platform.route_list)
+                    .map(|route| route.time_ch)
+                    .filter(|time| !time.is_empty())
+                    .take(2)
+                    .collect::<Vec<_>>();
+                if labels.is_empty() {
+                    fallback()
+                } else {
+                    labels
+                }
             })
-            .map(|route| route.time_ch)
-            .filter(|time| !time.is_empty())
-            .unwrap_or_else(|| "暫時未有資料".to_owned()),
+            .unwrap_or_else(fallback),
     }
+}
+
+/// Opens the detail surface a bookmark points at: every mode goes to the same
+/// route page a nearby/search row would open, on the saved stop. Bookmarks
+/// saved before directions were stored (or on a station sheet) fall back to a
+/// bundled default bound.
+fn open_favourite(
+    screen: Signal<Screen>,
+    navigation_stack: Signal<Vec<Screen>>,
+    mut selected_stop: Signal<Option<String>>,
+    mut stop_history: Signal<Vec<String>>,
+    mut initial_stop: Signal<Option<String>>,
+    bus_routes: &[BusRoute],
+    item: Favourite,
+) {
+    haptic(Haptic::Light);
+    selected_stop.set(None);
+    stop_history.set(Vec::new());
+    let next = match item {
+        Favourite::Bus {
+            route,
+            company,
+            direction,
+            service_type,
+            stop_id,
+            stop_name,
+        } => {
+            let company = if company == "KMB" {
+                BusCompany::Kmb
+            } else {
+                BusCompany::Ctb
+            };
+            let selection = bus_routes
+                .iter()
+                .find(|candidate| {
+                    candidate.company == company
+                        && candidate.route == route
+                        && candidate.direction == direction
+                        && candidate.service_type == service_type
+                })
+                .cloned()
+                .unwrap_or_else(|| {
+                    let operator = if company == BusCompany::Kmb {
+                        catalog::Operator::Kmb
+                    } else {
+                        catalog::Operator::Ctb
+                    };
+                    BusRoute {
+                        route: route.clone(),
+                        company,
+                        direction: direction.clone(),
+                        service_type: service_type.clone(),
+                        origin: stop_name.clone(),
+                        destination: catalog::direction_destination(operator, &route, &direction)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        origin_en: String::new(),
+                        destination_en: String::new(),
+                        joint: false,
+                    }
+                });
+            initial_stop.set((!stop_id.is_empty()).then_some(stop_id));
+            Screen::Route(RouteSelection::Bus(selection))
+        }
+        Favourite::Minibus {
+            route_id,
+            route_code,
+            route_seq,
+            stop_id,
+            stop_name,
+            ..
+        } => {
+            // Saved favourites carry no region: find the region whose bundled
+            // variants contain this route_id, then rebuild the same
+            // choice/alternatives pair the nearby departures handler makes.
+            let mut region = "HKI";
+            let mut options = Vec::new();
+            for candidate in ["HKI", "KLN", "NT"] {
+                let variants = catalog::gmb_variants(candidate, &route_code);
+                if variants.is_empty() {
+                    continue;
+                }
+                let summary = gmb::RouteSummary {
+                    region: candidate.to_owned(),
+                    route_code: route_code.clone(),
+                    route_id: route_id.clone(),
+                };
+                let candidates = gmb_options(&summary, variants);
+                if candidates.iter().any(|option| option.route_id == route_id) {
+                    region = candidate;
+                    options = candidates;
+                    break;
+                }
+                if options.is_empty() {
+                    region = candidate;
+                    options = candidates;
+                }
+            }
+            let choice = options
+                .iter()
+                .find(|option| option.route_id == route_id && option.route_seq == route_seq)
+                .or_else(|| options.iter().find(|option| option.route_id == route_id))
+                .cloned()
+                .unwrap_or_else(|| GmbOption {
+                    region: region.to_owned(),
+                    route_code: route_code.clone(),
+                    route_id,
+                    route_seq,
+                    origin: stop_name.clone(),
+                    destination: String::new(),
+                    description: String::new(),
+                    show_variant: false,
+                });
+            let alternatives = if options.is_empty() {
+                vec![choice.clone()]
+            } else {
+                options
+            };
+            initial_stop.set((!stop_id.is_empty()).then_some(stop_id));
+            Screen::Route(RouteSelection::Gmb {
+                choice,
+                alternatives,
+            })
+        }
+        Favourite::Mtr {
+            line,
+            station,
+            direction,
+            ..
+        } => {
+            initial_stop.set((!station.is_empty()).then_some(station));
+            Screen::Route(RouteSelection::Rail {
+                code: line,
+                light_rail: false,
+                direction: direction.unwrap_or(1),
+            })
+        }
+        Favourite::Lrt {
+            station_id,
+            route,
+            direction,
+            ..
+        } => {
+            let stop_id = station_id.parse::<u32>().ok();
+            let code = match route.or_else(|| {
+                stop_id
+                    .and_then(api::rail_data::light_rail_stop)
+                    .and_then(|stop| stop.routes.first())
+                    .map(|route| route.to_string())
+            }) {
+                Some(code) => code,
+                None => {
+                    return push_navigation(
+                        screen,
+                        navigation_stack,
+                        Screen::LrtStation {
+                            station: station_id,
+                        },
+                    )
+                }
+            };
+            let direction = direction.unwrap_or_else(|| {
+                api::rail_data::light_rail_route(&code)
+                    .and_then(|route| {
+                        route
+                            .directions
+                            .iter()
+                            .find(|candidate| {
+                                stop_id.is_some_and(|id| candidate.stops.contains(&id))
+                            })
+                            .or_else(|| route.directions.first())
+                            .map(|candidate| candidate.direction)
+                    })
+                    .unwrap_or(1)
+            });
+            initial_stop.set((!station_id.is_empty()).then_some(station_id));
+            Screen::Route(RouteSelection::Rail {
+                code,
+                light_rail: true,
+                direction,
+            })
+        }
+    };
+    push_navigation(screen, navigation_stack, next);
 }
 
 /// Line colour for a journey leg, matching the operator colours used by the

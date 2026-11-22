@@ -111,6 +111,23 @@ fn citybus_bookmarks_keep_their_identity_when_the_snapshot_changes() {
 }
 
 #[test]
+fn reorder_moves_items_and_clamps_the_target() {
+    let fav = |stop_id: &str| Favourite::Lrt {
+        station_id: stop_id.into(),
+        station_name: stop_id.into(),
+        route: None,
+        direction: None,
+    };
+    let mut items = vec![fav("a"), fav("b"), fav("c")];
+    reorder(&mut items, 0, 1);
+    assert_eq!(items, vec![fav("b"), fav("a"), fav("c")]);
+    reorder(&mut items, 0, 99);
+    assert_eq!(items, vec![fav("a"), fav("c"), fav("b")]);
+    reorder(&mut items, 5, 0);
+    assert_eq!(items, vec![fav("a"), fav("c"), fav("b")]);
+}
+
+#[test]
 fn guards_saves_before_and_during_load() {
     block_on(async {
         let backend = MemoryStorage::default();

@@ -109,11 +109,16 @@ translations! {
     StopSaved => "★ 已收藏", "★ Saved";
     SaveStop => "☆ 收藏車站", "☆ Save stop";
     FrequentStops => "常用車站", "Frequent stops";
-    SaveFrequentStops => "收藏你常用嘅車站", "Save your frequent stops";
+    SaveFrequentStops => "收藏常用車站，方便快速查看", "Save your frequent stops for quick access";
     FavouritesHelp => "喺巴士、小巴、港鐵或輕鐵路線入面撳「收藏」，就可以喺呢度睇即時資訊。", "Save a stop from a bus, minibus, MTR or Light Rail route to see its live arrivals here.";
     OneFavouriteStop => "1 個車站", "1 stop";
+    NoFavourites => "未有收藏", "No favourites yet";
     RemoveFavourite => "移除收藏", "Remove favourite";
+    ReorderFavourite => "拖曳調整順序", "Drag to reorder";
     Remove => "移除", "Remove";
+    Edit => "編輯", "Edit";
+    Done => "完成", "Done";
+    Close => "關閉", "Close";
 
     MissingLineColumn => "找不到路線欄位", "Missing line column";
     MissingDirectionColumn => "找不到方向欄位", "Missing direction column";
