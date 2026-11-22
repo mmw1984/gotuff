@@ -19,7 +19,10 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
   const window = {
     __hkMainCssReady: true,
     hkMapStyle: (style) => style,
-    hkMapLiveBuses: { interpolatePosition: () => [114.1, 22.3] },
+    hkMapLiveBuses: {
+      advancedProgress: () => 0.5,
+      interpolatePosition: () => [114.1, 22.3],
+    },
     requestAnimationFrame: (callback) => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: (id) => frames.delete(id),
     setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; },
@@ -38,20 +41,36 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
     },
     AttributionControl: class {},
     Marker,
-    AttributionControl: class {},
+    addProtocol() {},
   };
   window.maplibregl = maplibregl;
-  const element = () => ({ style: { setProperty() {} }, append() {}, appendChild() {} });
+  const pmtiles = {
+    Protocol: class { constructor() { this.tile = () => {}; } add() {} },
+    PMTiles: class {},
+  };
+  window.pmtiles = pmtiles;
+  const element = () => ({
+    style: { setProperty() {} },
+    children: [],
+    append(...kids) { this.children.push(...kids); },
+    appendChild(kid) { this.children.push(kid); },
+    querySelector() { return null; },
+  });
   runInNewContext(readFileSync(`${__dirname}/map.js`, 'utf8'), {
-    window, maplibregl, console,
+    window, maplibregl, pmtiles, console,
     Date: { now: () => now },
     CustomEvent: class {},
     document: { createElement: element, querySelector: () => null, documentElement: {} },
     MutationObserver: class { observe() {} },
-    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    fetch: async (url) => String(url).endsWith('.pmtiles')
+      ? { ok: true, arrayBuffer: async () => new ArrayBuffer(0) }
+      : { ok: true, json: async () => ({}) },
     WebSocket: class { constructor() { sockets.push(this); } close() {} },
   });
-  await window.hkMap.init('map');
+  await window.hkMap.init('map', {
+    styleUrl: 'https://assets.local/mapstyles.json',
+    pmtilesUrl: 'https://assets.local/hong-kong.pmtiles',
+  });
   assert.equal(timers.size, 0);
   handlers.load();
   window.hkMap.setLiveBuses({ route: '1A', direction: 'I', agencies: ['kmb'], stops: [] });

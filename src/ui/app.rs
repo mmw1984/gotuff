@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dioxus::core::Task;
@@ -11,14 +11,17 @@ use futures::{channel::oneshot, future, stream, StreamExt};
 use futures_timer::Delay;
 
 use crate::{
-    api::{self, catalog, ctb, gmb, kmb, lrt, mtr},
+    api::{self, catalog, ctb, gmb, kmb, lrt, mtr, rail_data},
     haptics::{haptic, Haptic},
     i18n::{self, text, Lang, Text},
     store::{self, Favourite},
 };
 
 use super::map::{self, MapEvent, MapPin, MapView};
-use super::tram::{TramStopList, TramStopSheet};
+use super::tram::TramStopSheet;
+use crate::api::tram;
+
+const TRAM_LINE_COLOUR: &str = "#005a33";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum HomeMode {
@@ -36,15 +39,154 @@ enum SearchMode {
     Minibus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which live-bus feed the map shows: real Wheels tracking or ETA inference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveSource {
+    Wheels,
+    Eta,
+}
+
+/// Which channel the live-source chip currently describes: real tracked
+/// buses take the "Wheels" label while ETA-inferred positions fall back to
+/// the prediction disclaimer — driven by `hk-map-event` `live-source`
+/// updates from the map layer, not a user toggle.
+static LIVE_SOURCE: GlobalSignal<LiveSource> = Signal::global(|| LiveSource::Wheels);
+
+/// User override for which feed the map draws: `None` keeps both channels
+/// (tracked markers shadow nearby inferred ones); a forced source hides the
+/// other channel entirely.
+static LIVE_PREF: GlobalSignal<Option<LiveSource>> = Signal::global(|| None);
+
+/// Locate-recenter window: while the deadline is live, every *fresh* device
+/// fix also flies the camera onto it (plain fixes only move the user dot so
+/// late updates never yank the map while browsing). Armed at app start and
+/// on every locate-button tap — parallel network/GPS fixes then converge on
+/// the real position instead of leaving the camera on a stale last-known.
+static LOCATE_RECENTER_UNTIL: GlobalSignal<Option<Instant>> = Signal::global(|| None);
+
+/// Fixes reporting worse accuracy than this (metres) still move the user
+/// dot but never pull the camera — cell-tower-only estimates can sit
+/// kilometres off and would hop the map away from a better position.
+const LOCATE_RECENTER_MAX_ACCURACY_M: f64 = 300.0;
+
+/// Live only when Search was entered by tapping the home search pill — the
+/// screen then plays the pill→page container morph once, while re-entering
+/// Search via Back (e.g. returning from a route) keeps the generic slide-in.
+static SEARCH_JUST_OPENED: GlobalSignal<bool> = Signal::global(|| false);
+
+/// The home screen Search was opened from, kept for the length of the open
+/// morph so Home stays mounted *under* the growing page — the card expands
+/// over the real home (pill included) instead of a bare map, which is what
+/// makes it read as the pill becoming the page rather than a white mask.
+static SEARCH_OPEN_FROM: GlobalSignal<Option<Screen>> = Signal::global(|| None);
+
+/// Brief window after Search pops back to Home during which a ghost copy of
+/// the search screen stays mounted over Home so it can shrink into the pill —
+/// the reverse half of the morph instead of an instant unmount.
+static SEARCH_CLOSING: GlobalSignal<bool> = Signal::global(|| false);
+
+fn live_source_label() -> &'static str {
+    match LIVE_PREF() {
+        Some(LiveSource::Wheels) => "Wheels",
+        Some(LiveSource::Eta) => "ETA",
+        // Auto mode still names the feed actually drawing markers so the pill
+        // never describes a source that isn't on the map.
+        None => match LIVE_SOURCE() {
+            LiveSource::Wheels => "自動·Wheels",
+            LiveSource::Eta => "自動·ETA",
+        },
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 enum Screen {
     Home,
     Search(SearchMode),
     Route(RouteSelection),
-    MtrStation { line: String, station: String },
-    LrtStation { station: String },
-    TramStop { code: String },
+    Journey {
+        origin: api::journey::Coordinates,
+        destination: api::journey::Coordinates,
+        dest_label: Option<String>,
+    },
+    JourneyDetail {
+        option: api::journey::JourneyOption,
+        /// Destination name carried through so the last walk leg's navigation
+        /// screen can say where it is heading.
+        dest_label: Option<String>,
+    },
+    WalkNavigation(WalkNavRequest),
+    PickDestination,
+
+    // Station-sheet variant: dispatch arm and sheet exist, entry point pending.
+    #[allow(dead_code)]
+    MtrStation {
+        line: String,
+        station: String,
+    },
+    LrtStation {
+        station: String,
+    },
+    TramStop {
+        code: String,
+    },
     Favourites,
+}
+
+/// Everything walking navigation needs from the latest device fix. One signal
+/// instead of a fistful of props, so the screen re-renders once per fix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NavTelemetry {
+    lat: f64,
+    lon: f64,
+    heading: Option<f64>,
+    speed: Option<f64>,
+    accuracy: Option<f64>,
+    /// `false` marks the native bridge's cached last-known position.
+    fresh: bool,
+    updated_at: Option<Instant>,
+    denied: bool,
+}
+
+impl NavTelemetry {
+    /// Seeded on the map's fallback centre so navigation has a position to
+    /// draw from before the first fix lands.
+    const fn waiting() -> Self {
+        Self {
+            lat: 22.2976,
+            lon: 114.1722,
+            heading: None,
+            speed: None,
+            accuracy: None,
+            fresh: false,
+            updated_at: None,
+            denied: false,
+        }
+    }
+}
+
+/// Screens that drive the camera themselves — a location fix must never pull
+/// them back to a flat z17 view. The picker reticle owns the centre, and
+/// walking navigation's 55° follow camera would be hijacked mid-walk.
+fn camera_owned_by_screen(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::PickDestination
+            | Screen::Journey { .. }
+            | Screen::JourneyDetail { .. }
+            | Screen::WalkNavigation(_)
+    )
+}
+
+/// A walk the user asked to navigate: the polyline, its turn-by-turn steps and
+/// the totals the ETA card counts down from.
+#[derive(Clone, Debug, PartialEq)]
+struct WalkNavRequest {
+    dest_label: String,
+    destination: api::journey::Coordinates,
+    path: Arc<[api::journey::Coordinates]>,
+    steps: Arc<[api::journey::PedStep]>,
+    total_metres: f64,
+    total_minutes: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +205,7 @@ struct BusRoute {
     destination: String,
     origin_en: String,
     destination_en: String,
+    joint: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +227,16 @@ enum RouteSelection {
         choice: GmbOption,
         alternatives: Vec<GmbOption>,
     },
+    /// MTR line (`light_rail == false`) or Light Rail route, in one direction.
+    /// `direction` is 1 or 2 matching the MTR/LRT open-data direction fields.
+    Rail {
+        code: String,
+        light_rail: bool,
+        direction: u8,
+    },
+    Tram {
+        direction: tram::Direction,
+    },
 }
 
 impl RouteSelection {
@@ -91,16 +244,42 @@ impl RouteSelection {
         match self {
             Self::Bus(route) => &route.route,
             Self::Gmb { choice, .. } => &choice.route_code,
+            // Light rail shows its number (615); metro lines show the Chinese
+            // name (觀塘線) like Wheels, not the code (KTL).
+            Self::Rail {
+                code, light_rail, ..
+            } => {
+                if *light_rail {
+                    code
+                } else {
+                    rail_data::mtr_line(code)
+                        .map(|line| line.name_zh)
+                        .unwrap_or(code)
+                }
+            }
+            Self::Tram { .. } => "電車",
         }
     }
 
     fn colour(&self) -> &'static str {
         match self {
             Self::Bus(route) => match route.company {
-                BusCompany::Kmb => "#EF4444",
+                BusCompany::Kmb => "#EE171F",
                 BusCompany::Ctb => "#0053B9",
             },
             Self::Gmb { .. } => "#34C759",
+            Self::Rail {
+                code, light_rail, ..
+            } => {
+                if *light_rail {
+                    "#D3A809"
+                } else {
+                    rail_data::mtr_line(code)
+                        .map(|line| line.colour)
+                        .unwrap_or("#d6282d")
+                }
+            }
+            Self::Tram { .. } => TRAM_LINE_COLOUR,
         }
     }
 
@@ -111,6 +290,14 @@ impl RouteSelection {
                 BusCompany::Ctb => "CTB",
             },
             Self::Gmb { .. } => "GMB",
+            Self::Rail { light_rail, .. } => {
+                if *light_rail {
+                    "LRT"
+                } else {
+                    "MTR"
+                }
+            }
+            Self::Tram { .. } => "TRAM",
         }
     }
 
@@ -118,22 +305,36 @@ impl RouteSelection {
         match self {
             Self::Bus(route) => &route.destination,
             Self::Gmb { choice, .. } => &choice.destination,
-        }
-    }
-
-    fn key(&self) -> String {
-        match self {
-            Self::Bus(route) => format!(
-                "{}-{}-{}-{}",
-                route.route,
-                route.company.tag(),
-                route.direction,
-                route.service_type
-            ),
-            Self::Gmb { choice, .. } => format!(
-                "{}-{}-{}-{}",
-                choice.region, choice.route_id, choice.route_seq, choice.description
-            ),
+            Self::Rail {
+                code,
+                light_rail,
+                direction,
+            } => {
+                if *light_rail {
+                    rail_data::light_rail_stops_on_route(code, *direction)
+                        .last()
+                        .map(|stop| stop.name_zh)
+                        .unwrap_or_default()
+                } else {
+                    rail_data::mtr_line(code)
+                        .map(|line| {
+                            let station = if *direction == 2 {
+                                line.stations.first()
+                            } else {
+                                line.stations.last()
+                            };
+                            station
+                                .and_then(|code| rail_data::mtr_station(code))
+                                .map(|station| station.name_zh)
+                                .unwrap_or_default()
+                        })
+                        .unwrap_or_default()
+                }
+            }
+            Self::Tram { direction } => match direction {
+                tram::Direction::Eastbound => "筲箕灣",
+                tram::Direction::Westbound => "堅尼地城",
+            },
         }
     }
 }
@@ -154,6 +355,16 @@ type GmbDetailCache = HashMap<GmbKey, Result<Vec<gmb::RouteVariant>, String>>;
 enum SearchEntry {
     Bus(BusRoute),
     Gmb(gmb::RouteSummary),
+    Rail(RailRoute),
+    Tram,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RailRoute {
+    code: String,
+    light_rail: bool,
+    origin: String,
+    destination: String,
 }
 
 impl SearchEntry {
@@ -161,6 +372,8 @@ impl SearchEntry {
         match self {
             Self::Bus(route) => &route.route,
             Self::Gmb(route) => &route.route_code,
+            Self::Rail(route) => &route.code,
+            Self::Tram => "TRAM",
         }
     }
 
@@ -169,6 +382,9 @@ impl SearchEntry {
             Self::Bus(route) if route.company == BusCompany::Kmb => 0,
             Self::Bus(_) => 1,
             Self::Gmb(_) => 2,
+            Self::Rail(route) if route.light_rail => 4,
+            Self::Rail(_) => 3,
+            Self::Tram => 5,
         }
     }
 }
@@ -185,13 +401,20 @@ fn search_entries(
     }
 
     let mut buses = HashMap::<(String, BusCompany, String), BusRoute>::new();
+    let mut bus_ranks = HashMap::<(String, BusCompany, String), usize>::new();
     let mut minibuses = HashMap::<(String, String), gmb::RouteSummary>::new();
-    let mut insert_bus = |route: BusRoute| {
+    let mut rail = HashMap::<(&'static str, String), RailRoute>::new();
+    let mut tram = false;
+    let mut insert_bus = |route: BusRoute, rank: usize| {
         let key = (
             route.route.clone(),
             route.company,
             route.service_type.clone(),
         );
+        bus_ranks
+            .entry(key.clone())
+            .and_modify(|current| *current = (*current).min(rank))
+            .or_insert(rank);
         match buses.entry(key) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(route);
@@ -223,23 +446,78 @@ fn search_entries(
     } else {
         api::search::search_routes(routes, &current)
     };
-    for route in matches {
+    // Best-match position per (route, operator) so exact/prefix hits outrank
+    // fuzzy name matches when entries are re-sorted for display. Prefix-browse
+    // mode keeps plain route ordering instead.
+    let mut match_rank = HashMap::<(&str, &str), usize>::new();
+    if !route_prefix {
+        for (index, row) in matches.iter().enumerate() {
+            match_rank
+                .entry((row.route.as_str(), row.operator))
+                .or_insert(index);
+        }
+    }
+    // KMB joint services keyed by (route, direction) so a joint CTB leg can
+    // adopt its counterpart's real service type instead of a guessed "1".
+    let mut kmb_joint_services = HashMap::<(String, String), Vec<String>>::new();
+    for row in routes.iter() {
+        if row.operator == "KMB" && row.joint_operator.is_some() {
+            kmb_joint_services
+                .entry((row.route.clone(), row.direction.clone()))
+                .or_default()
+                .push(row.service_type.clone());
+        }
+    }
+    for (match_index, route) in matches.iter().enumerate() {
+        let entry_rank_hint = if route_prefix {
+            usize::MAX
+        } else {
+            match_index
+        };
         match route.operator {
             "KMB" | "LWB" | "CTB" if mode != SearchMode::Minibus => {
-                insert_bus(BusRoute {
-                    route: route.route.clone(),
-                    company: if route.operator == "CTB" {
-                        BusCompany::Ctb
-                    } else {
-                        BusCompany::Kmb
+                let joint = route.joint_operator.is_some();
+                let ctb_joint = joint && route.operator == "CTB";
+                let ctb_direction = route
+                    .joint_direction
+                    .clone()
+                    .unwrap_or_else(|| route.direction.clone());
+                let ctb_service = kmb_joint_services
+                    .get(&(route.route.clone(), ctb_direction.clone()))
+                    .and_then(|services| {
+                        services
+                            .iter()
+                            .find(|service| service.as_str() == "1")
+                            .or_else(|| services.iter().min())
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| "1".to_owned());
+                insert_bus(
+                    BusRoute {
+                        route: route.route.clone(),
+                        company: if joint || route.operator != "CTB" {
+                            BusCompany::Kmb
+                        } else {
+                            BusCompany::Ctb
+                        },
+                        direction: if ctb_joint {
+                            ctb_direction
+                        } else {
+                            route.direction.clone()
+                        },
+                        service_type: if ctb_joint {
+                            ctb_service.clone()
+                        } else {
+                            route.service_type.clone()
+                        },
+                        origin: route.origin.clone(),
+                        destination: route.destination.clone(),
+                        origin_en: route.origin_en.clone(),
+                        destination_en: route.destination_en.clone(),
+                        joint,
                     },
-                    direction: route.direction.clone(),
-                    service_type: route.service_type.clone(),
-                    origin: route.origin.clone(),
-                    destination: route.destination.clone(),
-                    origin_en: route.origin_en.clone(),
-                    destination_en: route.destination_en.clone(),
-                });
+                    entry_rank_hint,
+                );
             }
             "GMB" if mode != SearchMode::Bus => {
                 if let Some(region) = route.region.as_ref() {
@@ -251,6 +529,18 @@ fn search_entries(
                     });
                 }
             }
+            "MTR" | "LRT" if mode != SearchMode::Minibus => {
+                let key = (route.operator, route.route.clone());
+                rail.entry(key).or_insert_with(|| RailRoute {
+                    code: route.route.clone(),
+                    light_rail: route.operator == "LRT",
+                    origin: route.origin.clone(),
+                    destination: route.destination.clone(),
+                });
+            }
+            "TRAM" if mode != SearchMode::Minibus => {
+                tram = true;
+            }
             _ => {}
         }
     }
@@ -258,10 +548,38 @@ fn search_entries(
         .into_values()
         .map(SearchEntry::Bus)
         .chain(minibuses.into_values().map(SearchEntry::Gmb))
+        .chain(rail.into_values().map(SearchEntry::Rail))
+        .chain(tram.then_some(SearchEntry::Tram))
         .collect::<Vec<_>>();
+    let entry_rank = |entry: &SearchEntry| match entry {
+        SearchEntry::Bus(route) => bus_ranks
+            .get(&(
+                route.route.clone(),
+                route.company,
+                route.service_type.clone(),
+            ))
+            .copied()
+            .unwrap_or(usize::MAX),
+        SearchEntry::Gmb(route) => match_rank
+            .get(&(route.route_code.as_str(), "GMB"))
+            .copied()
+            .unwrap_or(usize::MAX),
+        SearchEntry::Rail(route) => match_rank
+            .get(&(
+                route.code.as_str(),
+                if route.light_rail { "LRT" } else { "MTR" },
+            ))
+            .copied()
+            .unwrap_or(usize::MAX),
+        SearchEntry::Tram => match_rank
+            .get(&("TRAM", "TRAM"))
+            .copied()
+            .unwrap_or(usize::MAX),
+    };
     entries.sort_by(|left, right| {
-        left.route_code()
-            .cmp(right.route_code())
+        entry_rank(left)
+            .cmp(&entry_rank(right))
+            .then_with(|| left.route_code().cmp(right.route_code()))
             .then_with(|| left.sort_order().cmp(&right.sort_order()))
             .then_with(|| match (left, right) {
                 (SearchEntry::Bus(left), SearchEntry::Bus(right)) => {
@@ -318,6 +636,18 @@ fn viewed_route(entry: &SearchEntry) -> store::ViewedRoute {
             transport: store::TransportFilter::Minibus,
             id: format!("{}|{}", route.region, route.route_code),
         },
+        SearchEntry::Rail(route) => store::ViewedRoute {
+            transport: if route.light_rail {
+                store::TransportFilter::Lrt
+            } else {
+                store::TransportFilter::Mtr
+            },
+            id: route.code.clone(),
+        },
+        SearchEntry::Tram => store::ViewedRoute {
+            transport: store::TransportFilter::Tram,
+            id: "TRAM".to_owned(),
+        },
     }
 }
 
@@ -352,6 +682,8 @@ fn matches_search_mode(row: &api::search::SearchRoute, mode: SearchMode) -> bool
     match row.operator {
         "KMB" | "LWB" | "CTB" => mode != SearchMode::Minibus,
         "GMB" => mode != SearchMode::Bus,
+        "MTR" | "LRT" => mode != SearchMode::Minibus,
+        "TRAM" => mode != SearchMode::Minibus,
         _ => false,
     }
 }
@@ -407,6 +739,7 @@ fn bundled_bus_routes() -> Arc<[BusRoute]> {
                 destination: row.destination.clone(),
                 origin_en: row.origin_en.clone(),
                 destination_en: row.destination_en.clone(),
+                joint: !row.joint_direction.is_empty(),
             })
         })
         .collect()
@@ -464,23 +797,35 @@ fn stop_offsets(stops: &[RouteStop], from: usize) -> Vec<Option<i64>> {
 struct EtaDisplay {
     label: String,
     clock: String,
+    live: bool,
+    minutes: Option<i64>,
+    agency: Option<&'static str>,
 }
 
 #[component]
 pub fn App() -> Element {
     let screen = use_signal(|| Screen::Home);
     let navigation_stack = use_signal(|| vec![Screen::Home]);
-    let home_modes = use_signal(|| {
-        HashSet::from([
-            HomeMode::Bus,
-            HomeMode::Mtr,
-            HomeMode::Minibus,
-            HomeMode::Lrt,
-        ])
-    });
+    let home_modes = use_signal(|| None::<HomeMode>);
     let bus_routes = use_signal(bundled_bus_routes);
-    let search_routes = use_signal(api::search::bundled_index);
+    let mut search_routes = use_signal(api::search::bundled_index);
+    use_future(move || async move {
+        if let Ok(index) = api::search::route_index().await {
+            search_routes.set(index);
+        }
+    });
+    // Timetable pack update channel: restore a downloaded pack before the
+    // graph warms so its first resolution sees it, then fetch the manifest —
+    // anything newer is stored for the next launch.
+    use_future(move || async move {
+        api::journey::restore_pack_update().await;
+        api::journey::warm();
+        api::journey::check_pack_update().await;
+    });
     let mut language = use_signal(Lang::default);
+    let mut onboarded = use_signal(|| None::<bool>);
+    let mut quick_places = use_signal(|| (None::<store::QuickPlace>, None::<store::QuickPlace>));
+    let mut quick_places_open = use_signal(|| false);
     let gmb_detail_cache = use_signal(GmbDetailCache::new);
     let gmb_loading = use_signal(HashSet::<GmbKey>::new);
     let mtr_lines = use_signal(|| mtr::lines().unwrap_or_default());
@@ -492,10 +837,41 @@ pub fn App() -> Element {
     let mut initial_stop = use_signal(|| None::<String>);
     let mut device_location = use_signal(|| (22.2976_f64, 114.1722_f64));
     let mut device_location_available = use_signal(|| false);
+    // Latest fix in navigation shape, and whether the walk camera still
+    // follows the arrow (a map pan hands control back to the user).
+    let mut nav_telemetry = use_signal(NavTelemetry::waiting);
+    let mut walk_nav_following = use_signal(|| true);
     let nearby_rows = use_signal(Vec::<api::nearby::NearbyDeparture>::new);
     let mut nearby_refresh_task = use_signal(|| None::<Task>);
     let mut nearby_retry = use_signal(|| 0_u64);
     let mut nearby_sheet_expanded = use_signal(|| false);
+    // Latest live batches with the location they were fetched at — reused
+    // across effect rebuilds so expanding the sheet keeps numbers warm.
+    let nearby_live = use_signal(|| {
+        (
+            0.0_f64,
+            0.0_f64,
+            <[Vec<api::nearby::NearbyDeparture>; 6]>::default(),
+        )
+    });
+    // Wheels' InteractionManager boost: recently opened routes pull their
+    // cards forward in the nearby list.
+    let mut nearby_boost = use_signal(HashSet::<store::ViewedRoute>::new);
+    let mut nearby_page_index = use_signal(std::collections::BTreeMap::<String, usize>::new);
+    // Wheels-style destination picking: the search sheet's "從地圖中選擇目的地"
+    // Latest "map-center" event — only consumed on Screen::PickDestination,
+    // where the fixed reticle reads the centre under the pin as destination.
+    let mut map_center = use_signal(|| None::<(f64, f64)>);
+    let pick_area = use_memo(move || {
+        map_center()
+            .and_then(|(lat, lon)| {
+                api::journey::nearest_stops(api::journey::Coordinates { lat, lon }, 400.0, 1)
+                    .into_iter()
+                    .next()
+                    .map(|(stop, _)| area_label(&stop.name_tc, &stop.name_en))
+            })
+            .unwrap_or_default()
+    });
     let show_splash = use_signal(|| true);
     let splash_fading = use_signal(|| false);
     let main_css_ready = use_signal(|| false);
@@ -539,6 +915,8 @@ pub fn App() -> Element {
 
     use_future(move || async move {
         let settings = store::STORE.load_settings().await.unwrap_or_default();
+        onboarded.set(Some(settings.onboarded));
+        quick_places.set((settings.home, settings.work));
         language.set(match settings.language {
             store::Language::ZhHk => Lang::ZhHk,
             store::Language::En => Lang::En,
@@ -547,6 +925,21 @@ pub fn App() -> Element {
 
     use_future(move || async move {
         favourites.set(store::load().await);
+        if let Ok(recent) = store::STORE.recent_routes().await {
+            nearby_boost.set(recent.into_iter().collect());
+        }
+        // Seed the sheet from the last fix so a cold start renders the real
+        // neighbourhood before GPS lands, then each fix refines it.
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if let Ok(Some((lat, lon))) = store::STORE
+            .cache_get::<(f64, f64)>("last-location", 1, now_ms)
+            .await
+        {
+            if !device_location_available() {
+                device_location.set((lat, lon));
+                map::set_user_location(lat, lon, true);
+            }
+        }
     });
 
     use_future(|| async move {
@@ -574,8 +967,14 @@ pub fn App() -> Element {
                     root.style.setProperty("--sar", `${read("right")}px`);
                 };
                 updateSafeArea();
+                window.addEventListener("hk-insets", updateSafeArea);
                 window.addEventListener("resize", updateSafeArea);
                 window.addEventListener("orientationchange", updateSafeArea);
+                // The first inset dispatch can land before this listener is
+                // registered — retry briefly so --sab is never stuck at 0.
+                for (const ms of [120, 400, 1200]) {
+                    setTimeout(updateSafeArea, ms);
+                }
                 await new Promise(() => {});
             "#,
         );
@@ -586,6 +985,10 @@ pub fn App() -> Element {
         let home_visible = screen() == Screen::Home;
         let (lat, lon) = device_location();
         let _retry = nearby_retry();
+        // The card set stays fixed for the session — like Wheels, where
+        // scrolling expands ETA coverage but never inserts new route cards
+        // mid-scroll. Only the 30s tick re-evaluates service windows.
+        let stop_limit = api::nearby::NEARBY_STOP_LIMIT;
         if let Some(previous) = nearby_refresh_task.peek().as_ref() {
             previous.cancel();
         }
@@ -593,19 +996,47 @@ pub fn App() -> Element {
             return;
         }
         let mut nearby_rows = nearby_rows;
-        let bundled = api::nearby::bundled_departures(lat, lon, 500.0);
-        nearby_rows.set(bundled.clone());
+        let mut nearby_live = nearby_live;
+        let mut nearby_boost = nearby_boost;
+        let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
+        // Live batches survive a rebuild at the same spot (sheet toggle,
+        // retry) so widening coverage never blanks numbers already shown;
+        // a new location drops them since their stops no longer apply.
+        // peek() — a reactive read would re-run this effect on every set
+        // from the spawned task and restart the fetch loop forever.
+        let persisted = (*nearby_live.peek()).clone();
+        let batches: [Vec<api::nearby::NearbyDeparture>; 6] =
+            if persisted.0 == lat && persisted.1 == lon {
+                persisted.2
+            } else {
+                Default::default()
+            };
+        nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
         nearby_refresh_task.set(Some(spawn(async move {
-            let mut batches: [Vec<_>; 5] = Default::default();
+            let mut batches = batches;
             loop {
-                let _ = api::nearby::nearby_departures(lat, lon, 500.0, |operator, rows| {
-                    if batches[operator].is_empty() && rows.is_empty() {
-                        return;
-                    }
-                    batches[operator] = rows;
-                    nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
-                })
+                // Re-evaluate schedule windows + static ETAs each tick so
+                // routes appear/disappear as their service windows move.
+                let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
+                nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
+                let _ = api::nearby::nearby_departures_within(
+                    lat,
+                    lon,
+                    500.0,
+                    stop_limit,
+                    |operator, rows| {
+                        if batches[operator].is_empty() && rows.is_empty() {
+                            return;
+                        }
+                        batches[operator] = rows;
+                        nearby_live.set((lat, lon, batches.clone()));
+                        nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
+                    },
+                )
                 .await;
+                if let Ok(recent) = store::STORE.recent_routes().await {
+                    nearby_boost.set(recent.into_iter().collect());
+                }
                 Delay::new(Duration::from_secs(30)).await;
             }
         })));
@@ -688,6 +1119,24 @@ pub fn App() -> Element {
     use_future(move || async move {
         let mut evaluation = document::eval(
             r#"
+                // One fix shape for both the one-shot query and the
+                // continuous watch, so navigation never has to care which
+                // provider answered. Bearing/speed only pass through when the
+                // device actually reported them.
+                const sendFix = (coords, fresh) => dioxus.send({
+                    id: "",
+                    kind: "location",
+                    lat: coords.latitude,
+                    lon: coords.longitude,
+                    fresh,
+                    accuracy: Number.isFinite(coords.accuracy) ? coords.accuracy : null,
+                    heading: Number.isFinite(coords.heading) && coords.heading >= 0
+                        ? coords.heading
+                        : null,
+                    speed: Number.isFinite(coords.speed) && coords.speed >= 0
+                        ? coords.speed
+                        : null
+                });
                 const requestLocation = () => {
                     if (typeof window.HkAndroid?.requestLocation === "function") {
                         window.HkAndroid.requestLocation();
@@ -695,27 +1144,52 @@ pub fn App() -> Element {
                         dioxus.send({ id: "", kind: "location-denied" });
                     } else {
                         navigator.geolocation.getCurrentPosition(
-                            ({ coords }) => dioxus.send({
-                                id: "",
-                                kind: "location",
-                                lat: coords.latitude,
-                                lon: coords.longitude
-                            }),
+                            ({ coords }) => sendFix(coords, true),
                             () => dioxus.send({ id: "", kind: "location-denied" }),
                             { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
                         );
                     }
                 };
                 window.__hkRequestLocation = requestLocation;
+                // Walking navigation streams instead of polling: a watch keeps
+                // the arrow moving between requests and carries the GNSS
+                // bearing/speed a one-shot query rarely has.
+                let watchId = null;
+                window.__hkStartLocationWatch = () => {
+                    if (typeof window.HkAndroid?.startLocationWatch === "function") {
+                        window.HkAndroid.startLocationWatch();
+                        return;
+                    }
+                    if (watchId !== null || !navigator.geolocation) return;
+                    watchId = navigator.geolocation.watchPosition(
+                        ({ coords }) => sendFix(coords, true),
+                        () => dioxus.send({ id: "", kind: "location-denied" }),
+                        { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+                    );
+                };
+                window.__hkStopLocationWatch = () => {
+                    if (typeof window.HkAndroid?.stopLocationWatch === "function") {
+                        window.HkAndroid.stopLocationWatch();
+                        return;
+                    }
+                    if (watchId !== null && navigator.geolocation) {
+                        navigator.geolocation.clearWatch(watchId);
+                    }
+                    watchId = null;
+                };
                 window.addEventListener("hk-location", (event) => {
                     const detail = event.detail || {};
                     if (Number.isFinite(detail.lat) && Number.isFinite(detail.lon)) {
-                        dioxus.send({
-                            id: "",
-                            kind: "location",
-                            lat: detail.lat,
-                            lon: detail.lon
-                        });
+                        sendFix(
+                            {
+                                latitude: detail.lat,
+                                longitude: detail.lon,
+                                accuracy: detail.accuracy,
+                                heading: detail.heading,
+                                speed: detail.speed
+                            },
+                            detail.fresh !== false
+                        );
                     } else {
                         dioxus.send({ id: "", kind: "location-denied" });
                     }
@@ -724,19 +1198,86 @@ pub fn App() -> Element {
                 await new Promise(() => {});
             "#,
         );
+        let mut centered_once = false;
+        let mut last_location_saved: Option<(f64, f64, Instant)> = None;
+        // Startup gets the same recenter window as the locate button: the
+        // last-known position paints instantly, then each fresher fix
+        // (network → GPS) pulls the camera onto the real position.
+        *LOCATE_RECENTER_UNTIL.write() = Some(Instant::now() + Duration::from_secs(12));
         while let Ok(event) = evaluation.recv::<MapEvent>().await {
             match event.kind.as_str() {
                 "location" => {
                     if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
                         device_location_available.set(true);
                         device_location.set((lat, lon));
-                        map::set_user_location(lat, lon, true);
+                        // Persist a coarse last-known fix so the next cold
+                        // start renders the right neighbourhood instantly.
+                        let should_save = last_location_saved.is_none_or(|(slat, slon, at)| {
+                            api::nearby::haversine_distance(slat, slon, lat, lon) > 150.0
+                                || at.elapsed() > Duration::from_secs(300)
+                        });
+                        if should_save {
+                            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                            let _ = store::STORE
+                                .cache_put(
+                                    "last-location",
+                                    1,
+                                    &(lat, lon),
+                                    Duration::from_secs(30 * 86_400),
+                                    now_ms,
+                                )
+                                .await;
+                            last_location_saved = Some((lat, lon, Instant::now()));
+                        }
+                        // Center on the first fix only — a later, more accurate
+                        // update should move the dot without yanking the map.
+                        // The recenter window (app start / locate button) is
+                        // the exception: every fresh fix inside it re-centres
+                        // so parallel providers converge on the true spot.
+                        let fresh = event.fresh.unwrap_or(true);
+                        let locate_fix = fresh
+                            && event
+                                .accuracy
+                                .map_or(true, |a| a <= LOCATE_RECENTER_MAX_ACCURACY_M)
+                            && LOCATE_RECENTER_UNTIL().is_some_and(|until| Instant::now() < until);
+                        // Only fresh fixes move the camera — a stale
+                        // last-known emit can be kilometres off and the user
+                        // sees the map land somewhere they are not.
+                        // …and never while a screen owns the camera itself:
+                        // the picker reticle and walking navigation would be
+                        // yanked back to a flat z17 view mid-gesture.
+                        let center = fresh
+                            && (!centered_once || locate_fix)
+                            && !camera_owned_by_screen(&screen.peek());
+                        if center {
+                            centered_once = true;
+                        }
+                        nav_telemetry.set(NavTelemetry {
+                            lat,
+                            lon,
+                            heading: event.heading.filter(|value| value.is_finite() && *value >= 0.0),
+                            speed: event.speed.filter(|value| value.is_finite() && *value >= 0.0),
+                            accuracy: event.accuracy,
+                            fresh,
+                            updated_at: Some(Instant::now()),
+                            denied: false,
+                        });
+                        map::set_user_location(lat, lon, center);
                     }
                 }
                 "location-denied" => {
                     device_location_available.set(false);
                     device_location.set((22.2976, 114.1722));
-                    map::set_fallback_location(22.2976, 114.1722, true);
+                    let mut telemetry = nav_telemetry.write();
+                    telemetry.denied = true;
+                    telemetry.fresh = false;
+                    telemetry.updated_at = Some(Instant::now());
+                    drop(telemetry);
+                    map::set_fallback_location(
+                        22.2976,
+                        114.1722,
+                        !camera_owned_by_screen(&screen.peek()),
+                    );
                 }
                 _ => {}
             }
@@ -746,140 +1287,30 @@ pub fn App() -> Element {
     use_future(move || async move {
         let mut evaluation = document::eval(
             r#"
-                let listStartY = null;
-                let homeDrag = null;
-                const sendHomeSheetSwipe = (startY, endY) => {
-                    const delta = endY - startY;
-                    const expanded = delta < -24 ? true : delta > 24 ? false : null;
-                    if (expanded !== null) {
-                        if (expanded) {
-                            document.querySelector(".nearby-list")?.scrollTo({ top: 0 });
-                        }
-                        dioxus.send({
-                            id: "",
-                            kind: "home-sheet",
-                            expanded
-                        });
-                    }
-                };
-                const beginSheetDrag = (event, handle, sheetSelector, expandedRatio, collapsedRatio) => {
-                    const sheet = handle.closest(sheetSelector);
-                    if (!sheet) return null;
-                    const overlay = sheet.closest(".home-overlay");
-                    const chips = overlay?.querySelector(".mode-chips");
-                    if (!overlay || !chips) return null;
-                    const min = window.innerHeight * expandedRatio;
-                    const max = window.innerHeight * collapsedRatio;
-                    const position = sheet.getBoundingClientRect().top;
-                    overlay.style.setProperty("--home-sheet-top", `${position}px`);
-                    sheet.style.transition = "none";
-                    chips.style.transition = "none";
-                    try {
-                        handle.setPointerCapture(event.pointerId);
-                    } catch {}
-                    return {
-                        pointerId: event.pointerId,
-                        handle,
-                        sheet,
-                        overlay,
-                        chips,
-                        lastY: event.clientY,
-                        lastTime: event.timeStamp,
-                        position,
-                        min,
-                        max,
-                        velocity: 0
-                    };
-                };
-                const updateSheetDrag = (drag, event) => {
-                    const delta = event.clientY - drag.lastY;
-                    const elapsed = event.timeStamp - drag.lastTime;
-                    if (delta !== 0) {
-                        if (elapsed > 0) drag.velocity = delta / elapsed;
-                        drag.position = Math.max(drag.min, Math.min(drag.max, drag.position + delta));
-                        drag.overlay.style.setProperty("--home-sheet-top", `${drag.position}px`);
-                        drag.lastY = event.clientY;
-                        drag.lastTime = event.timeStamp;
-                    }
-                };
-                const clearSheetDrag = (drag) => {
-                    drag.sheet.style.transition = "";
-                    drag.chips.style.transition = "";
-                    requestAnimationFrame(() => {
-                        drag.overlay.style.removeProperty("--home-sheet-top");
-                    });
-                };
-                const finishHomeDrag = (drag, event) => {
-                    if (event.clientY !== drag.lastY) updateSheetDrag(drag, event);
-                    if (event.timeStamp - drag.lastTime > 100) drag.velocity = 0;
-                    const expanded = Math.abs(drag.velocity) > 0.5
-                        ? drag.velocity < 0
-                        : drag.position < (drag.min + drag.max) / 2;
-                    drag.overlay.classList.toggle("sheet-expanded", expanded);
-                    drag.sheet.classList.toggle("expanded", expanded);
-                    clearSheetDrag(drag);
-                    if (expanded) {
-                        document.querySelector(".nearby-list")?.scrollTo({ top: 0 });
-                    }
+                window.addEventListener("hk-home-sheet-change", (event) => {
                     dioxus.send({
                         id: "",
                         kind: "home-sheet",
-                        expanded
+                        expanded: event.detail?.expanded
                     });
-                };
-                const cancelSheetDrag = (drag) => {
-                    if (drag) clearSheetDrag(drag);
-                };
-                document.addEventListener("pointerdown", (event) => {
-                    const homeHandle = event.target.closest(".nearby-sheet-handle");
-                    if (homeHandle) {
-                        homeDrag = beginSheetDrag(
-                            event,
-                            homeHandle,
-                            ".nearby-sheet",
-                            0.17,
-                            0.575
+                });
+                if (!window.__hkNearbyPagerBound) {
+                    window.__hkNearbyPagerBound = true;
+                    document.addEventListener("scroll", (event) => {
+                        const el = event.target;
+                        if (!el.matches?.(".nearby-pager")) return;
+                        const width = Math.max(el.clientWidth, 1);
+                        const index = Math.min(
+                            Math.max(el.children.length - 1, 0),
+                            Math.round(el.scrollLeft / width),
                         );
-                        return;
-                    }
-                }, { passive: true });
-                document.addEventListener("pointermove", (event) => {
-                    if (homeDrag && homeDrag.pointerId === event.pointerId) {
-                        updateSheetDrag(homeDrag, event);
-                    }
-                }, { passive: true });
-                document.addEventListener("pointerup", (event) => {
-                    if (homeDrag && homeDrag.pointerId === event.pointerId) {
-                        finishHomeDrag(homeDrag, event);
-                        homeDrag = null;
-                    }
-                }, { passive: true });
-                document.addEventListener("pointercancel", () => {
-                    cancelSheetDrag(homeDrag);
-                    homeDrag = null;
-                }, { passive: true });
-                document.addEventListener("touchstart", (event) => {
-                    const nearbyList = event.target.closest(".nearby-list");
-                    if (
-                        !event.target.closest(".nearby-sheet-handle") &&
-                        nearbyList &&
-                        nearbyList.scrollTop === 0
-                    ) {
-                        listStartY = event.touches[0]?.clientY ?? null;
-                    }
-                }, { passive: true });
-                document.addEventListener("touchend", (event) => {
-                    if (listStartY !== null) {
-                        const touch = event.changedTouches[0];
-                        if (touch) {
-                            sendHomeSheetSwipe(listStartY, touch.clientY);
+                        const key = el.dataset.rowKey || "";
+                        if (el.dataset.hkPageIndex !== String(index)) {
+                            el.dataset.hkPageIndex = String(index);
+                            dioxus.send({ id: `${key}|${index}`, kind: "nearby-page" });
                         }
-                        listStartY = null;
-                    }
-                }, { passive: true });
-                document.addEventListener("touchcancel", () => {
-                    listStartY = null;
-                }, { passive: true });
+                    }, { capture: true, passive: true });
+                }
                 await new Promise(() => {});
             "#,
         );
@@ -891,6 +1322,12 @@ pub fn App() -> Element {
                     haptic(Haptic::Soft);
                 }
                 nearby_sheet_expanded.set(next);
+            } else if event.kind == "nearby-page" {
+                if let Some((key, index)) = event.id.rsplit_once('|') {
+                    if let Ok(index) = index.parse::<usize>() {
+                        nearby_page_index.write().insert(key.to_owned(), index);
+                    }
+                }
             }
         }
     });
@@ -899,33 +1336,67 @@ pub fn App() -> Element {
         document::eval(include_str!("../../assets/sheet-drag.js"));
     });
 
+    // Entering the picker seeds the reticle with the current centre rather
+    // than waiting for the first moveend.
+    use_effect(move || {
+        if matches!(screen(), Screen::PickDestination) {
+            map::report_center();
+        }
+    });
+
     use_effect(move || {
         if screen() != Screen::Home {
+            // Route detail draws its own geometry — the home-only MTR/tram
+            // overlays must not bleed into it.
+            map::set_mtr_overlay(
+                serde_json::json!({ "type": "FeatureCollection", "features": [] }),
+                serde_json::json!({ "type": "FeatureCollection", "features": [] }),
+                false,
+            );
             return;
         }
         let modes = home_modes();
-        let mut pins = if modes.contains(&HomeMode::Mtr) {
-            mtr_lines()
-                .into_iter()
-                .flat_map(|line| {
-                    let line_code = line.code;
-                    let line_colour = line.colour;
-                    line.stations.into_iter().filter_map(move |station| {
-                        Some(MapPin {
-                            id: format!("mtr|{line_code}|{}", station.code),
-                            kind: "mtr".to_owned(),
-                            colour: line_colour.clone(),
-                            label: station.chinese,
-                            lat: station.lat?,
-                            lon: station.lon?,
-                        })
-                    })
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        if modes.contains(&HomeMode::Lrt) {
+        let mut station_lines = std::collections::HashMap::<String, Vec<String>>::new();
+        if modes == Some(HomeMode::Mtr) {
+            for line in mtr_lines() {
+                let Some(line_name) =
+                    rail_data::mtr_line(&line.code).map(|line| line.name_en.to_owned())
+                else {
+                    continue;
+                };
+                for station in &line.stations {
+                    let names = station_lines.entry(station.code.clone()).or_default();
+                    if !names.contains(&line_name) {
+                        names.push(line_name.clone());
+                    }
+                }
+            }
+        }
+        let mut pins = Vec::new();
+        if modes == Some(HomeMode::Mtr) {
+            for line in mtr_lines() {
+                let line_code = line.code;
+                let line_colour = line.colour;
+                for station in line.stations {
+                    let (Some(lat), Some(lon)) = (station.lat, station.lon) else {
+                        continue;
+                    };
+                    pins.push(MapPin {
+                        id: format!("mtr|{line_code}|{}", station.code),
+                        kind: "mtr".to_owned(),
+                        colour: line_colour.clone(),
+                        label: station.chinese,
+                        lat,
+                        lon,
+                        lines: station_lines
+                            .get(&station.code)
+                            .cloned()
+                            .unwrap_or_default(),
+                    });
+                }
+            }
+        }
+        if modes == Some(HomeMode::Lrt) {
             pins.extend(lrt_stations().into_iter().filter_map(|station| {
                 Some(MapPin {
                     id: format!("lrt|{}", station.id),
@@ -934,10 +1405,95 @@ pub fn App() -> Element {
                     label: station.chinese,
                     lat: station.lat?,
                     lon: station.lon?,
+                    lines: Vec::new(),
                 })
             }));
         }
         map::set_pins(&pins);
+        {
+            let mut line_count = std::collections::HashMap::<String, HashSet<String>>::new();
+            for line in mtr_lines() {
+                for station in &line.stations {
+                    line_count
+                        .entry(station.code.clone())
+                        .or_default()
+                        .insert(line.code.clone());
+                }
+            }
+            let point = |lon: f64, lat: f64, colour: &str, lines: &[String]| {
+                serde_json::json!({
+                    "type": "Feature",
+                    "geometry": { "type": "Point", "coordinates": [lon, lat] },
+                    "properties": { "color": colour, "lines": lines },
+                })
+            };
+            let mut stations = Vec::new();
+            let mut interchanges = Vec::new();
+            let mut seen = HashSet::new();
+            for line in mtr_lines() {
+                for station in &line.stations {
+                    let (Some(lat), Some(lon)) = (station.lat, station.lon) else {
+                        continue;
+                    };
+                    let interchange = line_count.get(&station.code).map_or(0, |l| l.len()) > 1;
+                    if !seen.insert((interchange, station.code.clone())) {
+                        continue;
+                    }
+                    let codes = line_count
+                        .get(&station.code)
+                        .map(|codes| {
+                            codes
+                                .iter()
+                                .filter_map(|code| {
+                                    rail_data::mtr_line(code).map(|line| line.name_en.to_owned())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_else(|| {
+                            rail_data::mtr_line(&line.code)
+                                .map(|line| line.name_en.to_owned())
+                                .into_iter()
+                                .collect()
+                        });
+                    if interchange {
+                        interchanges.push(point(lon, lat, &line.colour, &codes));
+                    } else {
+                        stations.push(point(lon, lat, &line.colour, &codes));
+                    }
+                }
+            }
+            // Wheels draws the rail overlay on the home map in every mode —
+            // bus mode still shows MTR tracks, station rings and exit icons.
+            map::set_mtr_overlay(
+                serde_json::json!({ "type": "FeatureCollection", "features": stations }),
+                serde_json::json!({ "type": "FeatureCollection", "features": interchanges }),
+                true,
+            );
+        }
+        // Wheels' home map only ever draws the MTR overlay — the tram
+        // track appears only when the 電車 chip is explicitly selected.
+        if matches!(modes, Some(HomeMode::Tram)) {
+            spawn(async move {
+                map::set_track(tram::track(), TRAM_LINE_COLOUR);
+                if let Ok(stops) = tram::stops().await {
+                    map::set_stops(
+                        &stops
+                            .iter()
+                            .map(|stop| super::map::MapStop {
+                                id: stop.code.clone(),
+                                name: stop.name_tc.clone(),
+                                lat: stop.lat,
+                                lon: stop.lon,
+                                distance_along: None,
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            });
+        } else {
+            map::set_track(&[], TRAM_LINE_COLOUR);
+            map::set_stops(&[]);
+        }
     });
 
     use_effect(move || {
@@ -948,7 +1504,33 @@ pub fn App() -> Element {
 
     let mut last_selected_pin = use_signal(|| None::<String>);
     let on_map_event = move |event: MapEvent| match event.kind.as_str() {
+        "debug" => eprintln!("[hkmap] {}", event.id),
+        "live-source" => {
+            *LIVE_SOURCE.write() = if event.id == "eta" {
+                LiveSource::Eta
+            } else {
+                LiveSource::Wheels
+            };
+        }
+        "live-debug" => eprintln!("[live-debug] {}", event.id),
         "near-user" => haptic(Haptic::Soft),
+        // The user panned the navigation map: stop chasing the arrow until
+        // they tap 回到路線.
+        "navigation-pan" => walk_nav_following.set(false),
+        // Centre reports only matter on the picker — elsewhere the map is
+        // fitted, not reticle-read.
+        "map-center" => {
+            if matches!(*screen.peek(), Screen::PickDestination) {
+                if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
+                    map_center.set(Some((lat, lon)));
+                }
+            }
+        }
+        "map-center-moving" => {
+            if matches!(*screen.peek(), Screen::PickDestination) {
+                map_center.set(None);
+            }
+        }
         "mtr" => {
             let next_pin = event.id.clone();
             let previous = last_selected_pin();
@@ -961,13 +1543,42 @@ pub fn App() -> Element {
             let mut parts = event.id.split('|');
             let _ = parts.next();
             if let (Some(line), Some(station)) = (parts.next(), parts.next()) {
+                // A station pin on this line's own route screen is a
+                // selection — same as its timeline row — not a new
+                // navigation level. It must not reset the stop history
+                // or re-run the whole route load.
+                let same_line = matches!(
+                    &*screen.peek(),
+                    Screen::Route(RouteSelection::Rail {
+                        code,
+                        light_rail,
+                        ..
+                    }) if !light_rail && code.as_str() == line
+                );
+                if same_line {
+                    if selected_stop.peek().as_deref() != Some(station) {
+                        select_route_stop(selected_stop, stop_history, station.to_owned());
+                    }
+                    return;
+                }
+                selected_stop.set(None);
+                stop_history.set(Vec::new());
+                initial_stop.set((!station.is_empty()).then(|| station.to_owned()));
+                // Direction 2 is the UP direction; at its terminus the only
+                // departing trains run DOWN, so default the other way.
+                let direction = rail_data::mtr_line(line)
+                    .and_then(|line| line.stations.first())
+                    .is_some_and(|first| *first == station)
+                    .then_some(1)
+                    .unwrap_or(2);
                 push_navigation(
                     screen,
                     navigation_stack,
-                    Screen::MtrStation {
-                        line: line.to_owned(),
-                        station: station.to_owned(),
-                    },
+                    Screen::Route(RouteSelection::Rail {
+                        code: line.to_owned(),
+                        light_rail: false,
+                        direction,
+                    }),
                 );
             }
         }
@@ -981,6 +1592,20 @@ pub fn App() -> Element {
             }
             last_selected_pin.set(Some(next_pin));
             if let Some(station) = event.id.strip_prefix("lrt|") {
+                // On the LRT route screen a station pin is a selection,
+                // not a new station sheet on top of the route.
+                if matches!(
+                    &*screen.peek(),
+                    Screen::Route(RouteSelection::Rail {
+                        light_rail: true,
+                        ..
+                    })
+                ) {
+                    if selected_stop.peek().as_deref() != Some(station) {
+                        select_route_stop(selected_stop, stop_history, station.to_owned());
+                    }
+                    return;
+                }
                 push_navigation(
                     screen,
                     navigation_stack,
@@ -991,6 +1616,17 @@ pub fn App() -> Element {
             }
         }
         "stop" => {
+            if !matches!(screen(), Screen::Route(_)) {
+                haptic(Haptic::Rigid);
+                push_navigation(
+                    screen,
+                    navigation_stack,
+                    Screen::TramStop {
+                        code: event.id.clone(),
+                    },
+                );
+                return;
+            }
             if selected_stop().as_deref() == Some(event.id.as_str()) {
                 return;
             }
@@ -1020,39 +1656,119 @@ pub fn App() -> Element {
         asset!("/assets/fonts/GlowSansTC-Medium.woff2"),
         asset!("/assets/fonts/GlowSansTC-Bold.woff2"),
     );
-    let favourites_open = matches!(screen(), Screen::Favourites);
-    let is_home = matches!(screen(), Screen::Home | Screen::Favourites);
+    // During the open morph Home stays the rendered layer underneath the
+    // growing search page, so the card expands over the real home (and its
+    // pill) instead of a bare map — that's what makes the pill read as
+    // becoming the page rather than a white mask sliding over the map.
+    let current_screen = screen();
+    let displayed = match (SEARCH_OPEN_FROM(), current_screen.clone()) {
+        (Some(previous), Screen::Search(_)) => previous,
+        (_, screen) => screen,
+    };
+    let favourites_open = matches!(displayed, Screen::Favourites);
+    let is_home = matches!(displayed, Screen::Home | Screen::Favourites);
+    let search_mode = match current_screen {
+        Screen::Search(mode) => Some(mode),
+        _ => None,
+    };
+    let search_key = match search_mode {
+        Some(SearchMode::Bus) => "search-bus",
+        Some(SearchMode::Minibus) => "search-gmb",
+        _ => "search-all",
+    };
+
+    // Record the search pill's viewport rect into CSS vars while Home is
+    // visible so both halves of the morph use the pill's real shape: open
+    // grows the page out of it, close shrinks the page back into it.
+    // Measuring at tap time races the pill's unmount (evals run after DOM
+    // edits), so the vars must already be in place before the tap. The rect
+    // and radius (half the pill height — fully rounded ends) are re-measured
+    // on resize so rotation keeps the landing shape exact.
+    use_effect(move || {
+        if matches!(screen(), Screen::Home | Screen::Favourites) {
+            document::eval(
+                r#"const measurePill = () => {
+    const p = document.querySelector('.search-pill');
+    if (!p) return;
+    // Layout metrics ignore the launch spring's transform on the pill, which
+    // would otherwise be captured mid-animation as a shrunken rect.
+    const bar = p.offsetParent || p.parentElement;
+    const br = bar.getBoundingClientRect();
+    const left = br.left + p.offsetLeft;
+    const top = br.top + p.offsetTop;
+    const w = p.offsetWidth;
+    const h = p.offsetHeight;
+    const shell = document.querySelector('.app-shell') || document.body;
+    const sr = shell.getBoundingClientRect();
+    const s = document.documentElement.style;
+    s.setProperty('--search-from-top', top + 'px');
+    s.setProperty('--search-from-right', (sr.right - left - w) + 'px');
+    s.setProperty('--search-from-bottom', (sr.bottom - top - h) + 'px');
+    s.setProperty('--search-from-left', left + 'px');
+    s.setProperty('--search-from-radius', (h / 2) + 'px');
+    const sys = window.HkAndroid?.cornerRadiusPx?.() || 0;
+    if (sys > 0) s.setProperty('--search-to-radius', sys + 'px');
+};
+measurePill();
+if (window.__hkMeasurePill !== measurePill) {
+    window.removeEventListener('resize', window.__hkMeasurePill);
+    window.__hkMeasurePill = measurePill;
+    window.addEventListener('resize', measurePill);
+}"#,
+            );
+        }
+    });
     rsx! {
         style { "{critical_css}{main_css}" }
         main {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
             MapView { on_event: on_map_event }
-            match screen() {
+            match displayed {
                 Screen::Home | Screen::Favourites => {
                     let enabled_modes = home_modes();
-                    let departures = nearby_for_modes(&nearby_rows.read(), &enabled_modes);
+                    let mut departures =
+                        api::nearby::into_rows(nearby_for_modes(&nearby_rows.read(), enabled_modes));
+                    // 淨係有 ETA 先出現：scheduled 或 live 都計數；一個
+                    // direction page 冇 ETA 就唔好入 pager，全卡冇 ETA 就
+                    // 唔好出現 — 有數先會隨著 refresh 返嚟。
+                    keep_eta_rows(&mut departures);
+                    // Wheels' InteractionManager boost: cards for recently
+                    // tapped routes pull forward; distance still orders
+                    // the rest via the stable sort.
+                    let boosted = nearby_boost();
+                    if !boosted.is_empty() {
+                        departures.sort_by(|a, b| {
+                            row_boosted(b, &boosted).cmp(&row_boosted(a, &boosted))
+                        });
+                    }
                     let bus_routes_for_nearby = bus_routes();
                     rsx! {
                         div {
                             class: if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
                             "inert": favourites_open.then_some(""),
                             div { class: "home-map-watermark",
-                                span { class: "home-mark", "港" }
-                                strong { "港行" }
+                                span { class: "osm-attrib", "© OpenStreetMap" }
+                                div { class: "home-wm-brand",
+                                    span { class: "home-mark", "港" }
+                                    strong { "港行" }
+                                }
                             }
                             button {
                                 class: "home-locate",
                                 aria_label: "定位",
                                 onclick: move |_| {
                                     haptic(Haptic::Medium);
+                                    *LOCATE_RECENTER_UNTIL.write() =
+                                        Some(Instant::now() + Duration::from_secs(10));
                                     request_device_location();
+                                    map::recenter();
                                 },
                                 LocateIcon {}
                             }
                             div { class: "mode-chips",
                                 button {
-                                    class: if enabled_modes.contains(&HomeMode::Bus) { "mode-chip selected bus-filter" } else { "mode-chip bus-filter" },
+                                    class: if enabled_modes == Some(HomeMode::Bus) { "mode-chip selected bus-filter" } else { "mode-chip bus-filter" },
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Bus);
@@ -1061,7 +1777,7 @@ pub fn App() -> Element {
                                     span { "巴士" }
                                 }
                                 button {
-                                    class: if enabled_modes.contains(&HomeMode::Mtr) { "mode-chip selected mtr-filter" } else { "mode-chip mtr-filter" },
+                                    class: if enabled_modes == Some(HomeMode::Mtr) { "mode-chip selected mtr-filter" } else { "mode-chip mtr-filter" },
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Mtr);
@@ -1070,7 +1786,7 @@ pub fn App() -> Element {
                                     span { "地鐵" }
                                 }
                                 button {
-                                    class: if enabled_modes.contains(&HomeMode::Minibus) { "mode-chip selected minibus-filter" } else { "mode-chip minibus-filter" },
+                                    class: if enabled_modes == Some(HomeMode::Minibus) { "mode-chip selected minibus-filter" } else { "mode-chip minibus-filter" },
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Minibus);
@@ -1079,7 +1795,7 @@ pub fn App() -> Element {
                                     span { "綠van" }
                                 }
                                 button {
-                                    class: if enabled_modes.contains(&HomeMode::Lrt) { "mode-chip selected lrt-filter" } else { "mode-chip lrt-filter" },
+                                    class: if enabled_modes == Some(HomeMode::Lrt) { "mode-chip selected lrt-filter" } else { "mode-chip lrt-filter" },
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Lrt);
@@ -1088,11 +1804,12 @@ pub fn App() -> Element {
                                     span { "輕鐵" }
                                 }
                                 button {
-                                    class: if enabled_modes.contains(&HomeMode::Tram) { "mode-chip selected lrt-filter" } else { "mode-chip lrt-filter" },
+                                    class: if enabled_modes == Some(HomeMode::Tram) { "mode-chip selected tram-filter" } else { "mode-chip tram-filter" },
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Tram);
                                     },
+                                    span { class: "mode-icon tram-mode", TramIcon {} }
                                     span { "電車" }
                                 }
                             }
@@ -1103,14 +1820,7 @@ pub fn App() -> Element {
                                     span {}
                                 }
                                 div { class: "nearby-list",
-                                    if enabled_modes.contains(&HomeMode::Tram) {
-                                        TramStopList {
-                                            device_location,
-                                            device_location_available,
-                                            on_open: move |code| push_navigation(screen, navigation_stack, Screen::TramStop { code }),
-                                        }
-                                    }
-                                    if departures.is_empty() && !enabled_modes.contains(&HomeMode::Tram) {
+                                    if departures.is_empty() {
                                         div { class: "nearby-message",
                                             span { "附近暫時未有班次" }
                                             button {
@@ -1119,27 +1829,107 @@ pub fn App() -> Element {
                                             }
                                         }
                                     }
-                                    for departure in departures {
+                                    for row in departures {
                                         {
-                                            let row_key = format!("{:?}", departure.kind);
-                                            let row_for_click = departure.clone();
+                                            let rep_kind = row
+                                                .pages
+                                                .first()
+                                                .and_then(|page| page.kinds.first())
+                                                .cloned();
+                                            let row_key = rep_kind
+                                                .as_ref()
+                                                .map(|kind| format!("{:?}", kind))
+                                                .unwrap_or_else(|| row.route.clone());
+                                            let row_for_click = row.clone();
+                                            let row_key_for_click = row_key.clone();
                                             let bus_routes_for_row = bus_routes_for_nearby.clone();
-                                            let row_colour = match &departure.kind {
-                                                api::nearby::DepartureKind::Kmb { .. } => "#EF4444",
-                                                api::nearby::DepartureKind::Mtr { line_code, .. } => {
+                                            let active_page = nearby_page_index()
+                                                .get(&row_key)
+                                                .copied()
+                                                .unwrap_or(0);
+                                            let row_colour = match &rep_kind {
+                                                Some(api::nearby::DepartureKind::Kmb { .. }) => "#EE171F",
+                                                Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => {
                                                     mtr::line_colour(line_code)
                                                 }
-                                                api::nearby::DepartureKind::Ctb { .. } => "#0053B9",
-                                                api::nearby::DepartureKind::Gmb { .. } => "#34C759",
-                                                _ => departure.colour.as_str(),
+                                                Some(api::nearby::DepartureKind::Ctb { .. }) => "#0053B9",
+                                                Some(api::nearby::DepartureKind::Gmb { .. }) => "#34C759",
+                                                _ => row.colour.as_str(),
                                             };
+                                            // Wheels' line badge fades to a
+                                            // slightly darkened line colour.
+                                            let row_colour_dark = darken_hex(row_colour);
                                             rsx! {
-                                                button {
+                                                div {
                                                     key: "{row_key}",
                                                     class: "nearby-row",
+                                                    role: "button",
+                                                    tabindex: "0",
                                                     onclick: move |_| {
                                                         haptic(Haptic::Light);
-                                                        match &row_for_click.kind {
+                                                        let active = nearby_page_index
+                                                            .read()
+                                                            .get(&row_key_for_click)
+                                                            .copied()
+                                                            .unwrap_or(0);
+                                                        let Some(page) = row_for_click
+                                                            .pages
+                                                            .get(active)
+                                                            .or_else(|| row_for_click.pages.first())
+                                                        else {
+                                                            return;
+                                                        };
+                                                        // Prefer the row's catalogue-derived joint flag (set even
+                                                        // while the partner's ETAs are still loading) over the
+                                                        // page's raw kind count.
+                                                        let joint = row_for_click
+                                                            .joint_colour
+                                                            .is_some()
+                                                            || page.kinds.len() > 1;
+                                                        let Some(kind) = page.kinds.first() else { return };
+                                                        // Wheels' InteractionManager: each tap counts
+                                                        // toward pulling this route's card forward.
+                                                        let viewed = match kind {
+                                                            api::nearby::DepartureKind::Kmb {
+                                                                route, service_type, ..
+                                                            } => store::ViewedRoute {
+                                                                transport: store::TransportFilter::Bus,
+                                                                id: format!("KMB|{route}|{service_type}"),
+                                                            },
+                                                            api::nearby::DepartureKind::Ctb { route, .. } => {
+                                                                store::ViewedRoute {
+                                                                    transport: store::TransportFilter::Bus,
+                                                                    id: format!("CTB|{route}|"),
+                                                                }
+                                                            }
+                                                            api::nearby::DepartureKind::Gmb { region, .. } => {
+                                                                store::ViewedRoute {
+                                                                    transport: store::TransportFilter::Minibus,
+                                                                    id: format!("{region}|{}", row_for_click.route),
+                                                                }
+                                                            }
+                                                            api::nearby::DepartureKind::Mtr { line_code, .. } => {
+                                                                store::ViewedRoute {
+                                                                    transport: store::TransportFilter::Mtr,
+                                                                    id: line_code.clone(),
+                                                                }
+                                                            }
+                                                            api::nearby::DepartureKind::Lrt { route, .. } => {
+                                                                store::ViewedRoute {
+                                                                    transport: store::TransportFilter::Lrt,
+                                                                    id: route.clone(),
+                                                                }
+                                                            }
+                                                            api::nearby::DepartureKind::Tram { .. } => {
+                                                                store::ViewedRoute {
+                                                                    transport: store::TransportFilter::Tram,
+                                                                    id: "TRAM".into(),
+                                                                }
+                                                            }
+                                                        };
+                                                        nearby_boost.write().insert(viewed.clone());
+                                                        record_route_view(viewed);
+                                                        match kind {
                                                         api::nearby::DepartureKind::Kmb {
                                                             stop_id,
                                                             route,
@@ -1157,10 +1947,11 @@ pub fn App() -> Element {
                                                                     company: BusCompany::Kmb,
                                                                     direction: bound.clone(),
                                                                     service_type: service_type.clone(),
-                                                                    origin: row_for_click.stop_name.clone(),
-                                                                    destination: row_for_click.destination.clone(),
+                                                                    origin: page.stop_name.clone(),
+                                                                    destination: page.destination.clone(),
                                                                     origin_en: String::new(),
                                                                     destination_en: String::new(),
+                                                                    joint,
                                                                 });
                                                             selected_stop.set(None);
                                                             stop_history.set(Vec::new());
@@ -1176,15 +1967,26 @@ pub fn App() -> Element {
                                                         api::nearby::DepartureKind::Mtr {
                                                             line_code,
                                                             station_code,
-                                                            ..
+                                                            direction,
                                                         } => {
+                                                            selected_stop.set(None);
+                                                            stop_history.set(Vec::new());
+                                                            initial_stop.set(
+                                                                (!station_code.is_empty())
+                                                                    .then(|| station_code.clone()),
+                                                            );
                                                             push_navigation(
                                                                 screen,
                                                                 navigation_stack,
-                                                                Screen::MtrStation {
-                                                                    line: line_code.clone(),
-                                                                    station: station_code.clone(),
-                                                                },
+                                                                Screen::Route(RouteSelection::Rail {
+                                                                    code: line_code.clone(),
+                                                                    light_rail: false,
+                                                                    direction: if direction == "UP" {
+                                                                        2
+                                                                    } else {
+                                                                        1
+                                                                    },
+                                                                }),
                                                             );
                                                         }
                                                         api::nearby::DepartureKind::Ctb { stop_id, route, direction } => {
@@ -1199,10 +2001,11 @@ pub fn App() -> Element {
                                                                     company: BusCompany::Ctb,
                                                                     direction: direction.to_owned(),
                                                                     service_type: String::new(),
-                                                                    origin: row_for_click.stop_name.clone(),
-                                                                    destination: row_for_click.destination.clone(),
+                                                                    origin: page.stop_name.clone(),
+                                                                    destination: page.destination.clone(),
                                                                     origin_en: String::new(),
                                                                     destination_en: String::new(),
+                                                                    joint,
                                                                 });
                                                             selected_stop.set(None);
                                                             stop_history.set(Vec::new());
@@ -1214,15 +2017,42 @@ pub fn App() -> Element {
                                                             );
                                                         }
                                                         api::nearby::DepartureKind::Gmb { stop_id, route_id, route_seq, region } => {
-                                                            let choice = GmbOption {
+                                                            // Build the full direction list from bundled
+                                                            // variants — a single-element `alternatives`
+                                                            // hides the 對頭線 switch entirely.
+                                                            let summary = gmb::RouteSummary {
                                                                 region: region.clone(),
                                                                 route_code: row_for_click.route.clone(),
                                                                 route_id: route_id.clone(),
-                                                                route_seq: route_seq.clone(),
-                                                                origin: row_for_click.stop_name.clone(),
-                                                                destination: row_for_click.destination.clone(),
-                                                                description: String::new(),
-                                                                show_variant: false,
+                                                            };
+                                                            let options = gmb_options(
+                                                                &summary,
+                                                                catalog::gmb_variants(
+                                                                    region,
+                                                                    &row_for_click.route,
+                                                                ),
+                                                            );
+                                                            let choice = options
+                                                                .iter()
+                                                                .find(|option| {
+                                                                    option.route_id == *route_id
+                                                                        && option.route_seq == *route_seq
+                                                                })
+                                                                .cloned()
+                                                                .unwrap_or_else(|| GmbOption {
+                                                                    region: region.clone(),
+                                                                    route_code: row_for_click.route.clone(),
+                                                                    route_id: route_id.clone(),
+                                                                    route_seq: route_seq.clone(),
+                                                                    origin: page.stop_name.clone(),
+                                                                    destination: page.destination.clone(),
+                                                                    description: String::new(),
+                                                                    show_variant: false,
+                                                                });
+                                                            let alternatives = if options.is_empty() {
+                                                                vec![choice.clone()]
+                                                            } else {
+                                                                options
                                                             };
                                                             selected_stop.set(None);
                                                             stop_history.set(Vec::new());
@@ -1231,39 +2061,116 @@ pub fn App() -> Element {
                                                                 screen,
                                                                 navigation_stack,
                                                                 Screen::Route(RouteSelection::Gmb {
-                                                                    alternatives: vec![choice.clone()],
+                                                                    alternatives,
                                                                     choice,
                                                                 }),
                                                             );
                                                         }
-                                                        api::nearby::DepartureKind::Lrt { station_id, .. } => {
+                                                        api::nearby::DepartureKind::Lrt {
+                                                            station_id,
+                                                            route,
+                                                            destination,
+                                                            ..
+                                                        } => {
+                                                            let stop_id = station_id.parse::<u32>().ok();
+                                                            let lrt_route = api::rail_data::light_rail_route(route);
+                                                            let direction = lrt_route
+                                                                .map(|r| {
+                                                                    let contains = |d: &api::rail_data::LightRailDirection| {
+                                                                        stop_id.is_some_and(|id| {
+                                                                            api::rail_data::light_rail_stops_on_route(
+                                                                                route, d.direction,
+                                                                            )
+                                                                            .iter()
+                                                                            .any(|stop| stop.id == id)
+                                                                        })
+                                                                    };
+                                                                    r.directions
+                                                                        .iter()
+                                                                        .find(|d| {
+                                                                            contains(d)
+                                                                                && api::rail_data::light_rail_stops_on_route(
+                                                                                    route, d.direction,
+                                                                                )
+                                                                                .last()
+                                                                                .is_some_and(|term| {
+                                                                                    term.name_zh == *destination
+                                                                                        || term.name_en == *destination
+                                                                                })
+                                                                        })
+                                                                        .or_else(|| r.directions.iter().find(|d| contains(d)))
+                                                                        .or_else(|| r.directions.first())
+                                                                        .map(|d| d.direction)
+                                                                        .unwrap_or(1)
+                                                                })
+                                                                .unwrap_or(1);
+                                                            selected_stop.set(None);
+                                                            stop_history.set(Vec::new());
+                                                            initial_stop.set(
+                                                                (!station_id.is_empty())
+                                                                    .then(|| station_id.clone()),
+                                                            );
                                                             push_navigation(
                                                                 screen,
                                                                 navigation_stack,
-                                                                Screen::LrtStation { station: station_id.clone() },
+                                                                Screen::Route(RouteSelection::Rail {
+                                                                    code: route.clone(),
+                                                                    light_rail: true,
+                                                                    direction,
+                                                                }),
+                                                            );
+                                                        }
+                                                        api::nearby::DepartureKind::Tram { stop_code, direction } => {
+                                                            selected_stop.set(None);
+                                                            stop_history.set(Vec::new());
+                                                            initial_stop.set(
+                                                                (!stop_code.is_empty())
+                                                                    .then(|| stop_code.clone()),
+                                                            );
+                                                            push_navigation(
+                                                                screen,
+                                                                navigation_stack,
+                                                                Screen::Route(RouteSelection::Tram {
+                                                                    direction: if direction == "westbound" {
+                                                                        tram::Direction::Westbound
+                                                                    } else {
+                                                                        tram::Direction::Eastbound
+                                                                    },
+                                                                }),
                                                             );
                                                         }
                                                         }
                                                     },
-                                                    match &departure.kind {
-                                                        api::nearby::DepartureKind::Kmb { .. }
-                                                        | api::nearby::DepartureKind::Ctb { .. }
-                                                        | api::nearby::DepartureKind::Gmb { .. } => rsx! {
-                                                            strong {
-                                                                class: "nearby-route-number",
+                                                    div {
+                                                        class: "nearby-pager",
+                                                        "data-row-key": "{row_key}",
+                                                        for (page_index, page) in row.pages.iter().enumerate() {
+                                                            div {
+                                                                key: "{row_key}-{page_index}",
+                                                                class: "nearby-page",
+                                                                match &rep_kind {
+                                                        Some(api::nearby::DepartureKind::Kmb { .. })
+                                                        | Some(api::nearby::DepartureKind::Ctb { .. })
+                                                        | Some(api::nearby::DepartureKind::Gmb { .. }) => {
+                                                            // Wheels paints joint route numbers as a
+                                                            // diagonal two-agency split (primary 0–49.5%,
+                                                            // coop 50.5–100%) clipped to the glyphs.
+                                                            let number_style = if row.joint_colour.is_some() {
+                                                                "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent;"
+                                                            } else {
+                                                                ""
+                                                            };
+                                                            rsx! {
+                                                                strong {
+                                                                    class: "nearby-route-number",
+                                                                    style: "color: {row_colour}; {number_style}",
+                                                                    "{row.route}"
+                                                                }
+                                                            }
+                                                        },
+                                                        Some(api::nearby::DepartureKind::Lrt { .. }) => rsx! {
+                                                            div { class: "nearby-line-info",
                                                                 style: "color: {row_colour};",
-                                                                "{departure.route}"
-                                                            }
-                                                            div { class: "nearby-description",
-                                                                span { class: "nearby-destination",
-                                                                    ArrivalArrowIcon {}
-                                                                    span { class: "nearby-destination-text", "{departure.destination}" }
-                                                                }
-                                                                strong { "{departure.stop_name}" }
-                                                            }
-                                                        },
-                                                        api::nearby::DepartureKind::Lrt { .. } => rsx! {
-                                                            div { class: "nearby-line-info",
                                                                 img {
                                                                     class: "nearby-mtr-mark",
                                                                     src: asset!("/assets/logos/mtr.svg"),
@@ -1271,20 +2178,14 @@ pub fn App() -> Element {
                                                                 }
                                                                 span {
                                                                     class: "nearby-line-pill",
-                                                                    style: "background-color: {row_colour};",
-                                                                    "{departure.route}"
+                                                                    style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                                                    span { "{row.route}" }
                                                                 }
-                                                            }
-                                                            div { class: "nearby-description",
-                                                                span { class: "nearby-destination",
-                                                                    ArrivalArrowIcon {}
-                                                                    span { class: "nearby-destination-text", "{departure.destination}" }
-                                                                }
-                                                                strong { "{departure.stop_name}" }
                                                             }
                                                         },
-                                                        api::nearby::DepartureKind::Mtr { .. } => rsx! {
+                                                        Some(api::nearby::DepartureKind::Mtr { .. }) => rsx! {
                                                             div { class: "nearby-line-info",
+                                                                style: "color: {row_colour};",
                                                                 img {
                                                                     class: "nearby-mtr-mark",
                                                                     src: asset!("/assets/logos/mtr.svg"),
@@ -1292,30 +2193,84 @@ pub fn App() -> Element {
                                                                 }
                                                                 span {
                                                                     class: "nearby-line-pill",
-                                                                    style: "background-color: {row_colour};",
-                                                                    "{mtr::line_name(&departure.route)}"
+                                                                    style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                                                    span { "{mtr::line_name(&row.route)}" }
                                                                 }
-                                                            }
-                                                            div { class: "nearby-description",
-                                                                span { class: "nearby-destination",
-                                                                    ArrivalArrowIcon {}
-                                                                    span { class: "nearby-destination-text", "{departure.destination}" }
-                                                                }
-                                                                strong { "{departure.stop_name}" }
                                                             }
                                                         },
-                                                    }
-                                                    div { class: "nearby-eta",
-                                                        span {
-                                                            class: "nearby-signal",
-                                                            style: "color: {row_colour};",
-                                                            AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
+                                                        Some(api::nearby::DepartureKind::Tram { .. }) => rsx! {
+                                                            div { class: "nearby-line-info",
+                                                                style: "color: {row_colour};",
+                                                                img {
+                                                                    class: "nearby-mtr-mark",
+                                                                    src: asset!("/assets/icons/tram.svg"),
+                                                                    alt: "電車"
+                                                                }
+                                                                span {
+                                                                    class: "nearby-line-pill",
+                                                                    style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                                                    span { "電車" }
+                                                                }
+                                                            }
+                                                        },
+                                                        None => rsx! { span {} },
+                                                                }
+                                                                div { class: "nearby-description",
+                                                                    span { class: "nearby-destination",
+                                                                        ArrivalArrowIcon {}
+                                                                        span { class: "nearby-destination-text", "{page.destination}" }
+                                                                    }
+                                                                    strong { "{page.stop_name}" }
+                                                                }
+                                                                div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
+                                                                    if let Some(minutes) = page.minutes {
+                                                                        div { class: "nearby-eta-wrap",
+                                                                            if !page.scheduled {
+                                                                                span {
+                                                                                    class: "nearby-signal",
+                                                                                    style: "color: {row_colour};",
+                                                                                    AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
+                                                                                }
+                                                                            }
+                                                                            strong {
+                                                                            class: "nearby-eta-num",
+                                                                            {
+                                                                                let label = minutes.to_string();
+                                                                                let len = label.chars().count();
+                                                                                let digits = label
+                                                                                    .chars()
+                                                                                    .enumerate()
+                                                                                    .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
+                                                                                    .collect::<Vec<_>>();
+                                                                                rsx! {
+                                                                                    for (i, ch, delay) in digits {
+                                                                                        span {
+                                                                                            key: "{i}-{ch}",
+                                                                                            class: "eta-digit",
+                                                                                            style: "animation-delay: {delay}ms;",
+                                                                                            "{ch}"
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        }
+                                                                        span { "分鐘" }
+                                                                    } else {
+                                                                        span { class: "nearby-no-eta", "—" }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
-                                                        if let Some(minutes) = departure.minutes {
-                                                            strong { "{minutes}" }
-                                                            span { "分鐘" }
-                                                        } else {
-                                                            span { class: "nearby-no-eta", "暫無" }
+                                                    }
+                                                    if row.pages.len() > 1 {
+                                                        div { class: "nearby-page-dots",
+                                                            for dot_index in 0..row.pages.len() {
+                                                                span {
+                                                                    key: "dot-{dot_index}",
+                                                                    class: if dot_index == active_page { "nearby-page-dot active" } else { "nearby-page-dot" }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1329,7 +2284,7 @@ pub fn App() -> Element {
                                         aria_label: "返回頂部",
                                         onclick: move |_| {
                                             haptic(Haptic::Medium);
-                                            let _ = document::eval("document.querySelector('.nearby-list')?.scrollTo({ top: 0, behavior: 'smooth' })");
+                                            let _ = document::eval("(() => { const sheet = document.querySelector('.nearby-sheet'); const overlay = document.querySelector('.home-overlay'); if (sheet && overlay) overlay.scrollTo({ top: Math.max(sheet.offsetTop - window.innerHeight * 0.17, 0), behavior: 'smooth' }); })()");
                                         },
                                         AssetMaskIcon {
                                             src: asset!("/assets/icons/chevron-up.svg").to_string()
@@ -1337,9 +2292,7 @@ pub fn App() -> Element {
                                     }
                                 }
                             }
-                            div { class: "home-bottom-glass", aria_hidden: "true",
-                                div { class: "home-bottom-glass-blur" }
-                            }
+                            div { class: "home-bottom-glass", aria_hidden: "true" }
                             div { class: "home-actions",
                                 button {
                                     class: "round-action",
@@ -1354,24 +2307,82 @@ pub fn App() -> Element {
                                     class: "search-pill",
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
+                                        *SEARCH_JUST_OPENED.write() = true;
+                                        *SEARCH_CLOSING.write() = false;
+                                        // Keep this screen mounted beneath the
+                                        // growing page for the morph, then let
+                                        // it drop once the page has covered it.
+                                        *SEARCH_OPEN_FROM.write() = Some(screen());
+                                        spawn(async move {
+                                            Delay::new(Duration::from_millis(540)).await;
+                                            *SEARCH_OPEN_FROM.write() = None;
+                                        });
                                         push_navigation(screen, navigation_stack, Screen::Search(SearchMode::All));
                                     },
                                     SearchIcon {}
-                                    span { "想搭咩車?" }
+                                    span { class: "search-prompt",
+                                        "想"
+                                        SearchWord {}
+                                        "？"
+                                    }
                                 }
-                                button {
-                                    class: "round-action home-add",
-                                    aria_label: "設定屋企位置",
-                                    onclick: move |_| {
-                                        haptic(Haptic::Medium);
-                                        let (lat, lon) = device_location();
-                                        if device_location_available() {
-                                            map::set_user_location(lat, lon, true);
-                                        } else {
-                                            map::set_fallback_location(lat, lon, true);
+                                div { class: "quick-anchor",
+                                    if quick_places_open() {
+                                        div { class: "quick-places",
+                                            for (index, label) in ["屋企", "公司"].iter().enumerate() {
+                                                {
+                                                    let places = quick_places();
+                                                    let saved = if index == 0 { places.0 } else { places.1 };
+                                                    let has_saved = saved.is_some();
+                                                    let jump = saved.map(|p| (p.lat, p.lon));
+                                                    rsx! {
+                                                        div { class: "quick-place-row",
+                                                            button {
+                                                                class: "quick-place",
+                                                                onclick: move |_| {
+                                                                    haptic(Haptic::Medium);
+                                                                    if let Some((lat, lon)) = jump {
+                                                                        device_location.set((lat, lon));
+                                                                        map::set_fallback_location(lat, lon, true);
+                                                                        quick_places_open.set(false);
+                                                                    } else {
+                                                                        let (lat, lon) = device_location();
+                                                                        save_quick_place(quick_places, index, Some(store::QuickPlace {
+                                                                            lat, lon, name: (*label).to_owned(),
+                                                                        }));
+                                                                    }
+                                                                },
+                                                                span { class: "quick-place-label", "{label}" }
+                                                                span { class: "quick-place-hint",
+                                                                    if has_saved { "撳去" } else { "以當前位置設定" }
+                                                                }
+                                                            }
+                                                            if has_saved {
+                                                                button {
+                                                                    class: "quick-place-clear",
+                                                                    aria_label: "清除{label}",
+                                                                    onclick: move |_| {
+                                                                        haptic(Haptic::Soft);
+                                                                        save_quick_place(quick_places, index, None);
+                                                                    },
+                                                                    "×"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                    },
-                                    HomeAddIcon {}
+                                    }
+                                    button {
+                                        class: "round-action home-add",
+                                        aria_label: "屋企公司捷徑",
+                                        onclick: move |_| {
+                                            haptic(Haptic::Light);
+                                            quick_places_open.toggle();
+                                        },
+                                        HomeAddIcon {}
+                                    }
                                 }
                             }
                         }
@@ -1385,32 +2396,12 @@ pub fn App() -> Element {
                         }
                     }
                 },
-                Screen::Search(mode) => {
-                    let key = match mode {
-                        SearchMode::All => "search-all",
-                        SearchMode::Bus => "search-bus",
-                        SearchMode::Minibus => "search-gmb",
-                    };
-                    rsx! {
-                        SearchScreen {
-                            key: "{key}",
-                            mode,
-                            route_index: search_routes(),
-                            gmb_detail_cache,
-                            gmb_loading,
-                            on_close: move |_| request_navigation_back(),
-                            on_open: move |route| {
-                                selected_stop.set(None);
-                                stop_history.set(Vec::new());
-                                initial_stop.set(None);
-                                push_navigation(screen, navigation_stack, Screen::Route(route));
-                            },
-                        }
-                    }
-                },
+                // Search renders below the match so the same instance survives
+                // the close morph — the real page shrinks into the pill
+                // instead of a second copy being drawn.
+                Screen::Search(_) => rsx! {},
                 Screen::Route(route) => rsx! {
                     RouteDetail {
-                        key: "{route.key()}",
                         route,
                         route_index: search_routes(),
                         bus_routes: bus_routes(),
@@ -1421,6 +2412,9 @@ pub fn App() -> Element {
                         initial_stop: initial_stop(),
                         location: device_location_available().then_some(device_location()),
                         on_close: move |_| {
+                            selected_stop.set(None);
+                            stop_history.set(Vec::new());
+                            map::clear();
                             request_navigation_back();
                         },
                         on_swap: move |route| {
@@ -1428,6 +2422,131 @@ pub fn App() -> Element {
                             stop_history.set(Vec::new());
                             initial_stop.set(None);
                             replace_navigation(screen, navigation_stack, Screen::Route(route));
+                        },
+                    }
+                },
+
+                Screen::PickDestination => {
+                    let label = pick_area();
+                    let ready = map_center().is_some();
+                    rsx! {
+                        section {
+                            class: if ready { "destination-picker" } else { "destination-picker moving" },
+                            header { class: "journey-header",
+                                button {
+                                    class: "map-tool journey-back",
+                                    aria_label: "返回",
+                                    onclick: move |_| request_navigation_back(),
+                                    BackIcon {}
+                                }
+                                div { class: "journey-od pick-title", "選擇目的地" }
+                            }
+                            div { class: "pick-reticle", aria_hidden: true,
+                                svg { view_box: "0 0 24 32",
+                                    path {
+                                        d: "M12 31C9 25 1 18 1 12a11 11 0 1 1 22 0c0 6-8 13-11 19z",
+                                        fill: "#16834c",
+                                        stroke: "white",
+                                        stroke_width: "1.5",
+                                    }
+                                    circle { cx: "12", cy: "12", r: "3.6", fill: "white" }
+                                }
+                            }
+                            div { class: "pick-bar",
+                                div { class: "pick-bar-text",
+                                    span { class: "pick-bar-label", "鄰近" }
+                                    strong {
+                                        if !ready {
+                                            "對準地圖中心揀位置"
+                                        } else if label.is_empty() {
+                                            "地圖所選位置"
+                                        } else {
+                                            "{label}"
+                                        }
+                                    }
+                                    span { class: "pick-bar-hint", "移動地圖，將圖釘對準目的地" }
+                                }
+                                button {
+                                    class: "pick-bar-go",
+                                    disabled: !ready,
+                                    onclick: move |_| {
+                                        let Some((lat, lon)) = map_center() else {
+                                            return;
+                                        };
+                                        let (origin_lat, origin_lon) = device_location();
+                                        let dest_label = (!label.is_empty()).then(|| label.clone());
+                                        haptic(Haptic::Medium);
+                                        replace_navigation(
+                                            screen,
+                                            navigation_stack,
+                                            Screen::Journey {
+                                                origin: api::journey::Coordinates {
+                                                    lat: origin_lat,
+                                                    lon: origin_lon,
+                                                },
+                                                destination: api::journey::Coordinates { lat, lon },
+                                                dest_label,
+                                            },
+                                        );
+                                    },
+                                    "規劃路線"
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Screen::Journey {
+                    origin,
+                    destination,
+                    dest_label,
+                } => rsx! {
+                    JourneyScreen {
+                        origin,
+                        destination,
+                        dest_label,
+                        on_close: move |_| {
+                            map::clear();
+                            request_navigation_back();
+                        },
+                        on_detail: move |(option, dest_label)| {
+                            push_navigation(
+                                screen,
+                                navigation_stack,
+                                Screen::JourneyDetail {
+                                    option,
+                                    dest_label: Some(dest_label),
+                                },
+                            );
+                        },
+                    }
+                },
+
+                Screen::JourneyDetail { option, dest_label } => rsx! {
+                    JourneyDetailScreen {
+                        key: "journey-detail-{option.itinerary.estimated_minutes}",
+                        option: option.clone(),
+                        dest_label,
+                        on_close: move |_| request_navigation_back(),
+                        on_start_walk: move |request| {
+                            walk_nav_following.set(true);
+                            push_navigation(
+                                screen,
+                                navigation_stack,
+                                Screen::WalkNavigation(request),
+                            );
+                        },
+                    }
+                },
+                Screen::WalkNavigation(request) => rsx! {
+                    WalkNavigationScreen {
+                        initial: request.clone(),
+                        telemetry: nav_telemetry,
+                        following: walk_nav_following,
+                        on_close: move |_| {
+                            stop_location_watch();
+                            map::stop_navigation();
+                            request_navigation_back();
                         },
                     }
                 },
@@ -1458,6 +2577,78 @@ pub fn App() -> Element {
                     }
                 },
             }
+            // One SearchScreen instance for both states: while open it fills
+            // the screen, and for ~300ms after popping to Home it stays
+            // mounted (closing) so the real page shrinks back into the pill
+            // over the remounted Home — no second copy is drawn.
+            if search_mode.is_some() || SEARCH_CLOSING() {
+                SearchScreen {
+                    key: "{search_key}",
+                    mode: search_mode.unwrap_or(SearchMode::All),
+                    route_index: search_routes(),
+                    gmb_detail_cache,
+                    gmb_loading,
+                    fresh: SEARCH_JUST_OPENED() && search_mode.is_some(),
+                    closing: SEARCH_CLOSING() && search_mode.is_none(),
+                    on_close: move |_| request_navigation_back(),
+                    on_open: move |route| {
+                        selected_stop.set(None);
+                        stop_history.set(Vec::new());
+                        initial_stop.set(None);
+                        push_navigation(screen, navigation_stack, Screen::Route(route));
+                    },
+                    on_rail_open: move |(code, light_rail)| {
+                        selected_stop.set(None);
+                        stop_history.set(Vec::new());
+                        initial_stop.set(None);
+                        push_navigation(
+                            screen,
+                            navigation_stack,
+                            Screen::Route(RouteSelection::Rail {
+                                code,
+                                light_rail,
+                                direction: 1,
+                            }),
+                        );
+                    },
+                    on_map_pick: move |_| {
+                        map_center.set(None);
+                        push_navigation(screen, navigation_stack, Screen::PickDestination);
+                    },
+                    on_place: move |(lat, lon, label)| {
+                        let (origin_lat, origin_lon) = device_location();
+                        push_navigation(
+                            screen,
+                            navigation_stack,
+                            Screen::Journey {
+                                origin: api::journey::Coordinates {
+                                    lat: origin_lat,
+                                    lon: origin_lon,
+                                },
+                                destination: api::journey::Coordinates { lat, lon },
+                                dest_label: Some(label),
+                            },
+                        );
+                    },
+                }
+            }
+            if onboarded() == Some(false) {
+                super::onboarding::OnboardingFlow {
+                    on_finish: move |_| {
+                        onboarded.set(Some(true));
+                        spawn(async move {
+                            let mut settings =
+                                store::STORE.load_settings().await.unwrap_or_default();
+                            settings.onboarded = true;
+                            let _ = store::STORE.save_settings(&settings).await;
+                            language.set(match settings.language {
+                                store::Language::ZhHk => Lang::ZhHk,
+                                store::Language::En => Lang::En,
+                            });
+                        });
+                    },
+                }
+            }
             if show_splash() {
                 Splash { fading: splash_fading() }
             }
@@ -1474,6 +2665,22 @@ fn dismiss_splash(mut show_splash: Signal<bool>, mut splash_fading: Signal<bool>
         Delay::new(Duration::from_millis(260)).await;
         show_splash.set(false);
     });
+}
+
+/// Short area name for the 鄰近 bar: stop names read "街道, 近地標" so the
+/// landmark tail is the friendlier label ("鳳德道, 近美德樓" -> "美德樓").
+fn area_label(name_tc: &str, name_en: &str) -> String {
+    let name = if name_tc.is_empty() { name_en } else { name_tc };
+    let place = name
+        .rsplit_once(", 近")
+        .map(|(_, place)| place)
+        .or_else(|| name.rsplit_once(',').map(|(_, place)| place.trim()))
+        .unwrap_or(name);
+    place
+        .trim_end_matches("對面")
+        .trim_end_matches('外')
+        .trim()
+        .to_owned()
 }
 
 fn push_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
@@ -1512,6 +2719,37 @@ fn request_device_location() {
     document::eval("window.__hkRequestLocation?.();");
 }
 
+/// Start the continuous fix stream walking navigation follows — the native
+/// GPS watch on Android, `watchPosition` on the web.
+fn start_location_watch() {
+    document::eval("window.__hkStartLocationWatch?.();");
+}
+
+fn stop_location_watch() {
+    document::eval("window.__hkStopLocationWatch?.();");
+}
+
+fn save_quick_place(
+    mut quick_places: Signal<(Option<store::QuickPlace>, Option<store::QuickPlace>)>,
+    index: usize,
+    place: Option<store::QuickPlace>,
+) {
+    let mut places = quick_places();
+    if index == 0 {
+        places.0 = place;
+    } else {
+        places.1 = place;
+    }
+    let (home, work) = (places.0.clone(), places.1.clone());
+    quick_places.set(places);
+    spawn(async move {
+        let mut settings = store::STORE.load_settings().await.unwrap_or_default();
+        settings.home = home;
+        settings.work = work;
+        let _ = store::STORE.save_settings(&settings).await;
+    });
+}
+
 fn select_route_stop(
     mut selected_stop: Signal<Option<String>>,
     mut stop_history: Signal<Vec<String>>,
@@ -1524,7 +2762,9 @@ fn select_route_stop(
         stop_history.write().push(previous);
     }
     selected_stop.set(Some(stop_id));
-    push_browser_history();
+    // Stop selection is Rust state only — the route screen keeps exactly one
+    // browser entry, re-armed by handle_navigation_back when a back press
+    // steps through the stop history instead of leaving the route.
 }
 
 fn handle_navigation_back(
@@ -1534,14 +2774,28 @@ fn handle_navigation_back(
     mut selected_stop: Signal<Option<String>>,
 ) {
     haptic(Haptic::Soft);
+    // Any Back step ends the pill→page morph state — popping into Search must
+    // not replay the morph meant for the tap that first opened it.
+    *SEARCH_JUST_OPENED.write() = false;
     if matches!(screen(), Screen::Route(_)) {
         if let Some(previous_stop) = stop_history.write().pop() {
             selected_stop.set(Some(previous_stop));
+            // The route sheet stays mounted, so a pull-dismiss or back-slide
+            // may have left it parked off-screen — bring it back.
+            document::eval(
+                r#"document.querySelectorAll('[data-dismissed]').forEach((el) => el.removeAttribute('data-dismissed'));"#,
+            );
+            // This back press consumed the route's browser entry; re-arm it
+            // so the next back still lands on the route and can step through
+            // the remaining stop history instead of exiting outright.
+            push_browser_history();
             return;
         }
     }
 
     let leaving_route = matches!(screen(), Screen::Route(_));
+    let leaving_journey = matches!(screen(), Screen::Journey { .. });
+    let leaving_search = matches!(screen(), Screen::Search(_));
     let next = {
         let mut entries = stack.write();
         if entries.len() > 1 {
@@ -1549,36 +2803,100 @@ fn handle_navigation_back(
         }
         entries.last().cloned().unwrap_or(Screen::Home)
     };
+    // Arm the closing morph *before* the screen flips so the SearchScreen
+    // instance survives the same render and shrinks instead of unmounting.
+    if leaving_search && matches!(next, Screen::Home | Screen::Favourites) {
+        *SEARCH_CLOSING.write() = true;
+        spawn(async move {
+            // Matches the 420ms collapse animation (plus a frame of slack).
+            Delay::new(Duration::from_millis(440)).await;
+            *SEARCH_CLOSING.write() = false;
+        });
+    }
     screen.set(next.clone());
-    if leaving_route && !matches!(next, Screen::Route(_)) {
+    if (leaving_route && !matches!(next, Screen::Route(_)))
+        || (leaving_journey && !matches!(next, Screen::Journey { .. }))
+    {
         selected_stop.set(None);
         stop_history.set(Vec::new());
         map::clear();
     }
 }
 
-fn toggle_home_mode(mut modes: Signal<HashSet<HomeMode>>, mode: HomeMode) {
-    let mut enabled = modes.write();
-    if !enabled.remove(&mode) {
-        enabled.insert(mode);
-    }
+fn mode_enabled(filter: Option<HomeMode>, mode: HomeMode) -> bool {
+    filter.is_none() || filter == Some(mode)
+}
+
+fn toggle_home_mode(mut modes: Signal<Option<HomeMode>>, mode: HomeMode) {
+    modes.set(if modes() == Some(mode) {
+        None
+    } else {
+        Some(mode)
+    });
 }
 
 fn nearby_for_modes(
     rows: &[api::nearby::NearbyDeparture],
-    modes: &HashSet<HomeMode>,
+    modes: Option<HomeMode>,
 ) -> Vec<api::nearby::NearbyDeparture> {
     rows.iter()
-        .filter(|row| match &row.kind {
-            api::nearby::DepartureKind::Kmb { .. } | api::nearby::DepartureKind::Ctb { .. } => {
-                modes.contains(&HomeMode::Bus)
-            }
-            api::nearby::DepartureKind::Mtr { .. } => modes.contains(&HomeMode::Mtr),
-            api::nearby::DepartureKind::Gmb { .. } => modes.contains(&HomeMode::Minibus),
-            api::nearby::DepartureKind::Lrt { .. } => modes.contains(&HomeMode::Lrt),
+        .filter(|row| {
+            mode_enabled(
+                modes,
+                match &row.kind {
+                    api::nearby::DepartureKind::Kmb { .. }
+                    | api::nearby::DepartureKind::Ctb { .. } => HomeMode::Bus,
+                    api::nearby::DepartureKind::Mtr { .. } => HomeMode::Mtr,
+                    api::nearby::DepartureKind::Gmb { .. } => HomeMode::Minibus,
+                    api::nearby::DepartureKind::Lrt { .. } => HomeMode::Lrt,
+                    api::nearby::DepartureKind::Tram { .. } => HomeMode::Tram,
+                },
+            )
         })
         .cloned()
         .collect()
+}
+
+/// Drop direction pages without an ETA (neither live nor scheduled) and
+/// hide cards whose pages all went — an empty "—" slot carries no
+/// information, and a row reappears as soon as a prediction lands.
+fn keep_eta_rows(rows: &mut Vec<api::nearby::NearbyRow>) {
+    for row in rows.iter_mut() {
+        row.pages.retain(|page| page.minutes.is_some());
+    }
+    rows.retain(|row| !row.pages.is_empty());
+}
+
+/// Whether a rendered nearby card matches a recently viewed route (the
+/// `ViewedRoute` scheme used by `record_route_view` / `viewed_route`).
+fn row_boosted(row: &api::nearby::NearbyRow, boosted: &HashSet<store::ViewedRoute>) -> bool {
+    use api::nearby::DepartureKind as Kind;
+    use store::TransportFilter as Tf;
+    row.pages.iter().any(|page| {
+        page.kinds.iter().any(|kind| match kind {
+            Kind::Kmb {
+                route,
+                service_type,
+                ..
+            } => boosted.contains(&store::ViewedRoute {
+                transport: Tf::Bus,
+                id: format!("KMB|{route}|{service_type}"),
+            }),
+            Kind::Ctb { route, .. } => boosted
+                .iter()
+                .any(|view| view.transport == Tf::Bus && view.id == format!("CTB|{route}|")),
+            Kind::Gmb { region, .. } => boosted.iter().any(|view| {
+                view.transport == Tf::Minibus && view.id == format!("{region}|{}", row.route)
+            }),
+            Kind::Mtr { line_code, .. } => boosted
+                .iter()
+                .any(|view| view.transport == Tf::Mtr && view.id == *line_code),
+            Kind::Lrt { route, .. } => boosted
+                .iter()
+                .any(|view| view.transport == Tf::Lrt && view.id == *route),
+            Kind::Tram { .. } => boosted.iter().any(|view| view.transport == Tf::Tram),
+        })
+    })
 }
 
 #[component]
@@ -1587,8 +2905,13 @@ fn SearchScreen(
     route_index: Arc<[api::search::SearchRoute]>,
     gmb_detail_cache: Signal<GmbDetailCache>,
     gmb_loading: Signal<HashSet<GmbKey>>,
+    fresh: bool,
+    closing: bool,
     on_close: EventHandler<()>,
     on_open: EventHandler<RouteSelection>,
+    on_rail_open: EventHandler<(String, bool)>,
+    on_map_pick: EventHandler<()>,
+    on_place: EventHandler<(f64, f64, String)>,
 ) -> Element {
     let mut query = use_signal(String::new);
     let mut keyboard_enabled = use_signal(|| false);
@@ -1600,6 +2923,9 @@ fn SearchScreen(
     let current = query().trim().to_uppercase();
     let index = Arc::clone(&route_index);
     let results = use_memo(move || search_entries(&query.read(), mode, &index, prefix_only()));
+    // Pack stop search runs alongside route search so a place name can jump
+    // straight to journey planning.
+    let stop_results = use_memo(move || api::journey::search_stops(&query.read(), 6));
     let recent_routes =
         use_resource(|| async { store::STORE.recent_routes().await.unwrap_or_default() });
     let default_index = Arc::clone(&route_index);
@@ -1625,7 +2951,14 @@ fn SearchScreen(
     };
 
     rsx! {
-        section { class: "search-screen",
+        section {
+            class: if closing {
+                "search-screen search-closing"
+            } else if fresh {
+                "search-screen search-fresh"
+            } else {
+                "search-screen"
+            },
             header { class: "search-header",
                 button {
                     class: "back-button",
@@ -1637,9 +2970,14 @@ fn SearchScreen(
                     input {
                         id: "hk-route-query",
                         value: "{query}",
-                        placeholder: "搵路線或者地方...",
+                        placeholder: "揾路線或者地方...",
                         readonly: !keyboard_enabled(),
-                        onfocus: move |_| keyboard_enabled.set(true),
+                        onmousedown: move |event| {
+                            if !keyboard_enabled() {
+                                event.prevent_default();
+                            }
+                        },
+                        onblur: move |_| keyboard_enabled.set(false),
                         oninput: move |event| {
                             shown.set(PAGE_SIZE);
                             let value = event.value().to_uppercase();
@@ -1653,7 +2991,10 @@ fn SearchScreen(
                 if current.is_empty() {
                     button {
                         class: "map-destination-row",
-                        onclick: move |_| on_close.call(()),
+                        onclick: move |_| {
+                            haptic(Haptic::Light);
+                            on_map_pick.call(());
+                        },
                         svg {
                             class: "map-destination-pin",
                             view_box: "0 0 24 24",
@@ -1670,7 +3011,7 @@ fn SearchScreen(
                         ChevronRightIcon {}
                     }
                 }
-                if !current.is_empty() && results.is_empty() {
+                if !current.is_empty() && results.is_empty() && stop_results.read().is_empty() {
                     div { class: "empty-results", "暫時未有符合路線" }
                 }
                 for entry in entries {
@@ -1685,16 +3026,24 @@ fn SearchScreen(
                                         route.company.tag(),
                                         route.service_type
                                     );
-                                    let label = match route.company {
-                                        BusCompany::Kmb => "九巴",
-                                        BusCompany::Ctb => "城巴",
-                                    };
-                                    let background = match route.company {
-                                        BusCompany::Kmb => {
-                                            "linear-gradient(180deg, #EF4444, #d93c3c)"
+                                    let label = if route.joint {
+                                        "九巴 | 城巴"
+                                    } else {
+                                        match route.company {
+                                            BusCompany::Kmb => "九巴",
+                                            BusCompany::Ctb => "城巴",
                                         }
-                                        BusCompany::Ctb => {
-                                            "linear-gradient(180deg, #1E5CA8, #1a529a)"
+                                    };
+                                    let background = if route.joint {
+                                        "linear-gradient(to bottom, rgba(255,255,255,0.16), rgba(0,0,0,0.22)), linear-gradient(to bottom right, #1E5CA8 49.5%, #EE171F 50.5%)"
+                                    } else {
+                                        match route.company {
+                                            BusCompany::Kmb => {
+                                                "linear-gradient(180deg, #EE171F, #D6141B)"
+                                            }
+                                            BusCompany::Ctb => {
+                                                "linear-gradient(180deg, #1E5CA8, #1A5297)"
+                                            }
                                         }
                                     };
                                         rsx! {
@@ -1712,6 +3061,67 @@ fn SearchScreen(
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
                                                     "{route.origin} ⇔ {route.destination}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                SearchEntry::Rail(route) => {
+                                    let key = format!(
+                                        "rail-{}-{}",
+                                        if route.light_rail { "lrt" } else { "mtr" },
+                                        route.code
+                                    );
+                                    let (label, background) = if route.light_rail {
+                                        ("輕鐵".to_owned(), "linear-gradient(180deg, #CDA410, #B6930E)".to_owned())
+                                    } else {
+                                        let colour = mtr::line_colour(&route.code);
+                                        ("MTR".to_owned(), format!("linear-gradient(180deg, {colour}, {})", darken_hex(colour)))
+                                    };
+                                    let destination = route.destination.clone();
+                                    let code = route.code.clone();
+                                    let light_rail = route.light_rail;
+                                    rsx! {
+                                        button {
+                                            key: "{key}",
+                                            class: "route-result",
+                                            style: "background: {background};",
+                                            onclick: move |_| {
+                                                haptic(Haptic::Light);
+                                                record_route_view(viewed.clone());
+                                                on_rail_open.call((code.clone(), light_rail));
+                                            },
+                                            span { class: if route.light_rail { "result-number" } else { "result-number rail" },
+                                                if route.light_rail { "{route.code}" } else { "{mtr::line_name(&route.code)}" }
+                                            }
+                                            span { class: "result-detail",
+                                                strong { "{label}" }
+                                                span { class: "result-direction",
+                                                    "{route.origin} ⇔ {destination}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                SearchEntry::Tram => {
+                                    let key = viewed.id.clone();
+                                    rsx! {
+                                        button {
+                                            key: "tram-{key}",
+                                            class: "route-result",
+                                            style: "background: linear-gradient(180deg, #00693E, #005E37);",
+                                            onclick: move |_| {
+                                                haptic(Haptic::Light);
+                                                record_route_view(viewed.clone());
+                                                on_open.call(RouteSelection::Tram {
+                                                    direction: tram::Direction::Eastbound,
+                                                });
+                                            },
+                                            span { class: "result-number", "電車" }
+                                            span { class: "result-detail",
+                                                strong { "電車" }
+                                                span { class: "result-direction",
+                                                    "堅尼地城 ⇔ 筲箕灣"
                                                 }
                                             }
                                         }
@@ -1758,6 +3168,39 @@ fn SearchScreen(
                         "顯示更多路線"
                     }
                 }
+                if !current.is_empty() {
+                    for stop in stop_results.iter() {
+                        {
+                            let lat = stop.coordinates.lat;
+                            let lon = stop.coordinates.lon;
+                            let label = stop_label(*stop);
+                            rsx! {
+                                button {
+                                    key: "place-{stop.id}",
+                                    class: "map-destination-row",
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        on_place.call((lat, lon, label.clone()));
+                                    },
+                                    svg {
+                                        class: "map-destination-pin",
+                                        view_box: "0 0 24 24",
+                                        path {
+                                            d: "M12 22s-7.5-7-7.5-12.5a7.5 7.5 0 0 1 15 0C19.5 15 12 22 12 22z",
+                                            fill: "#34C759",
+                                        }
+                                        circle { cx: "12", cy: "9.5", r: "2.8", fill: "#fff" }
+                                    }
+                                    span { class: "map-destination-text",
+                                        strong { "{label}" }
+                                        span { "規劃去呢度嘅路線" }
+                                    }
+                                    ChevronRightIcon {}
+                                }
+                            }
+                        }
+                    }
+                }
             }
             div { class: "route-keypad",
                 if !valid_letters.is_empty() {
@@ -1801,7 +3244,9 @@ fn SearchScreen(
                         aria_label: "使用鍵盤",
                         onclick: move |_| {
                             keyboard_enabled.set(true);
-                            document::eval("document.getElementById('hk-route-query')?.focus();");
+                            document::eval(
+                                "const input = document.getElementById('hk-route-query'); if (input) { input.readOnly = false; input.focus(); }",
+                            );
                         },
                         KeyboardIcon {}
                     }
@@ -1887,6 +3332,19 @@ fn insert_search_key(
     true
 }
 
+/// Wheels' `darkenColor(hex, 0.1)` — 10% darker per channel, floor.
+pub(crate) fn darken_hex(hex: &str) -> String {
+    let Some(raw) = hex.strip_prefix('#').filter(|raw| raw.len() == 6) else {
+        return hex.to_owned();
+    };
+    let channel = |at: usize| {
+        u8::from_str_radix(&raw[at..at + 2], 16)
+            .map(|value| (value as f64 * 0.9).floor() as u8)
+            .unwrap_or(0)
+    };
+    format!("#{:02X}{:02X}{:02X}", channel(0), channel(2), channel(4))
+}
+
 fn invalid_key_feedback() {
     haptic(Haptic::Error);
     let _ = document::eval(
@@ -1936,7 +3394,7 @@ fn GmbSearchRow(
             id: visible_id,
             class: "route-result gmb-route-result",
             "data-gmb-key": "{summary.region}|{summary.route_code}",
-            style: "background: linear-gradient(180deg, #34C759, #2ab44c);",
+            style: "background: linear-gradient(180deg, #34C759, #2EB350);",
             onclick: move |_| {
                 haptic(Haptic::Light);
                 if let Some(choice) = selection.clone() {
@@ -1963,37 +3421,227 @@ fn GmbSearchRow(
     }
 }
 
-fn live_tracker_agencies(
-    route: &RouteSelection,
-    route_index: &[api::search::SearchRoute],
-) -> Vec<&'static str> {
-    let RouteSelection::Bus(bus) = route else {
-        return Vec::new();
-    };
-    let agency = match bus.company {
-        BusCompany::Kmb => "kmb",
-        BusCompany::Ctb => "ctb",
-    };
-    let is_joint_kmb_ctb = route_index.iter().any(|candidate| {
-        candidate.route.eq_ignore_ascii_case(&bus.route)
-            && (bus.company == BusCompany::Ctb || candidate.service_type == bus.service_type)
-            && matches!(
-                (candidate.operator, candidate.joint_operator),
-                ("KMB" | "LWB", Some("CTB")) | ("CTB", Some("KMB"))
-            )
-    });
-    if is_joint_kmb_ctb {
-        vec!["kmb", "ctb"]
-    } else {
-        vec![agency]
-    }
-}
-
 fn bus_direction_code(direction: &str) -> &'static str {
     if direction.starts_with('I') || direction.starts_with("inbound") {
         "I"
     } else {
         "O"
+    }
+}
+
+fn kmb_eta_to_inferred(eta: kmb::Eta) -> gmb::Eta {
+    gmb::Eta {
+        eta: eta.eta,
+        eta_seq: eta.eta_seq,
+        remarks_tc: eta.rmk_tc,
+        remarks_en: None,
+    }
+}
+
+fn ctb_eta_to_inferred(eta: ctb::Eta) -> gmb::Eta {
+    gmb::Eta {
+        eta: eta.eta,
+        eta_seq: eta.seq,
+        remarks_tc: eta.rmk_tc,
+        remarks_en: None,
+    }
+}
+
+async fn kmb_stop_arrivals(
+    route: &str,
+    service_type: &str,
+    direction: &str,
+    stop_ids: &[String],
+) -> Vec<(String, Vec<gmb::Eta>)> {
+    join_all(stop_ids.iter().map(|id| async {
+        let etas = kmb::stop_eta(id, route, service_type)
+            .await
+            .unwrap_or_default();
+        (
+            id.clone(),
+            api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                .into_iter()
+                .map(kmb_eta_to_inferred)
+                .collect(),
+        )
+    }))
+    .await
+}
+
+async fn ctb_stop_arrivals(
+    route: &str,
+    direction: &str,
+    stop_ids: &[String],
+) -> Vec<(String, Vec<gmb::Eta>)> {
+    join_all(stop_ids.iter().map(|id| async {
+        let etas = ctb::etas(id, route).await.unwrap_or_default();
+        (
+            id.clone(),
+            api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                .into_iter()
+                .map(ctb_eta_to_inferred)
+                .collect(),
+        )
+    }))
+    .await
+}
+
+/// Fetches every stop's upcoming ETAs for `route` so vehicle positions can
+/// be inferred between consecutive stops (the same input `infer_vehicles`
+/// uses for green minibus routes). Joint routes return one ordered arrival
+/// list per operator — a KMB bus and a Citybus can be mid-route at the same
+/// time, so each company's own stop sequence is inferred separately.
+/// One direction's worth of per-stop ETA arrays plus the straight-line
+/// metres between consecutive stops — the lengths let the inference scale
+/// its missing-ETA fallback by how far the bus actually has to travel.
+/// `segment_secs` carries the bundled GTFS scheduled runtime per segment,
+/// which the fallback prefers over the pace estimate when present.
+struct ArrivalSet {
+    stops: Vec<(String, Vec<gmb::Eta>)>,
+    segment_metres: Vec<Option<f64>>,
+    segment_secs: Vec<Option<u32>>,
+}
+
+fn scheduled_segment_secs(
+    operator: &str,
+    route: &str,
+    bound: &str,
+    service_type: &str,
+    count: usize,
+) -> Vec<Option<u32>> {
+    api::shape::bundled_segment_secs(operator, route, bound, service_type)
+        .map(<[Option<u32>]>::to_vec)
+        .unwrap_or_else(|| vec![None; count.saturating_sub(1)])
+}
+
+fn straight_segment_metres(coords: &[Option<(f64, f64)>]) -> Vec<Option<f64>> {
+    coords
+        .windows(2)
+        .map(|pair| match (pair[0], pair[1]) {
+            (Some(a), Some(b)) => Some(api::shape::haversine_m(a, b)),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<ArrivalSet> {
+    match route {
+        RouteSelection::Bus(bus) => {
+            let direction = bus_direction_code(&bus.direction);
+            let stop_ids: Vec<String> = stops.iter().map(|stop| stop.id.clone()).collect();
+            let coords: Vec<Option<(f64, f64)>> =
+                stops.iter().map(|stop| stop.lat.zip(stop.lon)).collect();
+            let operator = match bus.company {
+                BusCompany::Kmb => "kmb",
+                BusCompany::Ctb => "ctb",
+            };
+            let mut sets = vec![ArrivalSet {
+                stops: match bus.company {
+                    BusCompany::Kmb => {
+                        kmb_stop_arrivals(&bus.route, &bus.service_type, direction, &stop_ids).await
+                    }
+                    BusCompany::Ctb => ctb_stop_arrivals(&bus.route, direction, &stop_ids).await,
+                },
+                segment_metres: straight_segment_metres(&coords),
+                segment_secs: scheduled_segment_secs(
+                    operator,
+                    &bus.route,
+                    direction,
+                    &bus.service_type,
+                    stops.len(),
+                ),
+            }];
+            if bus.joint {
+                if let Some((other, other_bound)) = joint_counterpart(bus) {
+                    let other_operator = if other == "kmb" {
+                        api::catalog::Operator::Kmb
+                    } else {
+                        api::catalog::Operator::Ctb
+                    };
+                    if let Some(partner) =
+                        api::catalog::route_stops(other_operator, &bus.route, other_bound, "1")
+                    {
+                        let partner_stops: Vec<api::catalog::Stop> =
+                            partner.map(|(_, stop)| stop.clone()).collect();
+                        let partner_ids: Vec<String> =
+                            partner_stops.iter().map(|stop| stop.id.clone()).collect();
+                        let partner_coords: Vec<Option<(f64, f64)>> = partner_stops
+                            .iter()
+                            .map(|stop| Some((stop.lat, stop.lon)))
+                            .collect();
+                        let arrivals = match other {
+                            "kmb" => {
+                                kmb_stop_arrivals(&bus.route, "1", other_bound, &partner_ids).await
+                            }
+                            _ => ctb_stop_arrivals(&bus.route, other_bound, &partner_ids).await,
+                        };
+                        sets.push(ArrivalSet {
+                            stops: arrivals,
+                            segment_metres: straight_segment_metres(&partner_coords),
+                            segment_secs: scheduled_segment_secs(
+                                other,
+                                &bus.route,
+                                other_bound,
+                                "1",
+                                partner_ids.len(),
+                            ),
+                        });
+                    }
+                }
+            }
+            sets
+        }
+        RouteSelection::Gmb { choice, .. } => {
+            let coords: Vec<Option<(f64, f64)>> =
+                stops.iter().map(|stop| stop.lat.zip(stop.lon)).collect();
+            vec![ArrivalSet {
+                stops: join_all(stops.iter().map(|stop| {
+                    let choice = &choice;
+                    async move {
+                        (
+                            stop.id.clone(),
+                            gmb::eta(&choice.route_id, &choice.route_seq, &stop.sequence)
+                                .await
+                                .unwrap_or_default(),
+                        )
+                    }
+                }))
+                .await,
+                segment_metres: straight_segment_metres(&coords),
+                segment_secs: scheduled_segment_secs(
+                    "gmb",
+                    &choice.route_id,
+                    &choice.route_seq,
+                    "",
+                    stops.len(),
+                ),
+            }]
+        }
+        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => Vec::new(),
+    }
+}
+
+/// Canonical left→right order of the two direction pages on the route card,
+/// independent of which direction is currently selected: outbound/first
+/// direction is page 0, inbound/second is page 1 (Wheels ordering).
+fn direction_page_index(route: &RouteSelection) -> usize {
+    match route {
+        RouteSelection::Bus(route) => match route.direction.as_str() {
+            "O" | "OI" | "outbound" => 0,
+            _ => 1,
+        },
+        RouteSelection::Gmb { choice, .. } => {
+            if choice.route_seq == "1" {
+                0
+            } else {
+                1
+            }
+        }
+        RouteSelection::Rail { direction, .. } => usize::from(*direction != 1),
+        RouteSelection::Tram { direction } => match direction {
+            tram::Direction::Eastbound => 0,
+            tram::Direction::Westbound => 1,
+        },
     }
 }
 
@@ -2015,10 +3663,92 @@ fn RouteDetail(
     let mut eta_rows = use_signal(|| None::<Result<Vec<EtaDisplay>, ()>>);
     let mut retry_eta = use_signal(|| None::<oneshot::Sender<()>>);
     let mut interchanges = use_signal(Vec::<kmb::InterchangeEta>::new);
-    let mut expanded = use_signal(|| false);
     let mut retry_stops = use_signal(|| 0_u32);
     let mut route_load_task = use_signal(|| None::<Task>);
     let mut refresh_task = use_signal(|| None::<Task>);
+    let mut expanded = use_signal(|| false);
+    let mut source_menu_open = use_signal(|| false);
+    let mut dir_page_target = use_signal(|| None::<RouteSelection>);
+    let route_for_target = route.clone();
+    let bus_routes_for_target = bus_routes.clone();
+    use_effect(use_reactive!(|(route_for_target,)| {
+        let target = match &route_for_target {
+            RouteSelection::Bus(_) => opposite_bus_route(&route_for_target, &bus_routes_for_target)
+                .map(RouteSelection::Bus),
+            RouteSelection::Gmb {
+                choice,
+                alternatives,
+            } => alternatives
+                .iter()
+                .find(|item| *item != choice)
+                .map(|alternative| RouteSelection::Gmb {
+                    choice: alternative.clone(),
+                    alternatives: alternatives.clone(),
+                }),
+            RouteSelection::Rail {
+                code,
+                light_rail,
+                direction,
+            } => Some(RouteSelection::Rail {
+                code: code.clone(),
+                light_rail: *light_rail,
+                direction: if *direction == 1 { 2 } else { 1 },
+            }),
+            RouteSelection::Tram { direction } => Some(RouteSelection::Tram {
+                direction: match direction {
+                    tram::Direction::Eastbound => tram::Direction::Westbound,
+                    tram::Direction::Westbound => tram::Direction::Eastbound,
+                },
+            }),
+        };
+        dir_page_target.set(target);
+    }));
+    use_future(move || async move {
+        let mut evaluation = document::eval(
+            r#"
+                if (!window.__hkDirPagerBound) {
+                    window.__hkDirPagerBound = true;
+                    document.addEventListener("scroll", (event) => {
+                        const el = event.target;
+                        if (!el.matches?.(".wrc-scroll")) return;
+                        const width = Math.max(el.clientWidth, 1);
+                        const index = Math.min(
+                            Math.max(el.children.length - 1, 0),
+                            Math.round(el.scrollLeft / width),
+                        );
+                        if (el.dataset.hkDirIndex !== String(index)) {
+                            el.dataset.hkDirIndex = String(index);
+                            const active = Number(el.dataset.activeIndex || 0);
+                            if (index !== active) window.__hkDirPagerSend?.(index);
+                        }
+                    }, { capture: true, passive: true });
+                }
+                window.__hkDirPagerSend = (index) => dioxus.send({ id: String(index), kind: "dir-page" });
+                await new Promise(() => {});
+            "#,
+        );
+        while let Ok(event) = evaluation.recv::<MapEvent>().await {
+            if event.kind != "dir-page" {
+                continue;
+            }
+            if let Some(target) = dir_page_target.peek().clone() {
+                haptic(Haptic::Light);
+                if let Some(task) = refresh_task.write().take() {
+                    task.cancel();
+                }
+                on_swap.call(target);
+            }
+        }
+    });
+    // Keep the pager on the active direction's page when the selection changes
+    // programmatically (swap button, remount, or a different route entirely).
+    let pager_route = route.clone();
+    use_effect(use_reactive!(|(pager_route,)| {
+        let active_page = direction_page_index(&pager_route);
+        let _ = document::eval(&format!(
+            "document.querySelectorAll('.wrc-scroll').forEach((el) => requestAnimationFrame(() => el.scrollTo({{ left: {active_page} * el.clientWidth, behavior: 'instant' }})));"
+        ));
+    }));
     let route_for_load = route.clone();
     let initial_stop_for_load = initial_stop.clone();
     use_effect(use_reactive!(|(route_for_load, initial_stop_for_load)| {
@@ -2100,32 +3830,101 @@ fn RouteDetail(
                     .iter()
                     .map(|stop| [stop.lon, stop.lat])
                     .collect::<Vec<_>>();
-                map::set_route(&fallback, &route_colour);
+                if matches!(route_for_map, RouteSelection::Tram { .. }) {
+                    map::set_track(tram::track(), &route_colour);
+                }
                 map::fit_route(&fallback, focus);
                 let first_stop = map_stops.first().map(|stop| (stop.lat, stop.lon));
                 let route = route_for_map.clone();
                 let colour = route_colour.clone();
                 let mut projected_map_stops = projected_map_stops;
                 let task = spawn(async move {
+                    // Paint the estimated road-following line first — for road
+                    // vehicles it already hugs real streets, so the true CSDI
+                    // geometry swaps in over a plausible line instead of a
+                    // stop-to-stop chord or nothing at all.
+                    let mut drew_estimate = false;
+                    if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
+                        let stop_ll = map_stops
+                            .iter()
+                            .map(|stop| (stop.lat, stop.lon))
+                            .collect::<Vec<_>>();
+                        if let Some(estimate) = api::roadnet::estimate_path(&stop_ll) {
+                            // Road-following geometry is good enough for
+                            // live-marker interpolation — only a straight
+                            // chord should suppress them, so this goes up
+                            // as a real line, not the provisional flag.
+                            map::set_route(&estimate, &colour, false);
+                            drew_estimate = true;
+                        }
+                    }
                     let shape = match &route {
                         RouteSelection::Bus(bus) => {
                             let operator = match bus.company {
                                 BusCompany::Kmb => "kmb",
                                 BusCompany::Ctb => "ctb",
                             };
-                            api::shape::route_shape(
+                            let bound = bus_direction_code(&bus.direction);
+                            // The community GTFS shape is the geometry the
+                            // tracker interpolates `progress` on — prefer it
+                            // so a reported fraction lands at the same bend;
+                            // the TD fetch only fills its gaps.
+                            match api::shape::bundled_shape(
                                 operator,
                                 &bus.route,
-                                bus_direction_code(&bus.direction),
-                                first_stop,
-                            )
-                            .await
-                            .ok()
-                            .filter(|shape| shape.len() >= 2)
+                                bound,
+                                &bus.service_type,
+                            ) {
+                                Some(shape) => Some(shape),
+                                None => {
+                                    api::shape::route_shape(operator, &bus.route, bound, first_stop)
+                                        .await
+                                        .ok()
+                                        .filter(|shape| shape.len() >= 2)
+                                }
+                            }
                         }
-                        RouteSelection::Gmb { .. } => None,
+                        RouteSelection::Gmb { choice, .. } => {
+                            let stop_id = |index: usize| {
+                                map_stops.get(index).and_then(|stop| stop.id.parse().ok())
+                            };
+                            match api::shape::bundled_shape(
+                                "gmb",
+                                &choice.route_id,
+                                &choice.route_seq,
+                                "",
+                            ) {
+                                Some(shape) => Some(shape),
+                                None => api::shape::gmb_route_shape(
+                                    &choice.route_code,
+                                    &choice.route_seq,
+                                    first_stop,
+                                    stop_id(0),
+                                    stop_id(map_stops.len().saturating_sub(1)),
+                                )
+                                .await
+                                .ok()
+                                .filter(|shape| shape.len() >= 2),
+                            }
+                        }
+                        RouteSelection::Rail {
+                            code, light_rail, ..
+                        } => {
+                            if *light_rail {
+                                None
+                            } else {
+                                mtr_line_shape(code)
+                            }
+                        }
+                        RouteSelection::Tram { .. } => None,
                     };
                     let Some(shape) = shape else {
+                        // Real geometry unavailable — keep the road estimate
+                        // if one is up; only draw the stop-to-stop chord when
+                        // there is nothing better on screen.
+                        if !drew_estimate {
+                            map::set_route(&fallback, &colour, true);
+                        }
                         return;
                     };
                     let coordinates = shape
@@ -2151,7 +3950,7 @@ fn RouteDetail(
                         (stop.lat, stop.lon) =
                             api::shape::point_at_distance(&shape, &distances, distance);
                     }
-                    map::set_route(&coordinates, &colour);
+                    map::set_route(&coordinates, &colour, false);
                     map::set_stops(&map_stops);
                     projected_map_stops.set(map_stops);
                 });
@@ -2165,56 +3964,132 @@ fn RouteDetail(
     }));
 
     let route_for_live_buses = route.clone();
-    let mut gmb_live_task = use_signal(|| None::<Task>);
+    let mut eta_live_task = use_signal(|| None::<Task>);
     use_drop(move || {
-        map::set_live_buses("", "", &[], &[]);
+        // Kill the inferred-vehicle loop and the shape loader first — a
+        // stale set_gmb_vehicles/set_route arriving after the map is
+        // cleared would resurrect liveConfig and paint markers against
+        // whatever geometry (or none) is on screen.
+        if let Some(task) = eta_live_task.write().take() {
+            task.cancel();
+        }
+        if let Some(task) = map_task.write().take() {
+            task.cancel();
+        }
+        map::set_live_buses("", "", &[], &[], &[]);
     });
-    use_effect(use_reactive!(|(route_for_live_buses, route_index)| {
-        if let Some(previous) = gmb_live_task.write().take() {
+    use_effect(use_reactive!(|(
+        route_for_live_buses,
+        route_stops,
+        projected_map_stops,
+    )| {
+        if let Some(previous) = eta_live_task.write().take() {
             previous.cancel();
         }
-        let stops = projected_map_stops();
-        if let RouteSelection::Bus(bus) = &route_for_live_buses {
-            let agencies = live_tracker_agencies(&route_for_live_buses, &route_index);
-            map::set_live_buses(
-                &bus.route,
-                bus_direction_code(&bus.direction),
-                &agencies,
-                &stops,
-            );
-        } else {
-            map::set_live_buses("", "", &[], &stops);
-            if let (RouteSelection::Gmb { choice, .. }, Some(Ok(route_stops))) =
-                (&route_for_live_buses, route_stops())
-            {
-                let choice = choice.clone();
-                let task = spawn(async move {
-                    loop {
-                        let arrivals = join_all(route_stops.iter().map(|stop| {
-                            let choice = &choice;
-                            async move {
-                                (
-                                    stop.id.clone(),
-                                    gmb::eta(&choice.route_id, &choice.route_seq, &stop.sequence)
-                                        .await,
-                                )
-                            }
-                        }))
-                        .await;
-                        let vehicles = arrivals
-                            .into_iter()
-                            .map(|(id, result)| result.map(|etas| (id, etas)))
-                            .collect::<Result<Vec<_>, _>>()
-                            .map(|arrivals| {
-                                gmb::infer_vehicles(&arrivals, chrono::Utc::now().timestamp())
-                            })
-                            .unwrap_or_default();
-                        map::set_gmb_vehicles(&stops, &vehicles);
-                        Delay::new(Duration::from_secs(30)).await;
+        let mut stops = projected_map_stops();
+        let selection = route_for_live_buses;
+        // Partner sockets and partner-inferred vehicles report the partner's
+        // own stop ids — include those stops (unprojected) so their markers
+        // interpolate onto the drawn line instead of indexing the wrong list.
+        if let RouteSelection::Bus(bus) = &selection {
+            if bus.joint {
+                if let Some((other, other_bound)) = joint_counterpart(bus) {
+                    let other_operator = if other == "kmb" {
+                        api::catalog::Operator::Kmb
+                    } else {
+                        api::catalog::Operator::Ctb
+                    };
+                    if let Some(partner) =
+                        api::catalog::route_stops(other_operator, &bus.route, other_bound, "1")
+                    {
+                        stops.extend(partner.map(|(_, stop)| super::map::MapStop {
+                            id: stop.id.clone(),
+                            name: stop.name_tc.clone(),
+                            lat: stop.lat,
+                            lon: stop.lon,
+                            distance_along: None,
+                        }));
                     }
-                });
-                gmb_live_task.set(Some(task));
+                }
             }
+        }
+        let pref = LIVE_PREF();
+        let live_direction = match &selection {
+            RouteSelection::Bus(bus) => bus_direction_code(&bus.direction),
+            _ => "",
+        };
+        match &selection {
+            RouteSelection::Bus(bus) => {
+                let agency = match bus.company {
+                    BusCompany::Kmb => "kmb",
+                    BusCompany::Ctb => "ctb",
+                };
+                let direction = live_direction;
+                let (mut agencies, mut bounds) = (vec![agency], vec![(agency, direction)]);
+                if bus.joint {
+                    if let Some((other, other_bound)) = joint_counterpart(bus) {
+                        agencies.push(other);
+                        bounds.push((other, other_bound));
+                    }
+                }
+                if matches!(pref, Some(LiveSource::Eta)) {
+                    agencies.clear();
+                }
+                map::set_live_buses(&bus.route, direction, &agencies, &stops, &bounds);
+            }
+            RouteSelection::Gmb { .. } => {
+                map::set_live_buses(&selection.route(), "", &[], &stops, &[])
+            }
+            RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => {
+                map::set_live_buses("", "", &[], &[], &[])
+            }
+        }
+        if matches!(
+            selection,
+            RouteSelection::Rail { .. } | RouteSelection::Tram { .. }
+        ) {
+            return;
+        }
+        if let Some(Ok(route_stops)) = route_stops() {
+            let selection = selection.clone();
+            let colour = selection.colour().to_owned();
+            let label = selection.route().to_owned();
+            if matches!(pref, Some(LiveSource::Wheels)) {
+                // Forced to the tracker feed — wipe any inferred markers and
+                // don't run the ETA inference loop at all.
+                map::set_gmb_vehicles(&label, live_direction, &stops, &[], &colour);
+                return;
+            }
+            let task = spawn(async move {
+                // The previous poll's inference, kept per arrival set so a
+                // vehicle's id can follow it over stop boundaries instead of
+                // every refresh redrawing every marker. Memory only.
+                let mut previous: Vec<Vec<gmb::EstimatedVehicle>> = Vec::new();
+                loop {
+                    let now = chrono::Utc::now().timestamp();
+                    let mut vehicles = Vec::new();
+                    let mut next_previous = Vec::new();
+                    for (index, set) in inferred_arrivals(&selection, &route_stops)
+                        .await
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let inferred = gmb::infer_vehicles(
+                            &set.stops,
+                            now,
+                            previous.get(index).map(Vec::as_slice).unwrap_or(&[]),
+                            &set.segment_metres,
+                            &set.segment_secs,
+                        );
+                        vehicles.extend(inferred.iter().cloned());
+                        next_previous.push(inferred);
+                    }
+                    previous = next_previous;
+                    map::set_gmb_vehicles(&label, live_direction, &stops, &vehicles, &colour);
+                    Delay::new(Duration::from_secs(30)).await;
+                }
+            });
+            eta_live_task.set(Some(task));
         }
     }));
 
@@ -2301,14 +4176,21 @@ fn RouteDetail(
     let is_favourite = favorite_candidate
         .as_ref()
         .is_some_and(|item| store::contains(&favourites(), item));
-    let opposite = opposite_bus_route(&route, &bus_routes);
-    let is_inbound = matches!(
-        &route,
-        RouteSelection::Bus(BusRoute { direction, .. })
-            if direction == "I" || direction == "inbound"
-    );
+
+    let active_page_index = direction_page_index(&route);
+    // 正常班次/特別班次 picker only makes sense when alternatives span more
+    // than one GMB variant — plain two-direction routes use 對頭線.
+    let gmb_multi_variant = match &route {
+        RouteSelection::Gmb {
+            choice,
+            alternatives,
+        } => alternatives
+            .iter()
+            .any(|item| item.route_id != choice.route_id),
+        _ => false,
+    };
     let eta_data = eta_rows();
-    let has_eta_rows = eta_data
+    let _has_eta_rows = eta_data
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .is_some_and(|rows| !rows.is_empty());
@@ -2318,6 +4200,11 @@ fn RouteDetail(
         .and_then(|rows| rows.first())
         .map(|eta| eta.clock.clone())
         .unwrap_or_default();
+    let base_minutes = eta_data
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|rows| rows.first())
+        .and_then(|eta| eta.minutes);
     let interchange_rows = interchanges();
     let selected_index = selected_id
         .as_deref()
@@ -2326,22 +4213,22 @@ fn RouteDetail(
         .map(|index| stop_offsets(&stops, index))
         .unwrap_or_default();
     rsx! {
+        button {
+            class: "map-tool close",
+            aria_label: "關閉",
+            onclick: move |_| {
+                if let Some(task) = refresh_task.write().take() {
+                    task.cancel();
+                }
+                if let Some(task) = route_load_task.write().take() {
+                    task.cancel();
+                }
+                map::clear();
+                on_close.call(());
+            },
+            CloseIcon {}
+        }
         div { class: "route-map-tools",
-            button {
-                class: "map-tool close",
-                aria_label: "關閉",
-                onclick: move |_| {
-                    if let Some(task) = refresh_task.write().take() {
-                        task.cancel();
-                    }
-                    if let Some(task) = route_load_task.write().take() {
-                        task.cancel();
-                    }
-                    map::clear();
-                    on_close.call(());
-                },
-                CloseIcon {}
-            }
             button {
                 class: if is_favourite { "map-tool saved" } else { "map-tool" },
                 aria_label: "收藏此站",
@@ -2358,6 +4245,8 @@ fn RouteDetail(
                 aria_label: "重新定位",
                 onclick: move |_| {
                     haptic(Haptic::Medium);
+                    *LOCATE_RECENTER_UNTIL.write() =
+                        Some(Instant::now() + Duration::from_secs(10));
                     request_device_location();
                     map::recenter();
                 },
@@ -2368,7 +4257,18 @@ fn RouteDetail(
             class: "route-detail",
             "data-draggable-sheet": "route",
             div { class: "route-map-label",
-                if route.operator() == "KMB" {
+                if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
+                    img {
+                        class: "route-operator-logo",
+                        src: asset!("/assets/logos/kmb.svg"),
+                        alt: "KMB",
+                    }
+                    img {
+                        class: "route-operator-logo",
+                        src: asset!("/assets/logos/ctb.svg"),
+                        alt: "Citybus",
+                    }
+                } else if route.operator() == "KMB" {
                     img {
                         class: "route-operator-logo",
                         src: asset!("/assets/logos/kmb.svg"),
@@ -2388,8 +4288,65 @@ fn RouteDetail(
                     }
                 }
                 strong {
-                    style: "color: {route.colour()};",
+                    style: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
+                        "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;".to_owned()
+                    } else {
+                        format!("color: {};", route.colour())
+                    },
                     "{route.route()}"
+                }
+            }
+            if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
+                div {
+                    class: "live-source-chip",
+                    if source_menu_open() {
+                        div {
+                            class: "live-source-backdrop",
+                            onclick: move |_| source_menu_open.set(false),
+                        }
+                    }
+                    if source_menu_open() {
+                        div { class: "live-source-menu", role: "listbox",
+                            for (value, label) in [
+                                (None, "自動"),
+                                (Some(LiveSource::Wheels), "Wheels"),
+                                (Some(LiveSource::Eta), "ETA"),
+                            ] {
+                                button {
+                                    class: if value == LIVE_PREF() {
+                                        "live-source-option selected"
+                                    } else {
+                                        "live-source-option"
+                                    },
+                                    role: "option",
+                                    aria_selected: if value == LIVE_PREF() { "true" } else { "false" },
+                                    onclick: move |event| {
+                                        event.stop_propagation();
+                                        *LIVE_PREF.write() = value;
+                                        source_menu_open.set(false);
+                                    },
+                                    span { "{label}" }
+                                    if value == LIVE_PREF() {
+                                        span { class: "live-source-check", "✓" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    button {
+                        class: "live-source-toggle",
+                        aria_haspopup: "listbox",
+                        aria_expanded: if source_menu_open() { "true" } else { "false" },
+                        onclick: move |event| {
+                            event.stop_propagation();
+                            source_menu_open.set(!source_menu_open());
+                        },
+                        span {
+                            class: "live-source-value",
+                            "{live_source_label()}"
+                        }
+                        span { class: "live-source-caret" }
+                    }
                 }
             }
             div {
@@ -2398,55 +4355,104 @@ fn RouteDetail(
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
                 div {
                     class: "route-arrival-card",
-                    style: "background-color: {route.colour()};",
-                    div { class: "route-destination-card",
-                        ArrivalArrowIcon {}
-                        div {
-                            span { class: "route-destination", "{route.destination()}" }
-                            span { class: "selected-stop-name",
-                                "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(\"選擇上車站\")}"
+                    style: "--route-color: {route.colour()};",
+                    div {
+                        class: "wrc-scroll",
+                        "data-active-index": "{active_page_index}",
+                        if active_page_index == 1 {
+                            if let Some(ref target) = dir_page_target() {
+                                div { class: "wrc-page",
+                                    div { class: "wrc-card",
+                                        div { class: "wrc-head",
+                                            DirectionArrowIcon { up: true }
+                                            span { {i18n::destination(lang, target.destination())} }
+                                        }
+                                        div { class: "wrc-station",
+                                            "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(\"選擇上車站\")}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "wrc-page",
+                            div { class: "wrc-card",
+                                div { class: "wrc-head",
+                                    DirectionArrowIcon { up: true }
+                                    span { {i18n::destination(lang, route.destination())} }
+                                }
+                                div { class: "wrc-station",
+                                    "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(\"選擇上車站\")}"
+                                }
+                                match eta_data {
+                                    Some(Ok(ref rows)) if rows.iter().any(|eta| eta.minutes.is_some()) => rsx! {
+                                        div { class: "wrc-etas",
+                                            for (index, eta) in rows.iter().filter(|eta| eta.minutes.is_some()).take(3).enumerate() {
+                                                div {
+                                                    key: "{index}-{eta.label}-{eta.clock}-{eta.agency.unwrap_or(\"\")}",
+                                                    class: "wrc-eta",
+                                                    span {
+                                                        class: if eta.live { "wrc-eta-num live" } else { "wrc-eta-num" },
+                                                        "{eta.label}"
+                                                    }
+                                                    if !eta.clock.is_empty() {
+                                                        span { class: "wrc-eta-clock", "{eta.clock}" }
+                                                    }
+                                                    if let Some(agency) = eta.agency {
+                                                        span { class: "wrc-eta-agency",
+                                                            {match agency {
+                                                                "KMB" => "九巴",
+                                                                "CTB" => "城巴",
+                                                                "LWB" => "龍運",
+                                                                other => other,
+                                                            }}
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    Some(Err(())) => rsx! {
+                                        div { class: "wrc-eta-message eta-message-with-action",
+                                            span { role: "status", {text(lang, Text::LiveArrivalsUnavailable)} }
+                                            button {
+                                                class: "route-eta-retry",
+                                                onclick: move |_| {
+                                                    if let Some(retry) = retry_eta.write().take() {
+                                                        let _ = retry.send(());
+                                                    }
+                                                },
+                                                {text(lang, Text::Retry)}
+                                            }
+                                        }
+                                    },
+                                    None if active_stop.is_some() => rsx! {
+                                        div { class: "wrc-eta-message", role: "status", {text(lang, Text::LoadingArrivals)} }
+                                    },
+                                    _ => rsx! {
+                                        div { class: "wrc-eta-empty", "—" }
+                                    },
+                                }
+                            }
+                        }
+                        if active_page_index == 0 {
+                            if let Some(ref target) = dir_page_target() {
+                                div { class: "wrc-page",
+                                    div { class: "wrc-card",
+                                        div { class: "wrc-head",
+                                            DirectionArrowIcon { up: true }
+                                            span { {i18n::destination(lang, target.destination())} }
+                                        }
+                                        div { class: "wrc-station", "往 {target.destination()}" }
+                                    }
+                                }
                             }
                         }
                     }
-                    div {
-                        class: if has_eta_rows {
-                            "route-eta-row"
-                        } else {
-                            "route-eta-row eta-empty"
-                        },
-                        match eta_data {
-                            Some(Ok(ref rows)) if !rows.is_empty() => rsx! {
-                                for eta in rows {
-                                    div { class: "route-eta-card",
-                                        strong { "{eta.label}" }
-                                        span { "{eta.clock}" }
-                                    }
-                                }
-                            },
-                            Some(Err(())) => rsx! {
-                                div { class: "eta-message eta-message-with-action",
-                                    span { role: "status", {text(lang, Text::LiveArrivalsUnavailable)} }
-                                    button {
-                                        class: "route-eta-retry",
-                                        onclick: move |_| {
-                                            if let Some(retry) = retry_eta.write().take() {
-                                                let _ = retry.send(());
-                                            }
-                                        },
-                                        {text(lang, Text::Retry)}
-                                    }
-                                }
-                            },
-                            None if active_stop.is_some() => rsx! {
-                                div { class: "eta-message", role: "status", {text(lang, Text::LoadingArrivals)} }
-                            },
-                            _ => rsx! {
-                                div { class: "eta-message", {text(lang, Text::NoArrivalData)} }
-                            },
-                        }
-                    }
                 }
-                if let Some(opposite_route) = opposite {
+                // The 對頭線 switch looks the same for every mode — bus, GMB,
+                // rail and tram all get the identical swap row driving the
+                // same pager target instead of a mode-specific control.
+                if let Some(swap_target) = dir_page_target() {
                     div { class: "route-swap-row",
                         button {
                             class: "route-swap",
@@ -2455,19 +4461,38 @@ fn RouteDetail(
                                 if let Some(task) = refresh_task.write().take() {
                                     task.cancel();
                                 }
-                                on_swap.call(RouteSelection::Bus(opposite_route.clone()));
+                                on_swap.call(swap_target.clone());
                             },
                             DirectionSwapIcon {}
                             span { "對頭線" }
                         }
                         div { class: "route-direction-dots", aria_hidden: true,
-                            span { class: if is_inbound { "" } else { "active" } }
-                            span { class: if is_inbound { "active" } else { "" } }
+                            span { class: if active_page_index == 0 { "active" } else { "" } }
+                            span { class: if active_page_index == 1 { "active" } else { "" } }
                         }
                     }
                 }
+                // Invisible bridge element: sheet-drag.js clicks this to keep
+                // `expanded` in sync with gesture-driven sheet snaps. The
+                // route sheet no longer shows a manual toggle — swiping up
+                // expands it like Wheels/Maps bottom sheets.
+                button {
+                    class: "timeline-toggle",
+                    "data-sheet-action": "",
+                    aria_expanded: expanded(),
+                    hidden: true,
+                    onclick: move |_| {
+                        if expanded() {
+                            haptic(Haptic::Soft);
+                        }
+                        expanded.toggle();
+                    },
+                }
+                // Variant picker (正常班次/特別班次) — only when the route
+                // actually has more than one service variant. A plain
+                // two-direction GMB route switches via 對頭線 like a bus.
                 if let RouteSelection::Gmb { choice, alternatives } = &route {
-                    if alternatives.len() > 1 {
+                    if gmb_multi_variant {
                         div { class: "gmb-direction-options",
                             for alternative in alternatives.iter().filter(|item| item != &choice) {
                                 {
@@ -2493,23 +4518,10 @@ fn RouteDetail(
                         }
                     }
                 }
-                button {
-                    class: "timeline-toggle",
-                    "data-sheet-action": "",
-                    aria_expanded: expanded(),
-                    onclick: move |_| {
-                        if expanded() {
-                            haptic(Haptic::Soft);
-                        }
-                        expanded.toggle();
-                    },
-                    DirectionArrowIcon { up: !expanded() }
-                    if expanded() { {text(lang, Text::CollapseRoute)} } else { {text(lang, Text::FullRoute)} }
-                }
                 div { class: if expanded() { "route-timeline expanded" } else { "route-timeline" },
                     match loaded_stops {
                         Some(Ok(ref route_stops)) => rsx! {
-                            for (index, stop) in route_stops.iter().enumerate().filter(|(_, stop)| expanded() || selected_id.as_deref() == Some(stop.id.as_str())) {
+                            for (index, stop) in route_stops.iter().enumerate() {
                                 {
                                     let stop_id = stop.id.clone();
                                     let selected = selected_id.as_deref() == Some(stop_id.as_str());
@@ -2542,8 +4554,8 @@ fn RouteDetail(
                                             }
                                             if selected && !selected_clock.is_empty() {
                                                 span { class: "timeline-sequence", "{selected_clock}" }
-                                            } else if let Some(minutes) = offset {
-                                                span { class: "timeline-offset", {i18n::stop_offset(lang, minutes)} }
+                                            } else if let Some(minutes) = base_minutes.zip(offset).map(|(base, off)| base + off) {
+                                                span { class: "timeline-offset", "{clock_from_minutes(minutes)}" }
                                             }
                                         }
                                     }
@@ -2633,6 +4645,47 @@ fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
             choice.route_seq.as_str(),
             "",
         ),
+        RouteSelection::Rail {
+            code,
+            light_rail,
+            direction,
+        } => {
+            if *light_rail {
+                return Some(
+                    rail_data::light_rail_stops_on_route(code, *direction)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, stop)| RouteStop {
+                            id: stop.id.to_string(),
+                            sequence: (index + 1).to_string(),
+                            name_tc: stop.name_zh.to_owned(),
+                            name_en: stop.name_en.to_owned(),
+                            lat: Some(stop.lat),
+                            lon: Some(stop.lon),
+                        })
+                        .collect(),
+                );
+            }
+            let mut stations = rail_data::mtr_stations_on_line(code);
+            if *direction == 2 {
+                stations.reverse();
+            }
+            return Some(
+                stations
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, station)| RouteStop {
+                        id: station.code.to_owned(),
+                        sequence: (index + 1).to_string(),
+                        name_tc: station.name_zh.to_owned(),
+                        name_en: station.name_en.to_owned(),
+                        lat: Some(station.lat),
+                        lon: Some(station.lon),
+                    })
+                    .collect(),
+            );
+        }
+        RouteSelection::Tram { .. } => return None,
     };
     Some(
         catalog::route_stops(operator, id, direction, service_type)?
@@ -2646,6 +4699,54 @@ fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
             })
             .collect(),
     )
+}
+
+/// Track geometry for an MTR line from the bundled `mtr_routes.geojson`
+/// dataset, as `(lat, lon)` pairs for the shape pipeline.
+fn mtr_line_shape(code: &str) -> Option<Vec<(f64, f64)>> {
+    use std::sync::OnceLock;
+    static GEOJSON: OnceLock<Option<serde_json::Value>> = OnceLock::new();
+    let name_en = rail_data::mtr_line(code)?.name_en;
+    let document = GEOJSON
+        .get_or_init(|| {
+            serde_json::from_str(include_str!("../../assets/datasets/mtr_routes.geojson")).ok()
+        })
+        .as_ref()?;
+    document
+        .get("features")?
+        .as_array()?
+        .iter()
+        .find(|feature| {
+            feature
+                .pointer("/properties/line_name")
+                .and_then(serde_json::Value::as_str)
+                == Some(name_en)
+        })
+        .and_then(|feature| {
+            let geometry = feature.get("geometry")?;
+            let lines: Vec<&Vec<serde_json::Value>> = match geometry.get("type")?.as_str()? {
+                "LineString" => geometry
+                    .get("coordinates")?
+                    .as_array()
+                    .map(|line| vec![line])?,
+                "MultiLineString" => geometry
+                    .get("coordinates")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(serde_json::Value::as_array)
+                    .collect(),
+                _ => return None,
+            };
+            let shape = lines
+                .into_iter()
+                .flat_map(|line| line.iter())
+                .filter_map(|point| {
+                    let pair = point.as_array()?;
+                    Some((pair.get(1)?.as_f64()?, pair.first()?.as_f64()?))
+                })
+                .collect::<Vec<_>>();
+            (shape.len() >= 2).then_some(shape)
+        })
 }
 
 async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, String> {
@@ -2771,6 +4872,31 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
             stops.sort_by_key(|stop| stop.sequence.parse::<u32>().unwrap_or(u32::MAX));
             Ok(stops)
         }
+        RouteSelection::Rail { .. } => Ok(bundled_route_stops(route).unwrap_or_default()),
+        RouteSelection::Tram { direction } => {
+            let mut stops = tram::stops()
+                .await?
+                .iter()
+                .enumerate()
+                .map(|(index, stop)| RouteStop {
+                    id: stop.code.clone(),
+                    sequence: (index + 1).to_string(),
+                    name_tc: stop.name_tc.clone(),
+                    name_en: stop.name_en.clone(),
+                    lat: Some(stop.lat),
+                    lon: Some(stop.lon),
+                })
+                .collect::<Vec<_>>();
+            stops.sort_by(|left, right| {
+                left.lon
+                    .partial_cmp(&right.lon)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if *direction == tram::Direction::Westbound {
+                stops.reverse();
+            }
+            Ok(stops)
+        }
     }
 }
 
@@ -2782,24 +4908,124 @@ async fn fetch_route_etas(
         RouteSelection::Bus(route) if route.company == BusCompany::Kmb => {
             let direction = route.direction.as_str();
             let etas = kmb::stop_eta(&stop.id, &route.route, &route.service_type).await?;
-            Ok(
+            if !route.joint {
+                return Ok(
+                    api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                        .into_iter()
+                        .take(3)
+                        .map(|eta| eta_display(eta.eta.as_deref()))
+                        .collect(),
+                );
+            }
+            let mut merged: Vec<EtaDisplay> =
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
-                    .take(3)
-                    .map(|eta| eta_display(eta.eta.as_deref()))
-                    .collect(),
-            )
+                    .map(|eta| EtaDisplay {
+                        agency: Some("KMB"),
+                        ..eta_display(eta.eta.as_deref())
+                    })
+                    .collect();
+            if let Some(ctb_direction) = joint_ctb_direction(route) {
+                // Citybus answers ETAs by ITS own stop ids — the opened
+                // variant's KMB id returns nothing. Joint stop sequences
+                // line up by seq, so resolve the matching CTB stop first,
+                // falling back to the closest stop by coordinates.
+                let ctb_stop_id =
+                    catalog::route_stops(catalog::Operator::Ctb, &route.route, &ctb_direction, "1")
+                        .and_then(|stops| {
+                            let stops: Vec<(u32, &catalog::Stop)> = stops.collect();
+                            stops
+                                .iter()
+                                .find(|(seq, _)| seq.to_string() == stop.sequence)
+                                .or_else(|| {
+                                    let (lat, lon) = (stop.lat?, stop.lon?);
+                                    stops.iter().min_by(|(_, a), (_, b)| {
+                                        let da = (a.lat - lat).hypot(a.lon - lon);
+                                        let db = (b.lat - lat).hypot(b.lon - lon);
+                                        da.partial_cmp(&db).unwrap()
+                                    })
+                                })
+                                .map(|(_, stop)| stop.id.clone())
+                        });
+                if let Some(ctb_stop_id) = ctb_stop_id {
+                    if let Ok(ctb_etas) = ctb::etas(&ctb_stop_id, &route.route).await {
+                        merged.extend(
+                            api::filter_direction(ctb_etas, &ctb_direction, |eta| {
+                                eta.dir.as_deref()
+                            })
+                            .into_iter()
+                            .map(|eta| EtaDisplay {
+                                agency: Some("CTB"),
+                                ..eta_display(eta.eta.as_deref())
+                            }),
+                        );
+                    }
+                }
+            }
+            merged.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+            merged.dedup_by_key(|eta| (eta.minutes, eta.agency));
+            merged.truncate(3);
+            Ok(merged)
         }
         RouteSelection::Bus(route) => {
             let etas = ctb::etas(&stop.id, &route.route).await?;
             let direction = if route.direction == "I" { "I" } else { "O" };
-            Ok(
+            if !route.joint {
+                return Ok(
+                    api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                        .into_iter()
+                        .take(3)
+                        .map(|eta| eta_display(eta.eta.as_deref()))
+                        .collect(),
+                );
+            }
+            let mut merged: Vec<EtaDisplay> =
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
-                    .take(3)
-                    .map(|eta| eta_display(eta.eta.as_deref()))
-                    .collect(),
-            )
+                    .map(|eta| EtaDisplay {
+                        agency: Some("CTB"),
+                        ..eta_display(eta.eta.as_deref())
+                    })
+                    .collect();
+            // Joint counterpart is KMB — resolve the matching KMB stop by
+            // seq/coordinate the same way, then merge its ETAs too.
+            if let Some(("kmb", kmb_direction)) = joint_counterpart(route) {
+                let kmb_stop_id =
+                    catalog::route_stops(catalog::Operator::Kmb, &route.route, kmb_direction, "1")
+                        .and_then(|stops| {
+                            let stops: Vec<(u32, &catalog::Stop)> = stops.collect();
+                            stops
+                                .iter()
+                                .find(|(seq, _)| seq.to_string() == stop.sequence)
+                                .or_else(|| {
+                                    let (lat, lon) = (stop.lat?, stop.lon?);
+                                    stops.iter().min_by(|(_, a), (_, b)| {
+                                        let da = (a.lat - lat).hypot(a.lon - lon);
+                                        let db = (b.lat - lat).hypot(b.lon - lon);
+                                        da.partial_cmp(&db).unwrap()
+                                    })
+                                })
+                                .map(|(_, stop)| stop.id.clone())
+                        });
+                if let Some(kmb_stop_id) = kmb_stop_id {
+                    if let Ok(kmb_etas) = kmb::stop_eta(&kmb_stop_id, &route.route, "1").await {
+                        merged.extend(
+                            api::filter_direction(kmb_etas, kmb_direction, |eta| {
+                                eta.dir.as_deref()
+                            })
+                            .into_iter()
+                            .map(|eta| EtaDisplay {
+                                agency: Some("KMB"),
+                                ..eta_display(eta.eta.as_deref())
+                            }),
+                        );
+                    }
+                }
+            }
+            merged.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+            merged.dedup_by_key(|eta| (eta.minutes, eta.agency));
+            merged.truncate(3);
+            Ok(merged)
         }
         RouteSelection::Gmb { choice, .. } => {
             let etas = gmb::eta(&choice.route_id, &choice.route_seq, &stop.sequence).await?;
@@ -2809,7 +5035,111 @@ async fn fetch_route_etas(
                 .map(|eta| eta_display(eta.eta.as_deref()))
                 .collect())
         }
+        RouteSelection::Rail {
+            code,
+            light_rail,
+            direction,
+        } => {
+            if *light_rail {
+                let schedule = lrt::schedule(&stop.id).await?;
+                let terminus = rail_data::light_rail_stops_on_route(code, *direction)
+                    .last()
+                    .map(|stop| stop.name_zh)
+                    .unwrap_or_default();
+                let mut rows = schedule
+                    .platform_list
+                    .iter()
+                    .flat_map(|platform| platform.route_list.iter())
+                    .filter(|route| route.route_no == *code)
+                    .filter(|route| terminus.is_empty() || route.dest_ch.contains(terminus))
+                    .filter_map(|route| lrt::arrival_minutes(&route.time_ch))
+                    .collect::<Vec<_>>();
+                rows.sort_unstable();
+                rows.dedup();
+                return Ok(rows
+                    .into_iter()
+                    .take(3)
+                    .map(|minutes| EtaDisplay {
+                        label: format_route_minutes(minutes),
+                        clock: clock_from_minutes(minutes),
+                        live: true,
+                        minutes: Some(minutes),
+                        agency: None,
+                    })
+                    .collect());
+            }
+            let schedule = mtr::schedule(code, &stop.id).await?;
+            let trains = if *direction == 2 {
+                &schedule.up
+            } else {
+                &schedule.down
+            };
+            Ok(trains
+                .iter()
+                .filter_map(|train| train.minutes())
+                .take(3)
+                .map(|minutes| EtaDisplay {
+                    label: format_route_minutes(minutes),
+                    clock: clock_from_minutes(minutes),
+                    live: true,
+                    minutes: Some(minutes),
+                    agency: None,
+                })
+                .collect())
+        }
+        RouteSelection::Tram { direction } => {
+            let departures = tram::upcoming_departures(&stop.id, *direction).await?;
+            Ok(departures
+                .iter()
+                .take(3)
+                .map(|departure| EtaDisplay {
+                    label: format_route_minutes(departure.minutes_until),
+                    clock: clock_from_minutes(departure.minutes_until),
+                    live: true,
+                    minutes: Some(departure.minutes_until),
+                    agency: None,
+                })
+                .collect())
+        }
     }
+}
+
+/// The CTB direction code serving the same physical direction as a joint KMB
+/// route, looked up from the bundled catalogue.
+fn joint_ctb_direction(route: &BusRoute) -> Option<String> {
+    crate::api::catalog::routes()
+        .iter()
+        .find(|row| {
+            matches!(row.operator, crate::api::catalog::Operator::Kmb)
+                && row.id == route.route
+                && row.direction == route.direction
+                && row.service_type() == route.service_type
+        })
+        .map(|row| row.joint_direction.clone())
+        .filter(|direction| !direction.is_empty())
+}
+
+/// The counterpart operator's socket channel and bound letter for the same
+/// physical direction on a joint route — e.g. KMB `O` ↔ CTB `I`.
+fn joint_counterpart(route: &BusRoute) -> Option<(&'static str, &'static str)> {
+    let (operator, other) = match route.company {
+        BusCompany::Kmb => (crate::api::catalog::Operator::Kmb, "ctb"),
+        BusCompany::Ctb => (crate::api::catalog::Operator::Ctb, "kmb"),
+    };
+    let direction = crate::api::catalog::routes()
+        .iter()
+        .find(|row| {
+            row.operator == operator
+                && row.id == route.route
+                && row.direction == route.direction
+                && (route.service_type.is_empty() || row.service_type() == route.service_type)
+        })?
+        .joint_direction
+        .clone();
+    if direction.is_empty() {
+        return None;
+    }
+    Some((other, if direction == "I" { "I" } else { "O" }))
 }
 
 fn eta_display(value: Option<&str>) -> EtaDisplay {
@@ -2820,6 +5150,9 @@ fn eta_display(value: Option<&str>) -> EtaDisplay {
     EtaDisplay {
         label,
         clock: clock_time(value),
+        live: true,
+        minutes,
+        agency: None,
     }
 }
 
@@ -2858,6 +5191,23 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
             stop_id: stop.id.clone(),
             stop_name: stop.name_tc.clone(),
         }),
+        RouteSelection::Rail {
+            code, light_rail, ..
+        } => {
+            if *light_rail {
+                Some(Favourite::Lrt {
+                    station_id: stop.id.clone(),
+                    station_name: stop.name_tc.clone(),
+                })
+            } else {
+                Some(Favourite::Mtr {
+                    line: code.clone(),
+                    station: stop.id.clone(),
+                    station_name: stop.name_tc.clone(),
+                })
+            }
+        }
+        RouteSelection::Tram { .. } => None,
     }
 }
 
@@ -2899,6 +5249,12 @@ fn clock_time(value: Option<&str>) -> String {
     chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
         .map(|time| time.format("%-I:%M %p").to_string())
         .unwrap_or_default()
+}
+
+fn clock_from_minutes(minutes: i64) -> String {
+    (chrono::Local::now() + chrono::Duration::minutes(minutes))
+        .format("%-I:%M %p")
+        .to_string()
 }
 
 fn region_name(region: &str) -> &'static str {
@@ -2971,7 +5327,7 @@ fn MtrStationSheet(
                                 span {
                                     key: "{station_line.code}",
                                     class: "line-badge",
-                                    style: "background-color: {station_line.colour};",
+                                    style: "background-color: {station_line.colour}; background-image: linear-gradient(180deg, {station_line.colour} 0%, {darken_hex(&station_line.colour)} 100%);",
                                     "{station_line.name}"
                                 }
                             }
@@ -3002,29 +5358,27 @@ fn MtrStationSheet(
                             for (direction, trains) in [("上行", &current.up), ("下行", &current.down)] {
                                 if !trains.is_empty() {
                                     section { class: "mtr-direction",
-                                        h3 { "{direction}" }
-                                        for train in trains.iter().take(2) {
-                                            {
-                                                let eta_label = train
-                                                    .minutes()
-                                                    .map(format_route_minutes)
-                                                    .unwrap_or_else(|| "暫時未有資料".to_owned());
-                                                rsx! {
-                                                    div {
-                                                        class: "train-card",
-                                                        style: "--line-color: {station_line_colour};",
-                                                        div { class: "train-destination",
-                                                            DirectionArrowIcon { up: direction == "上行" }
-                                                            div {
-                                                                strong { "{mtr_station_name(&lines, &train.dest)}" }
-                                                                small { "月台 {train.plat} · 往 {train.dest}" }
-                                                            }
-                                                        }
-                                                        div {
-                                                            class: "train-time",
-                                                            strong { "{eta_label}" }
-                                                            span { "{clock_time(Some(&train.time))}" }
-                                                        }
+                                        h3 {
+                                            DirectionArrowIcon { up: direction == "上行" }
+                                            "{direction}"
+                                        }
+                                        for train in trains.iter().take(3) {
+                                            div {
+                                                class: "train-card",
+                                                style: "--line-color: {station_line_colour};",
+                                                div { class: "train-icon", DirectionArrowIcon { up: direction == "上行" } }
+                                                div { class: "train-name",
+                                                    "{mtr_station_name(&lines, &train.dest)}"
+                                                    small { "月台 {train.plat}" }
+                                                }
+                                                div { class: "train-eta",
+                                                    match train.minutes() {
+                                                        Some(minutes) => rsx! {
+                                                            strong { "{format_route_minutes(minutes)}" }
+                                                            span { "分鐘" }
+                                                            LiveEtaIcon {}
+                                                        },
+                                                        None => rsx! { span { class: "train-eta-empty", "未有資料" } },
                                                     }
                                                 }
                                             }
@@ -3115,20 +5469,29 @@ fn LrtStationSheet(
                         }
                     }
                 }
-                div { class: "lrt-platform-list",
+                div { class: "mtr-directions",
                     match schedule_data {
                         Some(Ok(ref current)) => rsx! {
                             if current.platform_list.iter().all(|platform| platform.route_list.is_empty()) {
                                 div { class: "sheet-message", "暫時未有班次" }
                             }
                             for platform in current.platform_list.iter().filter(|platform| !platform.route_list.is_empty()) {
-                                section { class: "lrt-platform",
-                                    h3 { "月台 {platform.platform_id}" }
+                                section { class: "mtr-direction",
+                                    h3 {
+                                        DirectionArrowIcon { up: true }
+                                        "月台 {platform.platform_id}"
+                                    }
                                     for route in &platform.route_list {
-                                        div { class: "lrt-train-row",
-                                            span { class: "lrt-route-number", "{route.route_no}" }
-                                            span { class: "lrt-route-destination", "往 {route.dest_ch}" }
-                                            strong { "{route.time_ch}" }
+                                        div {
+                                            class: "train-card",
+                                            div { class: "train-icon", DirectionArrowIcon { up: true } }
+                                            div { class: "train-name",
+                                                "{route.dest_ch}"
+                                                small { "{route.route_no} 號線" }
+                                            }
+                                            div { class: "train-eta",
+                                                strong { "{route.time_ch}" }
+                                            }
                                         }
                                     }
                                 }
@@ -3213,13 +5576,59 @@ fn FavouriteCard(item: Favourite, revision: u64, on_remove: EventHandler<Favouri
             eta.set(favourite_eta_label(&item).await);
         })));
     }));
+    let badge = favourite_badge(&item);
+    let colour = favourite_colour(&item);
+    let colour_dark = darken_hex(colour);
+    let name = favourite_stop_name(&item);
     rsx! {
         article { class: "favourite-card",
-            div { class: "favourite-card-copy",
-                span { class: "favourite-mode", "{favourite_mode_label(&item)}" }
-                strong { "{item.title()}" }
-                span { class: "favourite-eta", "{eta}" }
+            match &item {
+                Favourite::Mtr { line, .. } => rsx! {
+                    div { class: "nearby-line-info",
+                        style: "color: {colour};",
+                        img {
+                            class: "nearby-mtr-mark",
+                            src: asset!("/assets/logos/mtr.svg"),
+                            alt: "MTR",
+                        }
+                        span {
+                            class: "nearby-line-pill",
+                            style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
+                            span { "{mtr::line_name(line)}" }
+                        }
+                    }
+                },
+                Favourite::Lrt { .. } => rsx! {
+                    div { class: "nearby-line-info",
+                        style: "color: {colour};",
+                        img {
+                            class: "nearby-mtr-mark",
+                            src: asset!("/assets/logos/mtr.svg"),
+                            alt: "MTR",
+                        }
+                        span {
+                            class: "nearby-line-pill",
+                            style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
+                            span { "輕鐵" }
+                        }
+                    }
+                },
+                _ => rsx! {
+                    strong {
+                        class: "nearby-route-number",
+                        style: "color: {colour};",
+                        "{badge}"
+                    }
+                },
             }
+            div { class: "nearby-description",
+                span { class: "nearby-destination",
+                    ArrivalArrowIcon {}
+                    span { class: "nearby-destination-text", "{favourite_mode_label(&item)}" }
+                }
+                strong { "{name}" }
+            }
+            span { class: "favourite-eta", "{eta}" }
             button {
                 class: "remove-favourite",
                 aria_label: "移除收藏",
@@ -3227,6 +5636,36 @@ fn FavouriteCard(item: Favourite, revision: u64, on_remove: EventHandler<Favouri
                 CloseIcon {}
             }
         }
+    }
+}
+
+fn favourite_badge(item: &Favourite) -> String {
+    match item {
+        Favourite::Bus { route, .. } => route.clone(),
+        Favourite::Minibus { route_code, .. } => route_code.clone(),
+        Favourite::Mtr { line, .. } => line.clone(),
+        Favourite::Lrt { .. } => "輕鐵".to_owned(),
+    }
+}
+
+fn favourite_colour(item: &Favourite) -> &'static str {
+    match item {
+        Favourite::Bus { company, .. } if company == "KMB" => "#EE171F",
+        Favourite::Bus { .. } => "#0053B9",
+        Favourite::Minibus { .. } => "#34C759",
+        Favourite::Mtr { line, .. } => mtr::line_colour(line),
+        Favourite::Lrt { .. } => "#6cbb45",
+    }
+}
+
+fn favourite_stop_name(item: &Favourite) -> String {
+    match item {
+        Favourite::Bus {
+            route, stop_name, ..
+        } => format!("{route} · {stop_name}"),
+        Favourite::Minibus { stop_name, .. } => stop_name.clone(),
+        Favourite::Mtr { station_name, .. } => station_name.clone(),
+        Favourite::Lrt { station_name, .. } => station_name.clone(),
     }
 }
 
@@ -3309,6 +5748,1079 @@ async fn favourite_eta_label(item: &Favourite) -> String {
     }
 }
 
+/// Line colour for a journey leg, matching the operator colours used by the
+/// rest of the app (nearby rows, search results).
+fn journey_operator_colour(operator: api::journey::Operator, route: &str) -> &'static str {
+    use api::journey::Operator;
+    match operator {
+        Operator::Kmb => "#EE171F",
+        Operator::Citybus | Operator::JointBus => "#0053B9",
+        Operator::Gmb => "#16834c",
+        Operator::Mtr => mtr::line_colour(route),
+        Operator::LightRail => "#b07b37",
+        Operator::Tram | Operator::PeakTram => TRAM_LINE_COLOUR,
+        Operator::Nlb => "#009b76",
+        Operator::Ferry => "#3a87cf",
+        Operator::LongWin => "#e87823",
+        _ => "#536064",
+    }
+}
+
+fn operator_icon(operator: api::journey::Operator) -> Element {
+    use api::journey::Operator;
+    match operator {
+        Operator::Gmb => rsx! { MinibusIcon {} },
+        Operator::Mtr => rsx! { MtrIcon {} },
+        Operator::LightRail => rsx! { LrtIcon {} },
+        Operator::Tram | Operator::PeakTram => rsx! { TramIcon {} },
+        Operator::Ferry
+        | Operator::DiscoveryBay
+        | Operator::ParkIsland
+        | Operator::CrossBoundary => rsx! {
+            AssetMaskIcon { src: asset!("/assets/icons/ferry.svg").to_string() }
+        },
+        _ => rsx! { BusIcon {} },
+    }
+}
+
+fn journey_segments(option: &api::journey::JourneyOption) -> Vec<map::JourneySegment> {
+    option
+        .itinerary
+        .legs
+        .iter()
+        .enumerate()
+        .flat_map(|(index, leg)| match leg {
+            api::journey::Leg::Walk { from, to, .. } => option.adjusts[index]
+                .walk_path
+                .as_ref()
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .map(|part| map::JourneySegment {
+                            coordinates: part.iter().map(|point| [point.lon, point.lat]).collect(),
+                            colour: "#17668b".to_owned(),
+                            walk: true,
+                            estimated: false,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_else(|| {
+                    vec![map::JourneySegment {
+                        coordinates: vec![[from.lon, from.lat], [to.lon, to.lat]],
+                        colour: "#657477".to_owned(),
+                        walk: true,
+                        estimated: true,
+                    }]
+                }),
+            api::journey::Leg::Ride {
+                operator,
+                route,
+                path,
+                ..
+            } => vec![map::JourneySegment {
+                coordinates: path.iter().map(|point| [point.lon, point.lat]).collect(),
+                colour: journey_operator_colour(*operator, route).to_owned(),
+                walk: false,
+                estimated: false,
+            }],
+        })
+        .collect()
+}
+
+/// Boarding/alighting dots along the selected itinerary.
+fn journey_stops(option: &api::journey::JourneyOption) -> Vec<map::MapStop> {
+    option
+        .itinerary
+        .legs
+        .iter()
+        .enumerate()
+        .flat_map(|(index, leg)| {
+            let api::journey::Leg::Ride {
+                boarding_stop,
+                alighting_stop,
+                ..
+            } = leg
+            else {
+                return Vec::new();
+            };
+            let name = |stop: &api::journey::Stop| {
+                if stop.name_tc.is_empty() {
+                    stop.name_en.clone()
+                } else {
+                    stop.name_tc.clone()
+                }
+            };
+            vec![
+                map::MapStop {
+                    id: format!("j{index}-b"),
+                    name: name(boarding_stop),
+                    lat: boarding_stop.coordinates.lat,
+                    lon: boarding_stop.coordinates.lon,
+                    distance_along: None,
+                },
+                map::MapStop {
+                    id: format!("j{index}-a"),
+                    name: name(alighting_stop),
+                    lat: alighting_stop.coordinates.lat,
+                    lon: alighting_stop.coordinates.lon,
+                    distance_along: None,
+                },
+            ]
+        })
+        .collect()
+}
+
+/// Group options by their sequence of ride operators (e.g. "Gmb>Gmb",
+/// "Kmb", "Mtr>Citybus") — each family gets one card, siblings expand.
+/// Options arrive pre-sorted by adjusted time so the first member is the
+/// family's best.
+fn journey_families(options: &[api::journey::JourneyOption]) -> Vec<Vec<usize>> {
+    let mut order: Vec<Vec<usize>> = Vec::new();
+    let mut keys: HashMap<String, usize> = HashMap::new();
+    for (index, option) in options.iter().enumerate() {
+        let key = option
+            .itinerary
+            .legs
+            .iter()
+            .filter_map(|leg| match leg {
+                api::journey::Leg::Ride { operator, .. } => Some(format!("{operator:?}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(">");
+        match keys.get(&key) {
+            Some(&group) => order[group].push(index),
+            None => {
+                keys.insert(key, order.len());
+                order.push(vec![index]);
+            }
+        }
+    }
+    order
+}
+
+/// Journey results: the offline planner's options corrected by live ETAs and
+/// real pedestrian routes, grouped into families so genuinely different
+/// journeys each get a card.
+#[component]
+fn JourneyScreen(
+    origin: api::journey::Coordinates,
+    destination: api::journey::Coordinates,
+    dest_label: Option<String>,
+    on_close: EventHandler<()>,
+    on_detail: EventHandler<(api::journey::JourneyOption, String)>,
+) -> Element {
+    let options =
+        use_resource(move || async move { api::journey::plan(origin, destination).await });
+    let mut selected = use_signal(|| 0usize);
+    let mut expanded_family = use_signal(|| None::<usize>);
+    let mut sheet_expanded = use_signal(|| false);
+
+    // Redraw the selected itinerary whenever options or selection change.
+    use_effect(move || {
+        let options_guard = options.read();
+        let Some(options) = options_guard.as_ref() else {
+            return;
+        };
+        let Some(option) = options.get(selected().min(options.len().saturating_sub(1))) else {
+            return;
+        };
+        let segments = journey_segments(option);
+        let points: Vec<_> = segments
+            .iter()
+            .flat_map(|segment| segment.coordinates.iter().copied())
+            .collect();
+        map::set_journey(&segments);
+        map::set_stops(&journey_stops(option));
+        map::set_pins(&[
+            MapPin {
+                id: "journey-origin".to_owned(),
+                kind: "stop".to_owned(),
+                colour: "#16834c".to_owned(),
+                label: "起點".to_owned(),
+                lat: origin.lat,
+                lon: origin.lon,
+                lines: Vec::new(),
+            },
+            MapPin {
+                id: "journey-dest".to_owned(),
+                kind: "stop".to_owned(),
+                colour: "#e73337".to_owned(),
+                label: "終點".to_owned(),
+                lat: destination.lat,
+                lon: destination.lon,
+                lines: Vec::new(),
+            },
+        ]);
+        map::fit_route(&points, None);
+    });
+
+    let dest_text = dest_label.unwrap_or_else(|| {
+        api::journey::nearest_stops(destination, 400.0, 1)
+            .first()
+            .map(|(stop, _)| area_label(&stop.name_tc, &stop.name_en))
+            .unwrap_or_else(|| "目的地".to_owned())
+    });
+    let options_guard = options.read();
+    let list: &[api::journey::JourneyOption] =
+        options_guard.as_ref().map(Vec::as_slice).unwrap_or(&[]);
+    let loading = options_guard.is_none();
+    let families = journey_families(list);
+    rsx! {
+        // The screen is the scroll container, so the back button and OD
+        // bubble are siblings outside it — scrolling or pulling the sheet
+        // down must never drag them off screen.
+        header { class: "journey-header",
+            button {
+                class: "map-tool journey-back",
+                aria_label: "返回",
+                onclick: move |_| on_close.call(()),
+                BackIcon {}
+            }
+            div { class: "journey-od",
+                div { class: "journey-od-row",
+                    span { class: "journey-od-dot origin" }
+                    span { "現時位置" }
+                }
+                div { class: "journey-od-row",
+                    span { class: "journey-od-dot dest" }
+                    span { "{dest_text}" }
+                }
+            }
+        }
+        section {
+            class: "journey-screen",
+            "data-draggable-sheet": "route",
+            section {
+                class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
+                div { class: "journey-sheet-grip" }
+                div { class: "journey-sheet-heading", "路線選擇" }
+                div { class: "journey-results",
+                    if loading {
+                        div { class: "journey-message", "規劃緊路線…" }
+                    } else if list.is_empty() {
+                        div { class: "journey-message",
+                            "搵唔到公共交通路線"
+                            span { class: "journey-message-sub", "試下將目的地移近啲車站" }
+                        }
+                    } else {
+                        for (family_index, members) in families.iter().enumerate() {
+                            {
+                                let best = &list[members[0]];
+                                let first = members[0];
+                                let family_selected = members.contains(&selected());
+                                let family_open = expanded_family() == Some(family_index);
+                                let rides = best
+                                    .itinerary
+                                    .legs
+                                    .iter()
+                                    .filter(|leg| matches!(leg, api::journey::Leg::Ride { .. }))
+                                    .count();
+                                rsx! {
+                                    div {
+                                        key: "family-{family_index}",
+                                        class: if family_selected { "journey-card selected" } else { "journey-card" },
+                                        button {
+                                            class: "journey-card-main",
+                                            onclick: move |_| {
+                                                haptic(Haptic::Light);
+                                                selected.set(first);
+                                            },
+                                            div { class: "journey-card-head",
+                                                span { class: "journey-time",
+                                                    "{best.adjusted_minutes:.0}"
+                                                    span { class: "journey-time-unit", "分鐘" }
+                                                }
+                                                span { class: "journey-meta",
+                                                    if rides == 0 {
+                                                        "步行"
+                                                    } else if rides > 1 {
+                                                        "轉乘 {rides - 1} 次"
+                                                    } else {
+                                                        "一程過"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "journey-legs",
+                                                for (leg_index, leg) in best.itinerary.legs.iter().enumerate() {
+                                                    match leg {
+                                                        api::journey::Leg::Walk {
+                                                            estimated_minutes,
+                                                            ..
+                                                        } => {
+                                                            let minutes = best.adjusts[leg_index]
+                                                                .walk_minutes
+                                                                .unwrap_or(f64::from(*estimated_minutes));
+                                                            rsx! {
+                                                                span {
+                                                                    key: "leg-{leg_index}",
+                                                                    class: "journey-leg walk",
+                                                                    AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
+                                                                    span { "步行 {minutes:.0} 分鐘" }
+                                                                }
+                                                            }
+                                                        }
+                                                        api::journey::Leg::Ride {
+                                                            operator,
+                                                            route,
+                                                            ..
+                                                        } => {
+                                                            let wait = best.adjusts[leg_index].wait;
+                                                            rsx! {
+                                                                span {
+                                                                    key: "leg-{leg_index}",
+                                                                    class: "journey-leg",
+                                                                    span { class: "journey-leg-icon",
+                                                                        {operator_icon(*operator)}
+                                                                    }
+                                                                    span { "{api::journey::route_label(*operator, route)}" }
+                                                                    if let Some(wait) = wait {
+                                                                        span {
+                                                                            class: match wait.source {
+                                                                                api::journey::WaitSource::Live => "journey-wait live",
+                                                                                api::journey::WaitSource::Scheduled => "journey-wait sched",
+                                                                            },
+                                                                            "{wait.minutes:.0}′"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if members.len() > 1 {
+                                            button {
+                                                class: "journey-family-toggle",
+                                                aria_expanded: family_open,
+                                                onclick: move |_| {
+                                                    haptic(Haptic::Selection);
+                                                    expanded_family.set(if family_open {
+                                                        None
+                                                    } else {
+                                                        Some(family_index)
+                                                    });
+                                                },
+                                                if family_open {
+                                                    "收合"
+                                                } else {
+                                                    "同類 {members.len()} 個選擇"
+                                                }
+                                                ChevronRightIcon {}
+                                            }
+                                        }
+                                        if family_open {
+                                            for &member in members.iter().skip(1) {
+                                                {
+                                                    let option = &list[member];
+                                                    let member_selected = selected() == member;
+                                                    rsx! {
+                                                        button {
+                                                            key: "member-{member}",
+                                                            class: if member_selected { "journey-sibling selected" } else { "journey-sibling" },
+                                                            aria_pressed: member_selected,
+                                                            onclick: move |_| {
+                                                                haptic(Haptic::Light);
+                                                                selected.set(member);
+                                                            },
+                                                            span { class: "journey-time small",
+                                                                "{option.adjusted_minutes:.0}"
+                                                                span { class: "journey-time-unit", "分鐘" }
+                                                            }
+                                                            span { class: "journey-sibling-routes",
+                                                                for (leg_index, leg) in option.itinerary.legs.iter().enumerate() {
+                                                                    if let api::journey::Leg::Ride { operator, route, .. } = leg {
+                                                                        span {
+                                                                            key: "sib-{leg_index}",
+                                                                            class: "journey-sibling-route",
+                                                                            "{api::journey::route_label(*operator, route)}"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if family_selected {
+                                            {
+                                                let chosen =
+                                                    list.get(selected()).unwrap_or(best);
+                                                let option = chosen.clone();
+                                                // The resolved destination name
+                                                // rides along so the detail
+                                                // screen's walk navigation can
+                                                // name where it ends.
+                                                let dest_text = dest_text.clone();
+                                                rsx! {
+                                                    button {
+                                                        class: "journey-detail-link",
+                                                        onclick: move |_| {
+                                                            haptic(Haptic::Light);
+                                                            on_detail
+                                                                .call((option.clone(), dest_text.clone()));
+                                                        },
+                                                        "路線詳情"
+                                                        ChevronRightIcon {}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Invisible bridge: sheet-drag.js clicks this so the
+                // `timeline-expanded` class follows the scroll position.
+                button {
+                    class: "journey-sheet-action",
+                    "data-sheet-action": "",
+                    hidden: true,
+                    onclick: move |_| sheet_expanded.set(!sheet_expanded()),
+                }
+            }
+        }
+    }
+}
+
+fn stop_label(stop: &api::journey::Stop) -> String {
+    if stop.name_tc.is_empty() {
+        stop.name_en.clone()
+    } else {
+        stop.name_tc.clone()
+    }
+}
+
+/// PedRoute splits a walk at barriers into disconnected parts; navigation
+/// draws one polyline, so concatenate them in order and drop the duplicated
+/// vertices where the parts meet.
+fn walk_nav_path(parts: &[Vec<api::journey::Coordinates>]) -> Vec<api::journey::Coordinates> {
+    let mut joined: Vec<api::journey::Coordinates> = Vec::new();
+    for point in parts.iter().flatten() {
+        let duplicate = joined.last().is_some_and(|last| {
+            api::nearby::haversine_distance(last.lat, last.lon, point.lat, point.lon) < 0.5
+        });
+        if !duplicate {
+            joined.push(*point);
+        }
+    }
+    joined
+}
+
+/// Where a walk leg is heading: the journey's own destination for the last
+/// walk, the boarding stop when a ride follows, else the nearest stop.
+fn walk_leg_label(
+    option: &api::journey::JourneyOption,
+    leg_index: usize,
+    to: api::journey::Coordinates,
+    dest_label: Option<&str>,
+) -> String {
+    let later_walk = option.itinerary.legs[leg_index + 1..]
+        .iter()
+        .any(|leg| matches!(leg, api::journey::Leg::Walk { .. }));
+    if !later_walk {
+        if let Some(label) = dest_label {
+            return label.to_owned();
+        }
+    }
+    if let Some(api::journey::Leg::Ride { boarding_stop, .. }) =
+        option.itinerary.legs.get(leg_index + 1)
+    {
+        return stop_label(boarding_stop);
+    }
+    api::journey::nearest_stops(to, 150.0, 1)
+        .first()
+        .map(|(stop, _)| stop_label(stop))
+        .unwrap_or_else(|| "目的地".to_owned())
+}
+
+/// Full leg-by-leg breakdown of one journey option: PedRoute walk times and
+/// distances, boarding/alighting names, wait sources, next departures and
+/// sibling routes covering the same stretch.
+#[component]
+fn JourneyDetailScreen(
+    option: api::journey::JourneyOption,
+    dest_label: Option<String>,
+    on_close: EventHandler<()>,
+    on_start_walk: EventHandler<WalkNavRequest>,
+) -> Element {
+    let mut sheet_expanded = use_signal(|| false);
+    let segments = journey_segments(&option);
+    let points: Vec<_> = segments
+        .iter()
+        .flat_map(|segment| segment.coordinates.iter().copied())
+        .collect();
+    use_effect(move || {
+        map::set_journey(&segments);
+        map::fit_route(&points, None);
+    });
+    rsx! {
+        // Same structure as the results screen: the back button stays
+        // outside the scroller so the sheet can scroll under it.
+        header { class: "journey-header",
+            button {
+                class: "map-tool journey-back",
+                aria_label: "返回",
+                onclick: move |_| on_close.call(()),
+                BackIcon {}
+            }
+        }
+        section {
+            class: "journey-screen detail-screen",
+            "data-draggable-sheet": "route",
+            section {
+                class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
+                div { class: "journey-sheet-grip" }
+                div { class: "journey-sheet-heading",
+                    "路線詳情"
+                    span { class: "journey-time",
+                        "{option.adjusted_minutes:.0}"
+                        span { class: "journey-time-unit", "分鐘" }
+                    }
+                }
+                div { class: "journey-results",
+                    for (leg_index, leg) in option.itinerary.legs.iter().enumerate() {
+                        match leg {
+                            api::journey::Leg::Walk {
+                                estimated_minutes,
+                                to,
+                                ..
+                            } => {
+                                let adjust = &option.adjusts[leg_index];
+                                let minutes = adjust
+                                    .walk_minutes
+                                    .unwrap_or(f64::from(*estimated_minutes));
+                                // Only a verified pedestrian route can be
+                                // navigated — a straight endpoint estimate has
+                                // no turns to follow.
+                                let walk_path = adjust
+                                    .walk_path
+                                    .as_deref()
+                                    .map(walk_nav_path)
+                                    .filter(|path| path.len() >= 2);
+                                let request = walk_path.map(|path| WalkNavRequest {
+                                    dest_label: walk_leg_label(
+                                        &option,
+                                        leg_index,
+                                        *to,
+                                        dest_label.as_deref(),
+                                    ),
+                                    destination: *to,
+                                    total_metres: adjust
+                                        .walk_metres
+                                        .unwrap_or_else(|| api::journey::walk_path_length(&path)),
+                                    total_minutes: minutes,
+                                    steps: adjust
+                                        .walk_steps
+                                        .clone()
+                                        .unwrap_or_else(|| Arc::from(Vec::new())),
+                                    path: Arc::from(path),
+                                });
+                                rsx! {
+                                    div { key: "dleg-{leg_index}", class: "journey-detail-leg walk",
+                                        span { class: "journey-detail-icon",
+                                            AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
+                                        }
+                                        div { class: "journey-detail-body",
+                                            strong { "步行 {minutes:.0} 分鐘" }
+                                            if let Some(metres) = adjust.walk_metres {
+                                                span { class: "journey-detail-sub",
+                                                    "{metres:.0} 米 · 行人路線圖"
+                                                }
+                                            }
+                                            if adjust.walk_path.is_none() {
+                                                span { class: "journey-detail-sub",
+                                                    "步行路線暫未提供，地圖虛線只作估算"
+                                                }
+                                            }
+                                            if let Some(request) = request {
+                                                button {
+                                                    class: "walk-nav-start",
+                                                    onclick: move |_| {
+                                                        haptic(Haptic::Medium);
+                                                        on_start_walk.call(request.clone());
+                                                    },
+                                                    "開始步行導航"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            api::journey::Leg::Ride {
+                                operator,
+                                route,
+                                variant,
+                                boarding_stop,
+                                alighting_stop,
+                                stops,
+                                estimated_minutes,
+                                ..
+                            } => {
+                                let adjust = &option.adjusts[leg_index];
+                                let deps = api::journey::departures(variant, 3);
+                                let mut seen = HashSet::new();
+                                let siblings = api::journey::sibling_routes(
+                                        boarding_stop,
+                                        alighting_stop,
+                                        variant,
+                                        250.0,
+                                    )
+                                    .into_iter()
+                                    .filter(|pattern| {
+                                        seen.insert((pattern.operator, route_label_key(pattern)))
+                                    })
+                                    .collect::<Vec<_>>();
+                                rsx! {
+                                    div { key: "dleg-{leg_index}", class: "journey-detail-leg",
+                                        span { class: "journey-detail-icon",
+                                            {operator_icon(*operator)}
+                                        }
+                                        div { class: "journey-detail-body",
+                                            div { class: "journey-detail-route",
+                                                strong {
+                                                    "{api::journey::route_label(*operator, route)}"
+                                                }
+                                                if let Some(wait) = adjust.wait {
+                                                    span {
+                                                        class: match wait.source {
+                                                            api::journey::WaitSource::Live => "journey-wait live",
+                                                            api::journey::WaitSource::Scheduled => "journey-wait sched",
+                                                        },
+                                                        "{wait.minutes:.0} 分鐘後"
+                                                    }
+                                                }
+                                            }
+                                            span { class: "journey-detail-sub",
+                                                "{stop_label(boarding_stop)} → {stop_label(alighting_stop)}"
+                                            }
+                                            span { class: "journey-detail-sub",
+                                                "{stops} 個站 · 車程約 {estimated_minutes:.0} 分鐘"
+                                            }
+                                            if !deps.is_empty() {
+                                                span { class: "journey-detail-sub",
+                                                    "班次：{format_departures(&deps)}"
+                                                }
+                                            }
+                                            if !siblings.is_empty() {
+                                                div { class: "journey-detail-siblings",
+                                                    "同段可搭："
+                                                    for pattern in siblings.iter() {
+                                                        span {
+                                                            key: "sib-{pattern.operator:?}-{pattern.route}-{pattern.variant}",
+                                                            class: "journey-leg",
+                                                            span { class: "journey-leg-icon",
+                                                                {operator_icon(pattern.operator)}
+                                                            }
+                                                            span {
+                                                                style: "color: {journey_operator_colour(pattern.operator, &pattern.route)};",
+                                                                "{api::journey::route_label(pattern.operator, &pattern.route)}"
+                                                            }
+                                                            if let Some(next) = api::journey::departures(&pattern.variant, 1).first() {
+                                                                span { class: "journey-wait sched", "{next}′" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Invisible bridge: sheet-drag.js clicks this so the
+                // `timeline-expanded` class follows the scroll position.
+                button {
+                    class: "journey-sheet-action",
+                    "data-sheet-action": "",
+                    hidden: true,
+                    onclick: move |_| sheet_expanded.set(!sheet_expanded()),
+                }
+            }
+        }
+    }
+}
+
+fn route_label_key(pattern: &api::journey::RoutePattern) -> String {
+    api::journey::route_label(pattern.operator, &pattern.route).to_owned()
+}
+
+/// Coordinates as MapLibre `[lon, lat]` pairs.
+fn nav_points(path: &[api::journey::Coordinates]) -> Vec<[f64; 2]> {
+    path.iter().map(|point| [point.lon, point.lat]).collect()
+}
+
+/// Below a kilometre the metres read better; above it they stop fitting.
+fn nav_distance_text(metres: f64) -> String {
+    if metres < 1000.0 {
+        format!("{metres:.0} 米")
+    } else {
+        format!("{:.1} 公里", metres / 1000.0)
+    }
+}
+
+/// Full-screen walking navigation: a tilted follow camera with the arrow in
+/// the lower third, the next manoeuvre carded at the top and the ETA at the
+/// bottom. The map itself stays visible (and pannable) through the overlay.
+#[component]
+fn WalkNavigationScreen(
+    initial: WalkNavRequest,
+    telemetry: Signal<NavTelemetry>,
+    following: Signal<bool>,
+    on_close: EventHandler<()>,
+) -> Element {
+    // The active plan can be replaced mid-walk by 重新規劃.
+    let mut active_plan = use_signal(|| initial);
+    let mut step_index = use_signal(|| 0usize);
+    let mut travelled = use_signal(|| 0.0_f64);
+    let mut next_step_metres = use_signal(|| 0.0_f64);
+    let mut off_route_since = use_signal(|| None::<Instant>);
+    let mut off_route = use_signal(|| false);
+    let mut rerouting = use_signal(|| false);
+    let mut arrived = use_signal(|| false);
+    // The native bridge emits its cached last-known position first; once a
+    // fresh fix has landed those stale echoes must not move the arrow back.
+    let mut had_fresh_fix = use_signal(|| false);
+    let mut following = following;
+
+    use_effect(move || {
+        // peek: the mount camera must not re-run when the plan is replaced.
+        let path = active_plan.peek().path.clone();
+        start_location_watch();
+        map::start_navigation(&nav_points(&path), None);
+        map::set_navigation_progress(&[], &nav_points(&path));
+    });
+
+    // Gesture Back and the browser's own popstate never reach the exit
+    // button, so the watch and the 55° camera are torn down here too —
+    // `stop_navigation` is idempotent for exactly this reason.
+    use_drop(move || {
+        stop_location_watch();
+        map::stop_navigation();
+    });
+
+    use_effect(move || {
+        let fix = telemetry();
+        if fix.updated_at.is_none() {
+            return;
+        }
+        let fresh_seen = *had_fresh_fix.peek();
+        if fresh_seen && !fix.fresh {
+            return;
+        }
+        if fix.fresh {
+            had_fresh_fix.set(true);
+        }
+        let plan = active_plan.peek().clone();
+        let current = api::journey::Coordinates {
+            lat: fix.lat,
+            lon: fix.lon,
+        };
+        let progress = api::journey::walk_progress(&plan.path, current);
+        // A real walking pace (0.6 m/s ≈ 2.2 km/h) means the device bearing
+        // is worth trusting; standing still it is noise, so the route tangent
+        // takes over.
+        let heading = fix
+            .heading
+            .filter(|_| fix.speed.is_some_and(|speed| speed >= 0.6))
+            .or_else(|| progress.as_ref().map(|progress| progress.bearing_deg));
+        map::update_navigation(fix.lat, fix.lon, heading);
+        // A 50m+ fix inside a building or a street canyon would drag the
+        // progress line metres off the route — move the arrow, nothing else.
+        if fix.accuracy.is_some_and(|accuracy| accuracy > 50.0) {
+            return;
+        }
+        let Some(progress) = progress else {
+            return;
+        };
+        travelled.set(progress.along_metres);
+        let (done, todo) = api::journey::split_walk_path(&plan.path, &progress);
+        map::set_navigation_progress(&nav_points(&done), &nav_points(&todo));
+        // PedRoute step lengths are 3D (footbridges, lifts) while the drawn
+        // polyline is 2D, so scale the step boundaries onto the path before
+        // asking which step the walker is on.
+        let path_len = api::journey::walk_path_length(&plan.path);
+        let step_sum: f64 = plan.steps.iter().map(|step| step.metres).sum();
+        let scale = if step_sum > 1.0 {
+            path_len / step_sum
+        } else {
+            1.0
+        };
+        let mut cumulative = 0.0;
+        let mut index = plan.steps.len().saturating_sub(1);
+        let mut remaining = 0.0;
+        for (number, step) in plan.steps.iter().enumerate() {
+            cumulative += step.metres * scale;
+            if cumulative > progress.along_metres + 2.0 {
+                index = number;
+                remaining = (cumulative - progress.along_metres).max(0.0) / scale;
+                break;
+            }
+        }
+        step_index.set(index);
+        next_step_metres.set(remaining);
+        let to_destination = api::nearby::haversine_distance(
+            fix.lat,
+            fix.lon,
+            plan.destination.lat,
+            plan.destination.lon,
+        );
+        if to_destination < 22.0 && !*arrived.peek() {
+            arrived.set(true);
+            haptic(Haptic::Medium);
+        }
+        // Off route only after three seconds of being off it, and back only
+        // under 25m, so a single reflected fix cannot flip the card.
+        if progress.offset_metres > 35.0 {
+            let recorded = *off_route_since.peek();
+            let since = if let Some(since) = recorded {
+                since
+            } else {
+                let now = Instant::now();
+                off_route_since.set(Some(now));
+                now
+            };
+            if since.elapsed() >= Duration::from_secs(3) {
+                off_route.set(true);
+            }
+        } else if progress.offset_metres <= 25.0 {
+            off_route_since.set(None);
+            off_route.set(false);
+        }
+    });
+
+    let reroute = move |_| {
+        if rerouting() {
+            return;
+        }
+        haptic(Haptic::Light);
+        rerouting.set(true);
+        let plan = active_plan();
+        let fix = telemetry();
+        spawn(async move {
+            let from = api::journey::Coordinates {
+                lat: fix.lat,
+                lon: fix.lon,
+            };
+            if let Some(walk) = api::journey::reroute_walk(from, plan.destination).await {
+                let next = WalkNavRequest {
+                    dest_label: plan.dest_label.clone(),
+                    destination: plan.destination,
+                    path: walk.path,
+                    steps: walk.steps,
+                    total_metres: walk.total_metres,
+                    total_minutes: walk.total_minutes,
+                };
+                map::set_navigation_progress(&[], &nav_points(&next.path));
+                active_plan.set(next);
+                travelled.set(0.0);
+                step_index.set(0);
+                next_step_metres.set(0.0);
+                off_route_since.set(None);
+                off_route.set(false);
+            }
+            rerouting.set(false);
+        });
+    };
+
+    let plan = active_plan();
+    let path_len = api::journey::walk_path_length(&plan.path).max(1.0);
+    let walked = travelled().min(path_len);
+    let remaining_metres = (path_len - walked).max(0.0);
+    let remaining_minutes = (plan.total_minutes * (1.0 - walked / path_len)).max(0.0);
+    let percent = (walked / path_len * 100.0).clamp(0.0, 100.0);
+    let eta = (chrono::Local::now()
+        + chrono::Duration::seconds((remaining_minutes * 60.0).round() as i64))
+    .format("%H:%M")
+    .to_string();
+    let fix = telemetry();
+    let weak_gps = fix.accuracy.is_some_and(|accuracy| accuracy > 50.0);
+    let instruction = plan
+        .steps
+        .get(step_index())
+        .or_else(|| plan.steps.last())
+        .map(|step| step.text.replace("目的地", &plan.dest_label))
+        .unwrap_or_else(|| format!("沿路線前往 {}", plan.dest_label));
+    let maneuver = plan
+        .steps
+        .get(step_index())
+        .or_else(|| plan.steps.last())
+        .map(|step| step.maneuver.clone())
+        .unwrap_or_default();
+    let next_text = plan
+        .steps
+        .get(step_index() + 1)
+        .map(|step| step.text.replace("目的地", &plan.dest_label));
+    let card_class = if arrived() {
+        "walk-nav-instruction arrived"
+    } else if off_route() {
+        "walk-nav-instruction off-route"
+    } else {
+        "walk-nav-instruction"
+    };
+    rsx! {
+        div { class: "walk-nav",
+            div { class: "{card_class}",
+                if arrived() {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "已到達" }
+                        span { class: "walk-nav-text", "{plan.dest_label}" }
+                    }
+                } else if off_route() {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "已偏離步行路線" }
+                        span { class: "walk-nav-text",
+                            if rerouting() {
+                                "重新規劃緊…"
+                            } else {
+                                "撳「重新規劃」由現時位置再算一次"
+                            }
+                        }
+                    }
+                    button {
+                        class: "walk-nav-reroute",
+                        disabled: rerouting(),
+                        onclick: reroute,
+                        "重新規劃"
+                    }
+                } else if fix.denied {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "未獲定位權限" }
+                        span { class: "walk-nav-text", "開放定位後箭咀才會跟住你行" }
+                    }
+                } else {
+                    ManeuverIcon { maneuver }
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance",
+                            "{nav_distance_text(next_step_metres())}"
+                        }
+                        span { class: "walk-nav-text", "{instruction}" }
+                        if let Some(next) = next_text {
+                            span { class: "walk-nav-next", "然後 {next}" }
+                        }
+                        if weak_gps {
+                            span { class: "walk-nav-weak", "GPS 訊號較弱" }
+                        }
+                    }
+                }
+            }
+            if !following() && !arrived() {
+                button {
+                    class: "walk-nav-recenter",
+                    onclick: move |_| {
+                        haptic(Haptic::Light);
+                        following.set(true);
+                        map::resume_navigation();
+                    },
+                    "回到路線"
+                }
+            }
+            div { class: "walk-nav-eta",
+                div { class: "walk-nav-eta-main",
+                    strong { class: "walk-nav-eta-minutes",
+                        if remaining_minutes < 1.0 {
+                            "<1"
+                        } else {
+                            "{remaining_minutes:.0}"
+                        }
+                        span { class: "walk-nav-eta-unit", "分鐘" }
+                    }
+                    span { class: "walk-nav-eta-arrival", "{eta} 到達" }
+                }
+                div { class: "walk-nav-eta-detail",
+                    span { class: "walk-nav-eta-distance",
+                        "剩 {nav_distance_text(remaining_metres)}"
+                    }
+                    div {
+                        class: "walk-nav-progress",
+                        style: "--progress: {percent:.1}%",
+                    }
+                }
+                button {
+                    class: if arrived() { "walk-nav-exit done" } else { "walk-nav-exit" },
+                    aria_label: if arrived() { "完成" } else { "結束導航" },
+                    onclick: move |_| on_close.call(()),
+                    if arrived() { "完成" } else { "✕" }
+                }
+            }
+        }
+    }
+}
+
+/// Turn glyph for one PedRoute `maneuverType`. An empty type is a lift,
+/// stairs or a passage step, which carries no turn at all.
+#[component]
+fn ManeuverIcon(maneuver: String) -> Element {
+    let (glyph, rotation) = match maneuver.as_str() {
+        "esriDMTDepart" => ("flag", 0),
+        "esriDMTStop" => ("stop", 0),
+        "esriDMTStraight" => ("arrow", 0),
+        "esriDMTBearLeft" => ("arrow", -45),
+        "esriDMTBearRight" => ("arrow", 45),
+        "esriDMTTurnLeft" => ("arrow", -90),
+        "esriDMTTurnRight" => ("arrow", 90),
+        "esriDMTSharpLeft" => ("arrow", -135),
+        "esriDMTSharpRight" => ("arrow", 135),
+        "esriDMTUturn" => ("uturn", 0),
+        "esriDMTRoundabout" => ("roundabout", 0),
+        "esriDMTFerry" => ("ferry", 0),
+        _ => ("lift", 0),
+    };
+    rsx! {
+        span { class: "walk-nav-maneuver", aria_hidden: "true",
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "2.4",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                style: "transform: rotate({rotation}deg);",
+                {match glyph {
+                    "arrow" => rsx! {
+                        path { d: "M12 20V5M12 5l-5.5 5.5M12 5l5.5 5.5" }
+                    },
+                    "uturn" => rsx! {
+                        path { d: "M8 20v-9a4 4 0 0 1 8 0v4M16 15l-3-3M16 15l3-3" }
+                    },
+                    "roundabout" => rsx! {
+                        path { d: "M12 20v-6M12 14a4 4 0 1 1 4-4" }
+                        circle { cx: "16", cy: "6", r: "1.6", fill: "currentColor", stroke: "none" }
+                    },
+                    "flag" => rsx! {
+                        path { d: "M6 20V4M6 4h9l-2 4 2 4H6" }
+                    },
+                    "stop" => rsx! {
+                        circle { cx: "12", cy: "12", r: "7" }
+                    },
+                    "ferry" => rsx! {
+                        path { d: "M4 15l2-6h12l2 6M8 9V6h8v3M4 15c2 3 4 3 6 0 2 3 4 3 6 0" }
+                    },
+                    _ => rsx! {
+                        rect { x: "6", y: "4", width: "12", height: "16", rx: "2" }
+                        path { d: "M12 9v6M9 12h6" }
+                    },
+                }}
+            }
+        }
+    }
+}
+
+/// Format scheduled departures (minutes past midnight) as HH:MM.
+fn format_departures(departures: &[u16]) -> String {
+    departures
+        .iter()
+        .map(|minute| format!("{:02}:{:02}", minute / 60, minute % 60))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 #[component]
 fn Splash(fading: bool) -> Element {
     let opacity = if fading { "0" } else { "1" };
@@ -3332,7 +6844,7 @@ fn Splash(fading: bool) -> Element {
                 circle { cx: "54", cy: "50", r: "5", fill: "white" }
             }
             strong { style: "font-size: 30px; font-weight: 700; letter-spacing: 0.04em;", "港行" }
-            span { style: "margin-top: 7px; font-size: 10px; font-weight: 600; letter-spacing: 0.22em;", "HK TRANSIT" }
+            span { style: "margin-top: 7px; font-size: 10px; font-weight: 600; letter-spacing: 0.22em;", "KONGGO" }
         }
     }
 }
@@ -3350,6 +6862,37 @@ fn SearchIcon() -> Element {
     let src = asset!("/assets/icons/search.svg").to_string();
     rsx! {
         AssetMaskIcon { src }
+    }
+}
+
+#[component]
+fn SearchWord() -> Element {
+    let mut flipped = use_signal(|| false);
+    use_future(move || async move {
+        loop {
+            Delay::new(Duration::from_secs(5)).await;
+            flipped.toggle();
+        }
+    });
+    let active = flipped();
+    rsx! {
+        span { class: "search-word",
+            for (index, ch) in "去邊度".chars().enumerate() {
+                span {
+                    class: if active { "search-word-ch off" } else { "search-word-ch" },
+                    style: "left: {index}em; transition-delay: {index * 60}ms;",
+                    "{ch}"
+                }
+            }
+            for (index, ch) in "搭咩車".chars().enumerate() {
+                span {
+                    class: if active { "search-word-ch" } else { "search-word-ch off" },
+                    style: "left: {index}em; transition-delay: {index * 60}ms;",
+                    "{ch}"
+                }
+            }
+            span { class: "search-word-sizer", "字字字" }
+        }
     }
 }
 
@@ -3379,9 +6922,9 @@ fn AssetMaskIcon(src: String) -> Element {
 
 #[component]
 fn BusIcon() -> Element {
-    let src = asset!("/assets/icons/chip-bus.svg");
+    let src = asset!("/assets/icons/categories/Bus.png");
     rsx! {
-        img { class: "asset-image", src, alt: "" }
+        img { class: "asset-image", src, alt: "", width: "22", height: "22" }
     }
 }
 
@@ -3395,17 +6938,25 @@ fn MtrIcon() -> Element {
 
 #[component]
 fn MinibusIcon() -> Element {
-    let src = asset!("/assets/icons/chip-minibus.svg");
+    let src = asset!("/assets/icons/categories/GMB.png");
     rsx! {
-        img { class: "asset-image", src, alt: "" }
+        img { class: "asset-image", src, alt: "", width: "22", height: "22" }
     }
 }
 
 #[component]
 fn LrtIcon() -> Element {
-    let src = asset!("/assets/logos/mtr.svg");
+    let src = asset!("/assets/icons/categories/LRT.png");
     rsx! {
-        img { class: "asset-image", src, alt: "", width: "23", height: "23" }
+        img { class: "asset-image", src, alt: "", width: "22", height: "22" }
+    }
+}
+
+#[component]
+fn TramIcon() -> Element {
+    let src = asset!("/assets/icons/tram.svg");
+    rsx! {
+        img { class: "asset-image", src, alt: "", width: "22", height: "22" }
     }
 }
 
@@ -3466,21 +7017,45 @@ fn DirectionSwapIcon() -> Element {
 }
 
 #[component]
-fn DirectionArrowIcon(up: bool) -> Element {
-    let path = if up {
-        "M12 20V4m0 0-6 6m6-6 6 6"
-    } else {
-        "M12 4v16m0 0 6-6m-6 6-6-6"
-    };
+pub(crate) fn DirectionArrowIcon(up: bool) -> Element {
+    let _ = up;
     rsx! {
         svg {
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.8",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
-            path { d: "{path}" }
+            circle { cx: "12", cy: "12", r: "9" }
+            path { d: "M12 8l4 4-4 4M8 12h8" }
+        }
+    }
+}
+
+/// Wheels live-ETA sonar arcs shown beside live predictions.
+#[component]
+pub(crate) fn LiveEtaIcon() -> Element {
+    rsx! {
+        svg {
+            class: "live-eta-icon",
+            width: "15",
+            height: "15",
+            view_box: "0 0 15 15",
+            fill: "none",
+            path {
+                d: "M2.29868 8.32751C3.0767 8.19943 3.87233 8.22595 4.6401 8.40557C5.40786 8.58519 6.13269 8.91437 6.77315 9.3743C7.4136 9.83423 7.95712 10.4159 8.37263 11.086C8.78814 11.7562 9.06749 12.5016 9.19471 13.2798",
+                stroke: "currentColor",
+                stroke_width: "2",
+                stroke_linecap: "round",
+                opacity: "0.4",
+            }
+            path {
+                d: "M1.65075 4.37808C4.26748 3.9492 6.94742 4.57717 9.10122 6.12388C11.255 7.6706 12.7063 10.0094 13.136 12.626",
+                stroke: "currentColor",
+                stroke_width: "2",
+                stroke_linecap: "round",
+            }
         }
     }
 }
@@ -3538,6 +7113,57 @@ mod tests {
         assert_eq!(format_route_minutes(7), "7m");
         assert_eq!(format_route_minutes(60), "1h00m");
         assert_eq!(format_route_minutes(70), "1h10m");
+    }
+
+    #[test]
+    fn rail_rows_become_searchable_entries() {
+        let rows = vec![
+            crate::api::search::SearchRoute {
+                route: "TCL".into(),
+                operator: "MTR",
+                operator_colour: "#F7943E",
+                origin: "香港".into(),
+                destination: "東涌".into(),
+                origin_en: "Hong Kong".into(),
+                destination_en: "Tung Chung".into(),
+                joint_operator: None,
+                joint_operator_colour: None,
+                joint_direction: None,
+                direction: "UT".into(),
+                service_type: "1".into(),
+                route_id: None,
+                region: None,
+            },
+            crate::api::search::SearchRoute {
+                route: "614P".into(),
+                operator: "LRT",
+                operator_colour: "#D3A809",
+                origin: "屯門碼頭".into(),
+                destination: "兆康".into(),
+                origin_en: "Tuen Mun Ferry Pier".into(),
+                destination_en: "Siu Hong".into(),
+                joint_operator: None,
+                joint_operator_colour: None,
+                joint_direction: None,
+                direction: "O".into(),
+                service_type: "1".into(),
+                route_id: None,
+                region: None,
+            },
+        ];
+        let entries = search_entries("T", SearchMode::All, &rows, true);
+        assert!(entries
+            .iter()
+            .any(|entry| matches!(entry, SearchEntry::Rail(route) if route.code == "TCL" && !route.light_rail)));
+        let entries = search_entries("614", SearchMode::All, &rows, true);
+        assert!(entries
+            .iter()
+            .any(|entry| matches!(entry, SearchEntry::Rail(route) if route.code == "614P" && route.light_rail)));
+        // Rail rows stay out of minibus search but appear in bus-mode search.
+        assert!(search_entries("T", SearchMode::Minibus, &rows, true).is_empty());
+        assert!(search_entries("T", SearchMode::Bus, &rows, true)
+            .iter()
+            .any(|entry| matches!(entry, SearchEntry::Rail(_))));
     }
 
     #[test]
@@ -3689,6 +7315,7 @@ mod tests {
                         dest_tc: "乙".to_owned(),
                         orig_en: String::new(),
                         dest_en: String::new(),
+                        headways: Vec::new(),
                     },
                     Direction {
                         route_seq: "2".to_owned(),
@@ -3696,6 +7323,7 @@ mod tests {
                         dest_tc: "甲".to_owned(),
                         orig_en: String::new(),
                         dest_en: String::new(),
+                        headways: Vec::new(),
                     },
                 ],
             },
@@ -3709,6 +7337,7 @@ mod tests {
                     dest_tc: "丁".to_owned(),
                     orig_en: String::new(),
                     dest_en: String::new(),
+                    headways: Vec::new(),
                 }],
             },
         ];

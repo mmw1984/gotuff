@@ -26,11 +26,23 @@ pub enum Direction {
 }
 
 impl Direction {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Westbound => "westbound",
             Self::Eastbound => "eastbound",
         }
+    }
+}
+
+/// Directions served at a stop code: `..E`/`..W` codes are single-direction
+/// platforms, everything else is a both-directions stop or terminus.
+pub fn stop_directions(code: &str) -> &'static [Direction] {
+    if code.ends_with('E') {
+        &[Direction::Eastbound]
+    } else if code.ends_with('W') {
+        &[Direction::Westbound]
+    } else {
+        &[Direction::Eastbound, Direction::Westbound]
     }
 }
 
@@ -82,6 +94,31 @@ pub async fn stops() -> Result<Arc<Vec<Stop>>, String> {
     let stops = Arc::new(parse_stops(&text)?);
     *cache = Some(Arc::clone(&stops));
     Ok(stops)
+}
+
+/// Bundled tram track geometry as `[lng, lat]` polylines for the map.
+///
+/// Compiled from OpenStreetMap `railway=tram` ways (main running lines and
+/// the Happy Valley loop; depot sidings excluded) into
+/// `data/tram_track.geojson` — tracks essentially never change, so a static
+/// copy beats a live query.
+pub fn track() -> &'static [Vec<[f64; 2]>] {
+    static TRACK: std::sync::OnceLock<Vec<Vec<[f64; 2]>>> = std::sync::OnceLock::new();
+    TRACK
+        .get_or_init(|| {
+            #[derive(Deserialize)]
+            struct TrackFile {
+                geometry: TrackGeometry,
+            }
+            #[derive(Deserialize)]
+            struct TrackGeometry {
+                coordinates: Vec<Vec<[f64; 2]>>,
+            }
+            serde_json::from_str::<TrackFile>(include_str!("../../data/tram_track.geojson"))
+                .map(|file| file.geometry.coordinates)
+                .unwrap_or_default()
+        })
+        .as_slice()
 }
 
 pub async fn upcoming_departures(
@@ -164,8 +201,27 @@ fn populate_destination_tc(rows: &mut [Departure], stops: &[Stop]) {
             .find(|stop| stop.code == code && !stop.name_tc.is_empty())
         {
             row.destination_tc.clone_from(&stop.name_tc);
+        } else if let Some(name_tc) = terminus_tc(code) {
+            row.destination_tc = name_tc.to_owned();
         }
     }
+}
+
+/// Termini and depots missing from the passenger stop list still get Chinese
+/// destination names instead of the API's English fallback.
+fn terminus_tc(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "KTT" => "堅尼地城總站",
+        "SKT" => "筲箕灣總站",
+        "HVT" => "跑馬地總站",
+        "WMT" => "上環總站",
+        "WST" => "石塘咀總站",
+        "TST" => "銅鑼灣總站",
+        "NPT" => "北角總站",
+        "WSD" => "屈地街車廠",
+        "SWHD" | "SWH" => "西灣河車廠",
+        _ => return None,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -494,7 +550,7 @@ fn parse_departures(xml: &str) -> Result<Vec<Departure>, String> {
             minutes_until: if arrived == "1" {
                 0
             } else {
-                (seconds / 60).max(1)
+                ((seconds as f64 / 60.0).round() as i64).max(1)
             },
         });
     }
@@ -578,7 +634,13 @@ mod tests {
         assert_eq!(rows[1].destination_tc, "上環總站");
         assert_eq!(rows[2].destination_tc, "跑馬地總站");
         assert_eq!(rows[0].destination_en, "Shek Tong Tsui");
+        // Termini absent from the passenger stop list use the static table.
+        let mut depot = actual();
+        depot[0].destination_code = "WSD".to_owned();
+        populate_destination_tc(&mut depot, &[]);
+        assert_eq!(depot[0].destination_tc, "屈地街車廠");
         let mut unknown = actual();
+        unknown[0].destination_code = "XXX".to_owned();
         populate_destination_tc(&mut unknown, &[]);
         assert_eq!(unknown[0].destination_tc, unknown[0].destination_en);
         populate_destination_tc(&mut [], &stops);

@@ -4,25 +4,12 @@ use dioxus::prelude::*;
 use futures::future::join_all;
 use futures_timer::Delay;
 
-use crate::{
-    api::{
-        nearby::haversine_distance,
-        tram::{self, Departure, Direction, Stop},
-    },
-    haptics::{haptic, Haptic},
-};
+use crate::api::tram::{self, Departure, Direction, Stop};
 
-use super::app::format_route_minutes;
+use super::app::{darken_hex, format_route_minutes, DirectionArrowIcon, LiveEtaIcon};
+use super::map::{self, MapStop};
 
-fn directions(code: &str) -> &'static [Direction] {
-    if code.ends_with('E') {
-        &[Direction::Eastbound]
-    } else if code.ends_with('W') {
-        &[Direction::Westbound]
-    } else {
-        &[Direction::Eastbound, Direction::Westbound]
-    }
-}
+const TRACK_COLOUR: &str = "#005a33";
 
 fn mobile_code(code: &str) -> &str {
     match code {
@@ -31,68 +18,9 @@ fn mobile_code(code: &str) -> &str {
     }
 }
 
-fn nearest_stops(stops: &[Stop], location: (f64, f64)) -> Vec<(Stop, f64)> {
-    let mut rows: Vec<_> = stops
-        .iter()
-        .map(|stop| {
-            let distance = haversine_distance(location.0, location.1, stop.lat, stop.lon);
-            let mut stop = stop.clone();
-            stop.code = mobile_code(&stop.code).to_owned();
-            (stop, distance)
-        })
-        .collect();
-    rows.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.code.cmp(&b.0.code)));
-    let mut seen = std::collections::HashSet::new();
-    rows.retain(|(stop, _)| seen.insert(stop.code.clone()));
-    rows
-}
-
 fn not_found(error: &str) -> bool {
     error.contains("404 Not Found")
         || (error.starts_with("Station code '") && error.contains("not found"))
-}
-
-#[component]
-pub(super) fn TramStopList(
-    device_location: Signal<(f64, f64)>,
-    device_location_available: Signal<bool>,
-    on_open: EventHandler<String>,
-) -> Element {
-    let mut stops = use_signal(|| None::<Result<Arc<Vec<Stop>>, String>>);
-    use_future(move || async move {
-        stops.set(Some(tram::stops().await));
-    });
-    let location = if device_location_available() {
-        device_location()
-    } else {
-        (22.2976, 114.1722)
-    };
-    rsx! {
-        match stops() {
-            Some(Ok(stops)) => rsx! {
-                div { class: "sheet-message", "電車站 · 按距離排序" }
-                for (stop, distance) in nearest_stops(&stops, location).into_iter().take(8) {
-                    button {
-                        key: "{stop.code}",
-                        class: "nearby-row",
-                        onclick: move |_| {
-                            haptic(Haptic::Light);
-                            on_open.call(stop.code.clone());
-                        },
-                        strong { class: "lrt-route-number", "電車" }
-                        div { class: "nearby-description",
-                            span { class: "nearby-destination", "{stop.code} · {stop.name_en}" }
-                            strong { "{stop.name_tc}" }
-                        }
-                        div { class: "nearby-eta", small { "{distance:.0} m" } }
-                    }
-                }
-                if stops.is_empty() { div { class: "sheet-message", "暫時未有電車站" } }
-            },
-            Some(Err(error)) => rsx! { div { class: "sheet-message", "{error}" } },
-            None => rsx! { div { class: "sheet-message", "載入電車站…" } },
-        }
-    }
 }
 
 type Predictions = Vec<(Direction, Result<Vec<Departure>, String>)>;
@@ -102,12 +30,32 @@ pub(super) fn TramStopSheet(code: String, on_close: EventHandler<()>) -> Element
     let mut stops = use_signal(|| None::<Arc<Vec<Stop>>>);
     let mut predictions = use_signal(|| None::<Predictions>);
     let request_code = code.clone();
+    use_drop(move || {
+        map::clear();
+    });
     use_future(move || {
         let code = request_code.clone();
         async move {
-            stops.set(tram::stops().await.ok());
+            let loaded = tram::stops().await.ok();
+            stops.set(loaded.clone());
+            map::set_track(tram::track(), TRACK_COLOUR);
+            if let Some(loaded) = &loaded {
+                map::set_stops(
+                    &loaded
+                        .iter()
+                        .map(|stop| MapStop {
+                            id: stop.code.clone(),
+                            name: stop.name_tc.clone(),
+                            lat: stop.lat,
+                            lon: stop.lon,
+                            distance_along: None,
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                map::select_stop(Some(&code));
+            }
             loop {
-                let requests = directions(&code).iter().copied().map(|direction| {
+                let requests = tram::stop_directions(&code).iter().copied().map(|direction| {
                     let code = code.clone();
                     async move { (direction, tram::upcoming_departures(&code, direction).await) }
                 });
@@ -125,14 +73,20 @@ pub(super) fn TramStopSheet(code: String, on_close: EventHandler<()>) -> Element
     rsx! {
         div { class: "sheet-backdrop", onclick: move |_| on_close.call(()),
             section {
-                class: "station-sheet lrt-sheet",
+                class: "station-sheet",
                 onclick: move |event| event.stop_propagation(),
                 div { class: "sheet-handle" }
                 header { class: "station-sheet-header",
                     div {
-                        span { class: "lrt-line-badge", "電車 · {code}" }
+                        div { class: "station-line-badges",
+                            span {
+                                class: "line-badge",
+                                style: "background-color: {TRACK_COLOUR}; background-image: linear-gradient(180deg, {TRACK_COLOUR} 0%, {darken_hex(TRACK_COLOUR)} 100%);",
+                                "電車"
+                            }
+                        }
                         h2 { "{name}" }
-                        p { "{english}" }
+                        p { "{english} · {code}" }
                     }
                     button {
                         class: "sheet-icon close",
@@ -141,7 +95,7 @@ pub(super) fn TramStopSheet(code: String, on_close: EventHandler<()>) -> Element
                         "×"
                     }
                 }
-                div { class: "lrt-platform-list",
+                div { class: "mtr-directions",
                     match predictions() {
                         None => rsx! { div { class: "sheet-message", "載入班次…" } },
                         Some(groups) => rsx! {
@@ -150,16 +104,28 @@ pub(super) fn TramStopSheet(code: String, on_close: EventHandler<()>) -> Element
                             }
                             for (direction, result) in groups {
                                 if !matches!(&result, Err(error) if not_found(error)) {
-                                    section { class: "lrt-platform",
-                                        h3 { if direction == Direction::Eastbound { "往東" } else { "往西" } }
+                                    section { class: "mtr-direction",
+                                        h3 {
+                                            DirectionArrowIcon { up: direction == Direction::Eastbound }
+                                            if direction == Direction::Eastbound { "往東" } else { "往西" }
+                                        }
                                         match result {
                                             Ok(rows) => rsx! {
                                                 if rows.is_empty() { div { class: "sheet-message", "暫時未有班次" } }
-                                                for row in rows {
-                                                    div { class: "lrt-train-row",
-                                                        span { class: "lrt-route-destination", "往 {row.destination_tc}" }
-                                                        if row.scheduled { small { "預定" } }
-                                                        strong { "{format_route_minutes(row.minutes_until)}" }
+                                                for row in rows.iter().take(3) {
+                                                    div {
+                                                        class: "train-card",
+                                                        style: "--line-color: {TRACK_COLOUR};",
+                                                        div { class: "train-icon", DirectionArrowIcon { up: direction == Direction::Eastbound } }
+                                                        div { class: "train-name",
+                                                            "{row.destination_tc}"
+                                                            if row.scheduled { small { "預定班次" } }
+                                                        }
+                                                        div { class: "train-eta",
+                                                            strong { "{format_route_minutes(row.minutes_until)}" }
+                                                            span { "分鐘" }
+                                                            if !row.scheduled { LiveEtaIcon {} }
+                                                        }
                                                     }
                                                 }
                                             },
@@ -182,11 +148,11 @@ mod tests {
 
     #[test]
     fn selects_directions_and_mobile_terminus_codes() {
-        assert_eq!(directions("01E"), &[Direction::Eastbound]);
-        assert_eq!(directions("10W"), &[Direction::Westbound]);
+        assert_eq!(tram::stop_directions("01E"), &[Direction::Eastbound]);
+        assert_eq!(tram::stop_directions("10W"), &[Direction::Westbound]);
         for code in ["KTT", "SKT", "WMT", "105", "HVT"] {
             assert_eq!(
-                directions(code),
+                tram::stop_directions(code),
                 &[Direction::Eastbound, Direction::Westbound]
             );
         }
@@ -204,38 +170,5 @@ mod tests {
         assert!(!not_found("電車 ETA 服務錯誤：503 Service Unavailable"));
         assert!(!not_found("網絡連線失敗"));
         assert!(!not_found(""));
-    }
-
-    #[test]
-    fn sorts_stops_by_distance_and_deduplicates_mobile_codes() {
-        let stops = vec![
-            Stop {
-                code: "01E".into(),
-                name_en: "North Street".into(),
-                name_tc: "北街".into(),
-                lat: 22.3,
-                lon: 114.1,
-            },
-            Stop {
-                code: "HVT_B".into(),
-                name_en: "Happy Valley".into(),
-                name_tc: "跑馬地".into(),
-                lat: 22.28,
-                lon: 114.18,
-            },
-            Stop {
-                code: "HVT_K".into(),
-                name_en: "Happy Valley".into(),
-                name_tc: "跑馬地".into(),
-                lat: 22.281,
-                lon: 114.18,
-            },
-        ];
-        let rows = nearest_stops(&stops, (22.28, 114.18));
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].0.code, "HVT");
-        assert_eq!(rows[0].1, 0.0);
-        assert!(rows[1].1 > rows[0].1);
-        assert!(nearest_stops(&[], (22.28, 114.18)).is_empty());
     }
 }

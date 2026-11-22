@@ -16,6 +16,7 @@ function harness() {
   };
   let source = readFileSync(`${__dirname}/map.js`, 'utf8');
   source = source.replace('function pointFeature(item)', `window.padding = homePadding;
+    window.routeBottomPadding = routeBottomPadding;
     loaded = true;
     map = {
       getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600 }) }),
@@ -73,6 +74,18 @@ test('route framing clears retained Home padding before single-stop and route fi
   }
 });
 
+test('route bottom padding follows the journey sheet when present', () => {
+  const { window, elements } = harness();
+  // No sheet in the DOM: bounded fallback.
+  assert.equal(window.routeBottomPadding(), 180);
+  // Route sheet keeps the existing behaviour: covered height plus 36px.
+  elements['.route-sheet'] = { getBoundingClientRect: () => ({ top: 420, bottom: 600, height: 180 }) };
+  assert.equal(window.routeBottomPadding(), 216);
+  // A journey sheet wins over the route sheet when both are mounted.
+  elements['.journey-sheet'] = { getBoundingClientRect: () => ({ top: 360, bottom: 600, height: 240 }) };
+  assert.equal(window.routeBottomPadding(), 276);
+});
+
 test('missing Home overlays use bounded fallbacks; other screens do not change camera padding', () => {
   const { window, elements } = harness();
   assert.equal(JSON.stringify(window.padding()), '{}');
@@ -81,14 +94,18 @@ test('missing Home overlays use bounded fallbacks; other screens do not change c
   assert.equal(window.padding().padding.top, 48);
 });
 
-test('predictive back clamps progress and restores original style on commit', () => {
+test('predictive back clamps progress and restores original style on commit', async () => {
   const { elements, listeners } = harness();
   let restored;
   const target = { style: {}, getAttribute: () => 'color:red', setAttribute: (_, value) => { restored = value; } };
   elements['.favourites-sheet, .station-sheet, .search-screen, .route-detail, .nearby-sheet.expanded'] = target;
   listeners['hk-back-progress']({ detail: { progress: 2, edge: 'right' } });
   assert.equal(target.style.transform, 'translateX(-8vw) scale(0.9)');
+  // Commit springs the surface home first and only restores the original
+  // inline style once the 210ms settle timer fires — a hard reset would jump.
   listeners['hk-back']();
+  assert.equal(target.style.transform, 'translateX(0) scale(1)');
+  await new Promise((resolve) => setTimeout(resolve, 230));
   assert.equal(restored, 'color:red');
 });
 

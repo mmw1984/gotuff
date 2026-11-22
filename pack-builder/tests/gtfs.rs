@@ -27,6 +27,57 @@ fn tiny() -> Cursor<Vec<u8>> {
 }
 
 #[test]
+fn builder_community_feed_smoke() {
+    // Real feed smoke test: HK_GTFS=/path/to/hk.gtfs.zip cargo test -p hk-pack-builder
+    let Some(path) = std::env::var_os("HK_GTFS") else {
+        return;
+    };
+    let date = NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
+    let built = build_gtfs(
+        std::fs::File::open(path).unwrap(),
+        None::<Cursor<Vec<u8>>>,
+        date,
+        60,
+    )
+    .unwrap();
+    eprintln!(
+        "stops={} patterns={} headways={} services={}",
+        built.network.stops.len(),
+        built.network.routes.len(),
+        built.headways.len(),
+        built.calendar.services.len()
+    );
+    let pack = hk_planner::pack::TransitPack::new(
+        date,
+        built.network,
+        built.segments,
+        built.headways,
+        built.calendar,
+        Default::default(),
+    )
+    .unwrap();
+    let bytes = pack.encode().unwrap();
+    let pack = hk_planner::pack::TransitPack::from_bytes(&bytes).unwrap();
+    eprintln!("pack: {} bytes", bytes.len());
+    if let Some(out) = std::env::var_os("HK_GTFS_PACK") {
+        std::fs::write(out, &bytes).unwrap();
+    }
+    for (index, pattern) in pack.network().routes.iter().enumerate() {
+        if pattern.route == "103" || pattern.route == "38M" || pattern.route == "20" {
+            let deps = pack.next_departures(index, date, 11 * 60, 5);
+            eprintln!(
+                "{} {} {} stops={} next_deps={:?}",
+                pattern.operator as u8,
+                pattern.route,
+                pattern.variant,
+                pattern.stop_ids.len(),
+                deps
+            );
+        }
+    }
+}
+
+#[test]
 fn builder_frequencies_explicit_departures_after_midnight_and_calendar_exceptions() {
     let date = NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
     let built = build_gtfs(tiny(), None::<Cursor<Vec<u8>>>, date, 5).unwrap();

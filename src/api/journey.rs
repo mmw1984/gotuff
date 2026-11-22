@@ -1,14 +1,1011 @@
 //! Network loaders for the on-device journey planner.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::Deserialize;
 
 pub use hk_planner::*;
 
-use super::{ctb, get_json, get_response, gmb, lrt, mtr, DataResponse};
+use super::{catalog, ctb, get_json, get_response, gmb, lrt, mtr, DataResponse};
+
+// ---------------------------------------------------------------------------
+// Offline timetable pack: bundled GTFS network + headways + service calendar.
+// ---------------------------------------------------------------------------
+
+const PACK_BYTES: &[u8] = include_bytes!("../../data/transit.pack");
+
+/// Service date the bundled pack was built for. Keep in sync with
+/// `data/transit-manifest.json` whenever the pack is regenerated.
+const BUNDLED_PACK_DATE: &str = "2026-11-21";
+
+const MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/mmw1984/hk-transit-app/main/data/transit-manifest.json";
+
+/// A pack downloaded by a previous update check, applied at next launch
+/// before `pack()` first resolves (see `restore_pack_update`).
+static PACK_OVERRIDE: OnceLock<Vec<u8>> = OnceLock::new();
+
+/// The timetable pack covering every scheduled operator in Hong Kong —
+/// a validated downloaded update when one was restored, else the bundle.
+pub fn pack() -> &'static pack::TransitPack {
+    static PACK: OnceLock<pack::TransitPack> = OnceLock::new();
+    PACK.get_or_init(|| {
+        let bytes: &[u8] = PACK_OVERRIDE.get().map(Vec::as_slice).unwrap_or(PACK_BYTES);
+        pack::TransitPack::from_bytes(bytes).unwrap_or_else(|_| {
+            pack::TransitPack::from_bytes(PACK_BYTES).expect("bundled transit.pack is valid")
+        })
+    })
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct StoredPack {
+    date: chrono::NaiveDate,
+    pack_b64: String,
+}
+
+/// Restore a previously downloaded pack from the store into `PACK_OVERRIDE`.
+/// Must run before `warm()` so the first `pack()` resolution sees it; a pack
+/// that fails validation or is not newer than the bundle is ignored.
+pub async fn restore_pack_update() {
+    use base64::Engine;
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let Ok(Some(stored)) = crate::store::STORE
+        .cache_get::<StoredPack>("pack", 1, now_ms)
+        .await
+    else {
+        return;
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(stored.pack_b64) else {
+        return;
+    };
+    let bundled_date = chrono::NaiveDate::parse_from_str(BUNDLED_PACK_DATE, "%Y-%m-%d")
+        .expect("BUNDLED_PACK_DATE is valid");
+    let fresh = stored.date > bundled_date && pack::TransitPack::from_bytes(&bytes).is_ok();
+    if fresh {
+        let _ = PACK_OVERRIDE.set(bytes);
+    }
+}
+
+/// Check the update manifest for a newer pack; download, validate and store
+/// it so `restore_pack_update` can apply it next launch. Failures are silent —
+/// the bundled pack always keeps working and the check runs every launch.
+pub async fn check_pack_update() {
+    use base64::Engine;
+    #[derive(Deserialize)]
+    struct Manifest {
+        date: chrono::NaiveDate,
+        pack: String,
+    }
+    let Ok(manifest) = get_json::<Manifest>(MANIFEST_URL).await else {
+        return;
+    };
+    if manifest.date <= pack().date() {
+        return;
+    }
+    let Some(base) = MANIFEST_URL.rsplit_once('/').map(|(base, _)| base) else {
+        return;
+    };
+    let Ok(response) = get_response(&format!("{base}/{}", manifest.pack)).await else {
+        return;
+    };
+    let Ok(bytes) = response.bytes().await else {
+        return;
+    };
+    // The pack self-verifies its checksum — a corrupt or hostile payload is
+    // never stored.
+    if pack::TransitPack::from_bytes(&bytes).is_err() {
+        return;
+    }
+    let stored = StoredPack {
+        date: manifest.date,
+        pack_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let _ = crate::store::STORE
+        .cache_put(
+            "pack",
+            1,
+            &stored,
+            std::time::Duration::from_secs(120 * 86_400),
+            now_ms,
+        )
+        .await;
+}
+
+/// The planning network: pack GTFS topology + bundled trams, with Chinese
+/// names joined from the native catalog and rail CSVs. Kept separate from
+/// the graph so name/stop lookups do not wait for graph construction.
+fn joined() -> &'static Network {
+    static JOINED: OnceLock<Network> = OnceLock::new();
+    JOINED.get_or_init(|| {
+        let mut network = pack().to_network();
+        add_tram(&mut network);
+        join_tc_names(&mut network);
+        network
+    })
+}
+
+struct JourneyData {
+    graph: JourneyGraph,
+    /// Ride variant -> pattern index into `pack().headways`.
+    pattern_indices: HashMap<String, usize>,
+}
+
+static JOURNEY: OnceLock<Result<JourneyData, String>> = OnceLock::new();
+
+fn journey() -> Result<&'static JourneyData, String> {
+    JOURNEY
+        .get_or_init(|| {
+            let pattern_indices = pack()
+                .network()
+                .routes
+                .iter()
+                .enumerate()
+                .map(|(index, pattern)| (pattern.variant.clone(), index))
+                .collect();
+            JourneyGraph::build((*joined()).clone()).map(|graph| JourneyData {
+                graph,
+                pattern_indices,
+            })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// The journey graph for offline OD planning (pack network + trams).
+pub fn graph() -> Result<&'static JourneyGraph, String> {
+    journey().map(|data| &data.graph)
+}
+
+/// Start building the graph off the calling thread so the first journey
+/// request does not stall the UI (~1.6s debug, faster in release).
+pub fn warm() {
+    std::thread::spawn(|| {
+        let _ = journey();
+    });
+}
+
+/// Strip the GTFS "OPERATOR-" prefix to recover the operator-native id used
+/// by live ETA APIs (e.g. KMB-2BF4… -> 2BF4…).
+fn native_id(id: &str) -> &str {
+    id.split_once('-').map(|(_, native)| native).unwrap_or(id)
+}
+
+/// Fill empty `name_tc` fields from authoritative sources: the native
+/// catalog for KMB/Citybus/GMB and the bundled rail CSVs for MTR/Light Rail.
+/// The GTFS feed is English-first so uncovered operators keep their names.
+fn join_tc_names(network: &mut Network) {
+    let rail: HashMap<(Operator, String), String> = load_rail()
+        .map(|network| {
+            network
+                .stops
+                .into_iter()
+                .filter(|stop| !stop.name_tc.is_empty())
+                .map(|stop| ((stop.operator, stop.id), stop.name_tc))
+                .collect()
+        })
+        .unwrap_or_default();
+    for stop in &mut network.stops {
+        if !stop.name_tc.is_empty() {
+            continue;
+        }
+        let native = native_id(&stop.id);
+        // GTFS mints station ids that differ from the operator-native codes:
+        // MTR stops are per-platform (`MTR-PLATFORM-AWE-1` -> `AWE`) and the
+        // Light Rail feed has no dash (`LR100` -> `100`).
+        let rail_code = match stop.operator {
+            Operator::Mtr => native
+                .strip_prefix("PLATFORM-")
+                .and_then(|rest| rest.rsplit_once('-').map(|(code, _)| code))
+                .unwrap_or(native),
+            Operator::LightRail => native.strip_prefix("LR").unwrap_or(native),
+            _ => native,
+        };
+        let catalog_operator = match stop.operator {
+            Operator::Kmb => Some(catalog::Operator::Kmb),
+            Operator::Citybus => Some(catalog::Operator::Ctb),
+            Operator::Gmb => Some(catalog::Operator::Gmb),
+            _ => None,
+        };
+        let name = catalog_operator
+            .and_then(|operator| catalog::stop(operator, native))
+            .map(|stop| stop.name_tc.as_str())
+            .or_else(|| {
+                rail.get(&(stop.operator, rail_code.to_owned()))
+                    .map(String::as_str)
+            });
+        if let Some(name) = name {
+            stop.name_tc = name.to_owned();
+        }
+    }
+}
+
+/// Tram stop sequences baked from the official tram site's `googleMap.js`
+/// (`stopsArrayEB`/`stopsArrayWB`) into `data/tram_stops.json`. The community
+/// GTFS feed has no tram operator, so trams merge in from bundled data.
+fn add_tram(network: &mut Network) {
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("../../data/tram_stops.json")).unwrap();
+    let mut stops = HashMap::new();
+    for (variant, key) in [("EB", "eastbound"), ("WB", "westbound")] {
+        let mut stop_ids = Vec::new();
+        for row in data[key].as_array().unwrap() {
+            let code = row[0].as_str().unwrap().to_owned();
+            stops.entry(code.clone()).or_insert_with(|| Stop {
+                operator: Operator::Tram,
+                id: code.clone(),
+                name_tc: row[2].as_str().unwrap().to_owned(),
+                name_en: row[1].as_str().unwrap().to_owned(),
+                coordinates: Coordinates {
+                    lat: row[3].as_f64().unwrap(),
+                    lon: row[4].as_f64().unwrap(),
+                },
+            });
+            stop_ids.push(code);
+        }
+        network.routes.push(RoutePattern {
+            operator: Operator::Tram,
+            route: "電車".to_owned(),
+            variant: variant.to_owned(),
+            stop_ids,
+        });
+    }
+    network.stops.extend(stops.into_values());
+}
+
+/// Joint services (KMB 103 / CTB 103 — same physical bus) and same-corridor
+/// alternatives (CTB 101 / 111 / 111P through the same stops) all surface as
+/// separate itineraries. Group rides by boarding/alighting corridor so the
+/// candidate pool is spent on genuinely different journeys.
+fn ride_signature(itinerary: &Itinerary) -> String {
+    itinerary
+        .legs
+        .iter()
+        .filter_map(|leg| match leg {
+            Leg::Ride {
+                boarding_stop,
+                alighting_stop,
+                ..
+            } => Some(format!(
+                "{:.3},{:.3}|{:.3},{:.3}",
+                boarding_stop.coordinates.lat,
+                boarding_stop.coordinates.lon,
+                alighting_stop.coordinates.lat,
+                alighting_stop.coordinates.lon,
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(">")
+}
+
+/// Where a wait estimate came from: a live operator ETA or the bundled
+/// timetable (headways + service calendar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitSource {
+    Live,
+    Scheduled,
+}
+
+/// Real "minutes until departure" replacing a leg's static boarding penalty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaitEstimate {
+    pub minutes: f64,
+    pub source: WaitSource,
+}
+
+/// Live/scheduled/walk adjustment for one leg of an itinerary.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LegAdjust {
+    /// Change vs the static estimate (may be negative).
+    pub delta_minutes: f32,
+    /// Ride legs: departure wait when a live or scheduled source matched.
+    pub wait: Option<WaitEstimate>,
+    /// Walk legs: real PedRoute walking time.
+    pub walk_minutes: Option<f64>,
+    /// Walk legs: real PedRoute distance.
+    pub walk_metres: Option<f64>,
+    /// Walk legs: PedRoute's true street geometry for map drawing —
+    /// multipart paths (disconnected parts stay separate).
+    pub walk_path: Option<Arc<[Vec<Coordinates>]>>,
+    /// Walk legs: PedRoute's turn-by-turn instructions for the same walk.
+    pub walk_steps: Option<Arc<[PedStep]>>,
+}
+
+/// One journey option after live/scheduled/walk re-ranking.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JourneyOption {
+    pub itinerary: Itinerary,
+    /// `itinerary.estimated_minutes` corrected for real waits and walk times.
+    pub adjusted_minutes: f32,
+    /// Per-leg adjustments, parallel to `itinerary.legs`.
+    pub adjusts: Vec<LegAdjust>,
+}
+
+/// Plan a journey offline, then correct every leg against live ETAs, the
+/// bundled timetable and the official pedestrian router, and re-rank.
+/// Corridor duplicates are merged so each option is a genuinely different
+/// journey. Returns an empty list when the OD is unreachable.
+pub async fn plan(origin: Coordinates, destination: Coordinates) -> Vec<JourneyOption> {
+    let Ok(data) = journey() else {
+        return Vec::new();
+    };
+    let itineraries = data.graph.plan(origin, destination);
+    let mut seen = HashSet::new();
+    let unique: Vec<Itinerary> = itineraries
+        .into_iter()
+        .filter(|itinerary| seen.insert(ride_signature(itinerary)))
+        .collect();
+    let all_adjusts = futures::future::join_all(unique.iter().map(adjust)).await;
+    let mut options: Vec<JourneyOption> = unique
+        .into_iter()
+        .zip(all_adjusts)
+        .map(|(itinerary, adjusts)| {
+            let delta: f32 = adjusts.iter().map(|leg| leg.delta_minutes).sum();
+            JourneyOption {
+                adjusted_minutes: itinerary.estimated_minutes + delta,
+                itinerary,
+                adjusts,
+            }
+        })
+        .collect();
+    // Re-rank: live waits and real walk times can reorder the static order.
+    options.sort_by(|a, b| a.adjusted_minutes.total_cmp(&b.adjusted_minutes));
+    options
+}
+
+/// Display name for a ride route: GMB patterns carry the GTFS region prefix
+/// (`KLN-73` -> `73`); every other operator displays verbatim. The raw
+/// `route` value is unchanged since it keys service identity.
+pub fn route_label(operator: Operator, route: &str) -> &str {
+    match operator {
+        Operator::Gmb => route.rsplit_once('-').map(|(_, n)| n).unwrap_or(route),
+        // Wheels shows the Chinese line name (觀塘線), not the code (KTL).
+        Operator::Mtr => super::rail_data::mtr_line(route)
+            .map(|line| line.name_zh)
+            .unwrap_or(route),
+        _ => route,
+    }
+}
+
+/// Minutes until each upcoming departure for a ride variant, scheduled from
+/// the pack's headways/calendar. Empty for unscheduled variants (trams).
+pub fn departures(variant: &str, limit: usize) -> Vec<u16> {
+    use chrono::Timelike;
+    let Some(index) = journey()
+        .ok()
+        .and_then(|data| data.pattern_indices.get(variant))
+    else {
+        return Vec::new();
+    };
+    let hkt = chrono::Utc::now() + chrono::Duration::hours(8);
+    let now = hkt.time().num_seconds_from_midnight() / 60;
+    pack()
+        .next_departures(*index, hkt.date_naive(), now as u16, limit)
+        .into_iter()
+        .map(|departure| departure.saturating_sub(now as u16))
+        .collect()
+}
+
+/// The closest stops to a point (e.g. the map-pan centre) so the lower bar
+/// can name the area. Returns (stop, metres) sorted by distance.
+pub fn nearest_stops(
+    point: Coordinates,
+    radius_metres: f64,
+    limit: usize,
+) -> Vec<(&'static Stop, f64)> {
+    let mut stops: Vec<_> = joined()
+        .stops
+        .iter()
+        .filter_map(|stop| {
+            let metres = super::nearby::haversine_distance(
+                point.lat,
+                point.lon,
+                stop.coordinates.lat,
+                stop.coordinates.lon,
+            );
+            (metres <= radius_metres).then_some((stop, metres))
+        })
+        .collect();
+    stops.sort_by(|a, b| a.1.total_cmp(&b.1));
+    stops.truncate(limit);
+    stops
+}
+
+/// Free-text stop search over the joined network for journey origin or
+/// destination picking. Matches both Chinese and English names and collapses
+/// same-named stops (a bus terminus and its roadside stops are one place).
+pub fn search_stops(query: &str, limit: usize) -> Vec<&'static Stop> {
+    let query = query.trim();
+    if query.len() < 2 {
+        return Vec::new();
+    }
+    let lower = query.to_lowercase();
+    let mut seen = HashSet::new();
+    let mut stops: Vec<&'static Stop> = joined()
+        .stops
+        .iter()
+        .filter(|stop| {
+            (stop.name_tc.contains(query) || stop.name_en.to_lowercase().contains(&lower))
+                && seen.insert(if stop.name_tc.is_empty() {
+                    &stop.name_en
+                } else {
+                    &stop.name_tc
+                })
+        })
+        .collect();
+    // Exact/prefix matches first — "太和" should surface 太和站 before 太和廣場.
+    stops.sort_by_key(|stop| {
+        let name = if stop.name_tc.is_empty() {
+            &stop.name_en
+        } else {
+            &stop.name_tc
+        };
+        u8::from(!name.starts_with(query))
+    });
+    stops.truncate(limit);
+    stops
+}
+
+/// Patterns serving the same boarding/alighting corridor as a ride leg —
+/// the "other routes for this stretch" list in the journey detail. Stops
+/// within `radius_metres` of either endpoint count as the same point, so
+/// sister stops around an interchange all match.
+pub fn sibling_routes(
+    boarding: &Stop,
+    alighting: &Stop,
+    exclude_variant: &str,
+    radius_metres: f64,
+) -> Vec<&'static RoutePattern> {
+    let near = |point: Coordinates| -> HashSet<&'static str> {
+        nearest_stops(point, radius_metres, 12)
+            .into_iter()
+            .map(|(stop, _)| stop.id.as_str())
+            .collect()
+    };
+    let boarding_ids = near(boarding.coordinates);
+    let alighting_ids = near(alighting.coordinates);
+    joined()
+        .routes
+        .iter()
+        .filter(|pattern| {
+            if pattern.variant == exclude_variant {
+                return false;
+            }
+            let Some(board) = pattern
+                .stop_ids
+                .iter()
+                .position(|id| boarding_ids.contains(id.as_str()))
+            else {
+                return false;
+            };
+            pattern.stop_ids[board..]
+                .iter()
+                .any(|id| alighting_ids.contains(id.as_str()))
+        })
+        .collect()
+}
+
+/// Scheduled fallback when no live ETA exists: real departure minutes from
+/// the pack's headways/calendar (covers MTR, ferries and every bus/minibus
+/// without a live match).
+fn scheduled_wait(variant: &str) -> Option<(f64, &'static str)> {
+    use chrono::Timelike;
+    let index = *journey().ok()?.pattern_indices.get(variant)?;
+    let hkt = chrono::Utc::now() + chrono::Duration::hours(8);
+    let minute = (hkt.time().num_seconds_from_midnight() / 60) as u16;
+    pack()
+        .next_departures(index, hkt.date_naive(), minute, 1)
+        .first()
+        .map(|departure| {
+            (
+                (f64::from(*departure) - f64::from(minute)).max(0.0),
+                "sched",
+            )
+        })
+}
+
+/// Real "minutes until departure" for a ride leg, replacing the static
+/// boarding/transfer penalty. `None` means no live source — keep the
+/// static estimate.
+async fn live_wait_minutes(leg: &Leg) -> Option<f64> {
+    let Leg::Ride {
+        operator,
+        route,
+        variant,
+        boarding_stop,
+        ..
+    } = leg
+    else {
+        return None;
+    };
+    let parts: Vec<&str> = variant.split('/').collect();
+    let minutes_until = |iso: &Option<String>| {
+        let eta = chrono::DateTime::parse_from_rfc3339(iso.as_deref()?).ok()?;
+        Some(
+            eta.signed_duration_since(chrono::Utc::now())
+                .num_seconds()
+                .max(0) as f64
+                / 60.0,
+        )
+    };
+    match operator {
+        Operator::Kmb => {
+            let etas = super::kmb::stop_eta(
+                native_id(&boarding_stop.id),
+                route,
+                parts.get(2).unwrap_or(&"1"),
+            )
+            .await
+            .ok()?;
+            etas.iter()
+                .find(|e| e.dir.as_deref() == parts.get(1).copied())
+                .and_then(|e| minutes_until(&e.eta))
+                .or_else(|| etas.first().and_then(|e| minutes_until(&e.eta)))
+        }
+        Operator::Citybus => {
+            let etas = ctb::etas(native_id(&boarding_stop.id), route).await.ok()?;
+            let direction = if parts.get(1) == Some(&"I") {
+                "inbound"
+            } else {
+                "outbound"
+            };
+            etas.iter()
+                .find(|e| e.dir.as_deref() == Some(direction))
+                .and_then(|e| minutes_until(&e.eta))
+                .or_else(|| etas.first().and_then(|e| minutes_until(&e.eta)))
+        }
+        Operator::Gmb => {
+            let groups = gmb::stop_etas(native_id(&boarding_stop.id)).await.ok()?;
+            groups
+                .iter()
+                .find(|g| {
+                    g.route_id == parts.first().copied().unwrap_or_default()
+                        && g.route_seq == parts.get(1).copied().unwrap_or_default()
+                })
+                .and_then(|g| g.eta.first())
+                .and_then(|e| minutes_until(&e.eta))
+        }
+        Operator::Tram => {
+            let direction = if variant == "EB" {
+                super::tram::Direction::Eastbound
+            } else {
+                super::tram::Direction::Westbound
+            };
+            super::tram::upcoming_departures(&boarding_stop.id, direction)
+                .await
+                .ok()?
+                .first()
+                .map(|d| d.minutes_until.max(0) as f64)
+        }
+        _ => None,
+    }
+}
+
+/// One turn-by-turn instruction from PedRoute directions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PedStep {
+    /// Chinese instruction, with PedRoute's `Location 1`/`Location 2`
+    /// placeholders already replaced by 起點/目的地.
+    pub text: String,
+    /// Raw Esri maneuver type (`esriDMTTurnLeft` …); empty for lifts,
+    /// stairs and footbridges, which carry no turn.
+    pub maneuver: String,
+    /// Step length in metres (`attributes.length`).
+    pub metres: f64,
+    /// Step time in minutes (`attributes.time`).
+    pub minutes: f64,
+}
+
+/// Where a live position sits relative to a walk polyline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkProgress {
+    /// Metres already walked along the 2D polyline.
+    pub along_metres: f64,
+    /// Perpendicular distance from the polyline.
+    pub offset_metres: f64,
+    /// Forward bearing of the projected segment (0..360°, north = 0).
+    pub bearing_deg: f64,
+    /// Exact point on the polyline, so the done and todo lines meet under
+    /// the arrow instead of jumping a vertex.
+    pub projected: Coordinates,
+    /// Index of the segment start vertex holding the projection.
+    pub segment_index: usize,
+}
+
+/// Lands Department (gov.hk) 3D pedestrian routing — real road-following
+/// walk distance and time including footbridges and station interiors.
+/// Returns (minutes, metres). Results are memoised per session.
+/// What PedRoute returns for one walk leg.
+#[derive(Clone, Debug)]
+struct PedResult {
+    minutes: f64,
+    metres: f64,
+    path: Option<Arc<[Vec<Coordinates>]>>,
+    steps: Arc<[PedStep]>,
+}
+
+async fn pedroute(from: Coordinates, to: Coordinates) -> Option<PedResult> {
+    static CACHE: OnceLock<Mutex<HashMap<([u64; 2], [u64; 2]), PedResult>>> = OnceLock::new();
+    let key = (
+        [from.lat.to_bits(), from.lon.to_bits()],
+        [to.lat.to_bits(), to.lon.to_bits()],
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return Some(hit);
+    }
+    let solved = pedroute_solve(from, to).await;
+    // Only a solved response carrying real geometry is memoised — a
+    // transient outage or payload without drawable paths retries next time
+    // instead of pinning a permanent miss.
+    if let Some(result) = solved.as_ref().filter(|result| result.path.is_some()) {
+        if let Ok(mut cache) = cache.lock() {
+            cache.insert(key, result.clone());
+        }
+    }
+    solved
+}
+
+async fn pedroute_solve(from: Coordinates, to: Coordinates) -> Option<PedResult> {
+    let value: serde_json::Value = get_json(&format!(
+        "https://mapapi.hkmapservice.gov.hk/PedRoute/NAServer/route/solve?stops={},{};{},{}&outSR=4326&returnDirections=true&lang=zh-HK&directionsLanguage=zh-HK&outputLines=esriNAOutputLineTrueShape&f=json",
+        from.lon, from.lat, to.lon, to.lat
+    ))
+    .await
+    .ok()?;
+    parse_pedroute(value)
+}
+
+/// Decode one PedRoute solve response. Directions (turn-by-turn text,
+/// time/distance) and the true-shape geometry are parsed independently so a
+/// malformed optional block can never erase the other: a broken `routes`
+/// keeps the summary, and a broken `directions` keeps the real walk shape.
+/// Each geometry part is kept whole or dropped whole — removing a bad
+/// interior point would draw a straight bridge across a gap PedRoute never
+/// walked — and each direction feature is decoded on its own so one bad step
+/// cannot drop the summary or the other steps.
+fn parse_pedroute(value: serde_json::Value) -> Option<PedResult> {
+    #[derive(Deserialize)]
+    struct Direction {
+        summary: Summary,
+        // Decoded feature by feature below.
+        #[serde(default)]
+        features: Vec<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct Summary {
+        #[serde(rename = "totalTime")]
+        total_time: f64,
+        #[serde(rename = "totalLength")]
+        total_length: f64,
+    }
+    #[derive(Deserialize)]
+    struct DirFeature {
+        attributes: DirAttributes,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DirAttributes {
+        length: f64,
+        time: f64,
+        text: String,
+        // Empty for lifts, stairs and footbridges.
+        #[serde(default)]
+        maneuver_type: String,
+    }
+    #[derive(Deserialize)]
+    struct Routes {
+        features: Vec<RouteFeature>,
+    }
+    #[derive(Deserialize)]
+    struct RouteFeature {
+        geometry: RouteGeometry,
+    }
+    #[derive(Deserialize)]
+    struct RouteGeometry {
+        // PedRoute emits [lon, lat, z] points; fixed-width [f64; 2] decoding
+        // rejects every 3D point and drops the whole path.
+        paths: Vec<Vec<Vec<f64>>>,
+    }
+    let path: Option<Arc<[Vec<Coordinates>]>> = value
+        .get("routes")
+        .and_then(|routes| serde_json::from_value::<Routes>(routes.clone()).ok())
+        .and_then(|routes| {
+            let parts: Vec<Vec<Coordinates>> = routes
+                .features
+                .into_iter()
+                .next()?
+                .geometry
+                .paths
+                .iter()
+                .filter_map(|part| {
+                    part.iter()
+                        .map(|point| {
+                            let [lon, lat, ..] = point.as_slice() else {
+                                return None;
+                            };
+                            (lon.is_finite()
+                                && lat.is_finite()
+                                && (-180.0..=180.0).contains(lon)
+                                && (-90.0..=90.0).contains(lat))
+                            .then_some(Coordinates {
+                                lat: *lat,
+                                lon: *lon,
+                            })
+                        })
+                        .collect::<Option<Vec<Coordinates>>>()
+                        .filter(|points| points.len() >= 2)
+                })
+                .collect();
+            (!parts.is_empty()).then(|| Arc::from(parts))
+        });
+    let direction = value
+        .get("directions")
+        .and_then(|directions| serde_json::from_value::<Vec<Direction>>(directions.clone()).ok())
+        .and_then(|directions| directions.into_iter().next());
+    let steps: Arc<[PedStep]> = direction
+        .as_ref()
+        .map(|direction| {
+            direction
+                .features
+                .iter()
+                .filter_map(|feature| serde_json::from_value::<DirFeature>(feature.clone()).ok())
+                .filter_map(|feature| {
+                    let attributes = feature.attributes;
+                    (attributes.length.is_finite() && attributes.time.is_finite()).then(|| PedStep {
+                        // PedRoute's placeholder stop names would otherwise
+                        // leak into the instruction text.
+                        text: attributes
+                            .text
+                            .replace("Location 1", "起點")
+                            .replace("Location 2", "目的地"),
+                        maneuver: attributes.maneuver_type,
+                        metres: attributes.length,
+                        minutes: attributes.time,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+        .into();
+    let (minutes, metres) = match direction {
+        Some(direction) => (direction.summary.total_time, direction.summary.total_length),
+        // No usable directions: keep the real walk shape and estimate from
+        // its length instead of discarding a route PedRoute did solve.
+        None => {
+            let metres: f64 = path
+                .as_deref()?
+                .iter()
+                .map(|part| walk_path_length(part))
+                .sum();
+            (metres / WALK_METRES_PER_MINUTE, metres)
+        }
+    };
+    Some(PedResult {
+        minutes,
+        metres,
+        path,
+        steps,
+    })
+}
+
+/// Metres per degree of latitude — PedRoute walk legs are a few hundred
+/// metres, so a local equirectangular plane is accurate to centimetres.
+const METRES_PER_DEGREE: f64 = 111_194.9;
+
+/// Walking speed used when PedRoute returns a path but no usable directions.
+const WALK_METRES_PER_MINUTE: f64 = 75.0;
+
+/// Ground distance between two nearby points, measured in the local
+/// equirectangular plane centred on `from`.
+fn distance_metres(from: Coordinates, to: Coordinates) -> f64 {
+    let east = (to.lon - from.lon) * from.lat.to_radians().cos() * METRES_PER_DEGREE;
+    let north = (to.lat - from.lat) * METRES_PER_DEGREE;
+    east.hypot(north)
+}
+
+/// Length of one walk polyline in metres.
+pub fn walk_path_length(path: &[Coordinates]) -> f64 {
+    path.windows(2)
+        .map(|pair| distance_metres(pair[0], pair[1]))
+        .sum()
+}
+
+/// Forward bearing of the segment starting at `index`, measured to the first
+/// following vertex more than 0.5 m away so duplicate vertices in the
+/// geometry never produce a meaningless 0°.
+fn segment_bearing(path: &[Coordinates], index: usize) -> f64 {
+    let start = path[index];
+    let Some(end) = path[index + 1..]
+        .iter()
+        .find(|point| distance_metres(start, **point) > 0.5)
+    else {
+        return 0.0;
+    };
+    let east = (end.lon - start.lon) * start.lat.to_radians().cos();
+    let north = end.lat - start.lat;
+    east.atan2(north).to_degrees().rem_euclid(360.0)
+}
+
+/// Project `at` onto the walk polyline: how far along it the user is, how far
+/// off it they are, and the exact point and heading of the nearest segment.
+pub fn walk_progress(path: &[Coordinates], at: Coordinates) -> Option<WalkProgress> {
+    let mut along = 0.0;
+    let mut best: Option<WalkProgress> = None;
+    for (segment_index, pair) in path.windows(2).enumerate() {
+        let (start, end) = (pair[0], pair[1]);
+        let start_east = (start.lon - at.lon) * at.lat.to_radians().cos() * METRES_PER_DEGREE;
+        let start_north = (start.lat - at.lat) * METRES_PER_DEGREE;
+        let span_east = (end.lon - start.lon) * at.lat.to_radians().cos() * METRES_PER_DEGREE;
+        let span_north = (end.lat - start.lat) * METRES_PER_DEGREE;
+        let span_squared = span_east * span_east + span_north * span_north;
+        let span = span_squared.sqrt();
+        // A zero-length segment has no direction — skip it so it can never
+        // win the nearest-segment test or report a bogus bearing.
+        if span > 0.0 {
+            let t = (-(start_east * span_east + start_north * span_north) / span_squared)
+                .clamp(0.0, 1.0);
+            let offset_east = start_east + span_east * t;
+            let offset_north = start_north + span_north * t;
+            let offset = offset_east.hypot(offset_north);
+            if best
+                .as_ref()
+                .is_none_or(|best| offset < best.offset_metres)
+            {
+                best = Some(WalkProgress {
+                    along_metres: along + span * t,
+                    offset_metres: offset,
+                    bearing_deg: segment_bearing(path, segment_index),
+                    projected: Coordinates {
+                        lat: at.lat + offset_north / METRES_PER_DEGREE,
+                        lon: at.lon
+                            + offset_east / (at.lat.to_radians().cos() * METRES_PER_DEGREE),
+                    },
+                    segment_index,
+                });
+            }
+        }
+        along += span;
+    }
+    best
+}
+
+/// Split the polyline at the projected point so the walked and remaining
+/// lines meet exactly under the arrow instead of jumping a vertex.
+pub fn split_walk_path(
+    path: &[Coordinates],
+    progress: &WalkProgress,
+) -> (Vec<Coordinates>, Vec<Coordinates>) {
+    if path.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let segment_index = progress.segment_index.min(path.len() - 1);
+    let mut done: Vec<Coordinates> = path[..=segment_index].to_vec();
+    done.push(progress.projected);
+    // Under a metre the walked line would be a dot — draw none of it.
+    if walk_path_length(&done) < 1.0 {
+        done.clear();
+    }
+    let mut todo = vec![progress.projected];
+    todo.extend_from_slice(&path[segment_index + 1..]);
+    (done, todo)
+}
+
+/// A freshly planned walk for navigation — consumed by the walk navigation
+/// screen, which lands separately.
+pub struct WalkPlan {
+    pub path: Arc<[Coordinates]>,
+    pub steps: Arc<[PedStep]>,
+    pub total_metres: f64,
+    pub total_minutes: f64,
+}
+
+/// Re-plan a walk from the user's live position. Deliberately bypasses the
+/// origin-keyed `pedroute` cache: the start point moves every few metres, so
+/// a hit is impossible and a stale route is worse than a fresh request.
+pub async fn reroute_walk(from: Coordinates, to: Coordinates) -> Option<WalkPlan> {
+    let result = pedroute_solve(from, to).await?;
+    Some(WalkPlan {
+        path: join_walk_parts(result.path.as_deref()?),
+        steps: result.steps,
+        total_metres: result.metres,
+        total_minutes: result.minutes,
+    })
+}
+
+/// PedRoute splits a walk at barriers into disconnected parts; navigation
+/// draws one polyline, so concatenate them in order and drop the duplicated
+/// vertices where parts meet.
+fn join_walk_parts(parts: &[Vec<Coordinates>]) -> Arc<[Coordinates]> {
+    let mut joined: Vec<Coordinates> = Vec::new();
+    for point in parts.iter().flatten() {
+        if joined
+            .last()
+            .is_none_or(|last| distance_metres(*last, *point) >= 0.5)
+        {
+            joined.push(*point);
+        }
+    }
+    Arc::from(joined)
+}
+
+/// Static plan legs embed a +2 min boarding assumption (and +3 min more on
+/// transfers), and straight-line walk times. Replace each with the live
+/// wait / real pedestrian route so displayed totals reflect "leave now"
+/// reality. All leg lookups run concurrently.
+async fn adjust(itinerary: &Itinerary) -> Vec<LegAdjust> {
+    let fetched = futures::future::join_all(itinerary.legs.iter().map(|leg| async move {
+        match leg {
+            Leg::Walk { from, to, .. } => (pedroute(*from, *to).await, None),
+            Leg::Ride { .. } => (
+                None,
+                live_wait_minutes(leg)
+                    .await
+                    .map(|minutes| (minutes, "live"))
+                    .or_else(|| {
+                        let Leg::Ride { variant, .. } = leg else {
+                            return None;
+                        };
+                        scheduled_wait(variant)
+                    }),
+            ),
+        }
+    }))
+    .await;
+    let mut ridden = false;
+    itinerary
+        .legs
+        .iter()
+        .zip(fetched)
+        .map(|(leg, (ped, wait))| match leg {
+            Leg::Walk {
+                estimated_minutes, ..
+            } => LegAdjust {
+                delta_minutes: ped
+                    .as_ref()
+                    .map(|ped| ped.minutes - f64::from(*estimated_minutes))
+                    .unwrap_or(0.0)
+                    .max(-f64::from(*estimated_minutes)) as f32,
+                wait: None,
+                walk_minutes: ped.as_ref().map(|ped| ped.minutes),
+                walk_metres: ped.as_ref().map(|ped| ped.metres),
+                walk_steps: ped
+                    .as_ref()
+                    .map(|ped| Arc::clone(&ped.steps))
+                    .filter(|steps| !steps.is_empty()),
+                walk_path: ped.and_then(|ped| ped.path),
+            },
+            Leg::Ride {
+                estimated_minutes, ..
+            } => {
+                let static_penalty = if ridden { 3.5 } else { 1.5 };
+                ridden = true;
+                LegAdjust {
+                    delta_minutes: wait
+                        .map(|(w, _)| w - static_penalty)
+                        .unwrap_or(0.0)
+                        .max(-f64::from(*estimated_minutes))
+                        as f32,
+                    wait: wait.map(|(minutes, source)| WaitEstimate {
+                        minutes,
+                        source: if source == "live" {
+                            WaitSource::Live
+                        } else {
+                            WaitSource::Scheduled
+                        },
+                    }),
+                    walk_minutes: None,
+                    walk_metres: None,
+                    walk_steps: None,
+                    walk_path: None,
+                }
+            }
+        })
+        .collect()
+}
 
 /// Load the official Hong Kong network once per app process.
 pub async fn cached_graph() -> Result<Arc<JourneyGraph>, String> {
@@ -523,6 +1520,211 @@ mod tests {
     }
 
     #[test]
+    fn pedroute_parses_altitude_and_preserves_separate_parts() {
+        // Real PedRoute points are [lon, lat, z] — the decoder must accept
+        // variable ordinates, keep disconnected parts separate and drop a
+        // malformed part whole.
+        let value = serde_json::json!({
+            "directions": [{
+                "summary": { "totalTime": 8.43, "totalLength": 505.79 }
+            }],
+            "routes": {
+                "features": [{
+                    "geometry": {
+                        "paths": [
+                            [
+                                [114.1578, 22.2870, 15.2],
+                                [114.1580, 22.2866, 15.0, 0],
+                                [114.1590, 22.2860],
+                            ],
+                            [
+                                [114.1600, 22.2855, 13.1],
+                                [114.1618, 22.2849, 12.9],
+                            ],
+                            // One truncated point invalidates its whole part.
+                            [[114.0], [114.0001, 22.2]],
+                            // Out-of-range coordinates also drop a part.
+                            [[999.0, 999.0], [114.1, 22.3]],
+                        ]
+                    }
+                }]
+            }
+        });
+        let result = parse_pedroute(value).unwrap();
+        assert_eq!(result.minutes, 8.43);
+        assert_eq!(result.metres, 505.79);
+        let parts = result.path.unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].len(), 3);
+        assert_eq!(parts[1].len(), 2);
+        assert_eq!(
+            parts[0][0],
+            Coordinates {
+                lat: 22.2870,
+                lon: 114.1578,
+            }
+        );
+        assert_eq!(
+            parts[1][1],
+            Coordinates {
+                lat: 22.2849,
+                lon: 114.1618,
+            }
+        );
+    }
+
+    #[test]
+    fn pedroute_keeps_summary_without_valid_geometry() {
+        for routes in [
+            // Whole routes block malformed.
+            serde_json::json!({ "features": [{ "geometry": { "paths": "oops" } }] }),
+            // Every part collapsed below two points.
+            serde_json::json!({ "features": [{ "geometry": { "paths": [[[114.1, 22.3]]] } }] }),
+        ] {
+            let value = serde_json::json!({
+                "directions": [{ "summary": { "totalTime": 8.43, "totalLength": 505.79 } }],
+                "routes": routes,
+            });
+            let result = parse_pedroute(value).unwrap();
+            assert_eq!(result.minutes, 8.43);
+            assert_eq!(result.metres, 505.79);
+            assert!(result.path.is_none());
+        }
+        // Missing `routes` behaves the same.
+        let value = serde_json::json!({
+            "directions": [{ "summary": { "totalTime": 8.43, "totalLength": 505.79 } }],
+        });
+        let result = parse_pedroute(value).unwrap();
+        assert_eq!(result.minutes, 8.43);
+        assert!(result.path.is_none());
+    }
+
+    #[test]
+    fn pedroute_steps_keep_chinese_instructions_and_maneuvers() {
+        let value = serde_json::json!({
+            "directions": [{
+                "summary": { "totalTime": 12.5, "totalLength": 780.0 },
+                "features": [
+                    { "attributes": { "length": 0.0, "time": 0.0, "text": "由 Location 1 出發", "maneuverType": "esriDMTDepart" } },
+                    { "attributes": { "length": 320.5, "time": 5.1, "text": "左轉，然後沿 天橋 行走", "maneuverType": "esriDMTTurnLeft" } },
+                    { "attributes": { "length": 40.0, "time": 0.7, "text": "搭乘電梯", "maneuverType": "" } },
+                    { "attributes": { "length": 419.5, "time": 6.7, "text": "到達 Location 2", "maneuverType": "esriDMTStop" } },
+                    // One malformed step must not cost the others.
+                    { "attributes": { "length": "oops" } },
+                ]
+            }],
+            "routes": {
+                "features": [{ "geometry": { "paths": [[[114.17, 22.30], [114.18, 22.31]]] } }]
+            }
+        });
+        let result = parse_pedroute(value).unwrap();
+        assert_eq!(result.minutes, 12.5);
+        assert_eq!(result.metres, 780.0);
+        let steps = result.steps;
+        assert_eq!(steps.len(), 4);
+        // PedRoute's placeholder stop names become the Chinese endpoints.
+        assert_eq!(steps[0].text, "由 起點 出發");
+        assert_eq!(steps[0].maneuver, "esriDMTDepart");
+        assert_eq!(steps[1].text, "左轉，然後沿 天橋 行走");
+        assert_eq!(steps[1].maneuver, "esriDMTTurnLeft");
+        assert_eq!(steps[1].metres, 320.5);
+        assert_eq!(steps[1].minutes, 5.1);
+        // Lifts carry no maneuver type and must survive the empty string.
+        assert_eq!(steps[2].text, "搭乘電梯");
+        assert_eq!(steps[2].maneuver, "");
+        assert_eq!(steps[3].text, "到達 目的地");
+        assert_eq!(steps[3].maneuver, "esriDMTStop");
+    }
+
+    #[test]
+    fn pedroute_steps_missing_when_directions_absent() {
+        let routes = serde_json::json!({
+            "features": [{ "geometry": { "paths": [[[114.17, 22.30], [114.18, 22.31]]] } }]
+        });
+        for value in [
+            // No `directions` block at all.
+            serde_json::json!({ "routes": routes }),
+            // `directions` present but unusable.
+            serde_json::json!({ "directions": "oops", "routes": routes }),
+            serde_json::json!({
+                "directions": [{ "summary": { "totalTime": 1.0, "totalLength": 1.0 }, "features": "oops" }],
+                "routes": routes,
+            }),
+        ] {
+            let result = parse_pedroute(value).unwrap();
+            assert!(result.path.is_some());
+            assert!(result.steps.is_empty());
+            // The real walk shape survives: length and a 75 m/min estimate.
+            assert!((result.metres - 1516.0).abs() < 5.0);
+            assert!((result.minutes - result.metres / 75.0).abs() < 0.01);
+        }
+        // Neither block usable — there is nothing left to draw.
+        assert!(parse_pedroute(serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn walk_progress_projects_along_and_splits_cleanly() {
+        // L-shaped walk: ~1030 m east, then ~1112 m north.
+        let path = [
+            Coordinates {
+                lat: 22.30,
+                lon: 114.17,
+            },
+            Coordinates {
+                lat: 22.30,
+                lon: 114.18,
+            },
+            Coordinates {
+                lat: 22.31,
+                lon: 114.18,
+            },
+        ];
+        let east = walk_path_length(&path[..2]);
+        let north = walk_path_length(&path[1..]);
+
+        // Halfway along the eastbound leg, a few metres off the line.
+        let progress = walk_progress(
+            &path,
+            Coordinates {
+                lat: 22.3001,
+                lon: 114.175,
+            },
+        )
+        .unwrap();
+        assert!((progress.along_metres - east / 2.0).abs() < 2.0);
+        assert!((progress.offset_metres - 11.1).abs() < 1.0);
+        assert!((progress.bearing_deg - 90.0).abs() < 1.0);
+        assert_eq!(progress.segment_index, 0);
+        let (done, todo) = split_walk_path(&path, &progress);
+        assert_eq!(done.len(), 2);
+        assert_eq!(done[1], progress.projected);
+        assert_eq!(todo[0], progress.projected);
+        assert_eq!(todo.len(), 3);
+
+        // On the northbound leg the bearing flips to due north.
+        let progress = walk_progress(
+            &path,
+            Coordinates {
+                lat: 22.305,
+                lon: 114.18,
+            },
+        )
+        .unwrap();
+        assert!((progress.along_metres - (east + north / 2.0)).abs() < 2.0);
+        assert!(progress.offset_metres < 0.5);
+        assert!(progress.bearing_deg < 1.0 || progress.bearing_deg > 359.0);
+        assert_eq!(progress.segment_index, 1);
+        let (done, todo) = split_walk_path(&path, &progress);
+        assert_eq!(done.len(), 3);
+        assert_eq!(todo.len(), 2);
+        assert_eq!(done.last(), todo.first());
+
+        // Standing on the start point leaves nothing walked to draw.
+        let start = walk_progress(&path, path[0]).unwrap();
+        assert!(split_walk_path(&path, &start).0.is_empty());
+    }
+
+    #[test]
     fn bundled_rail_data_connects_all_stops_and_preserves_branch_topology() {
         let network = load_rail().unwrap();
         let east = network
@@ -559,5 +1761,168 @@ mod tests {
         assert_eq!(network.routes[0].stop_ids, ["20000002", "20000001"]);
         assert_eq!(network.stops[0].coordinates, point(22.30));
         JourneyGraph::build(network).unwrap();
+    }
+
+    /// Prototype of the bundled loader: everything the offline planner needs
+    /// is already in `data/` (catalog stop sequences + rail CSVs). Prints real
+    /// itineraries — run with `--nocapture` to inspect them.
+    #[allow(dead_code)]
+    fn bundled_network() -> Network {
+        use super::super::catalog;
+        let mut network = load_rail().unwrap();
+        let mut stops = HashMap::new();
+        for route in catalog::routes() {
+            // Night and limited-time services should not be offered all day:
+            // N-prefixed buses/minibuses, names marked 通宵 (e.g. GMB 66S runs
+            // overnight but is not flagged special), and special-flag rows.
+            if route.number().starts_with('N')
+                || route.special
+                || route.origin.contains("通宵")
+                || route.destination.contains("通宵")
+            {
+                continue;
+            }
+            let operator = match route.operator {
+                catalog::Operator::Kmb => Operator::Kmb,
+                catalog::Operator::Ctb => Operator::Citybus,
+                catalog::Operator::Gmb => Operator::Gmb,
+            };
+            let Some(rows) = catalog::route_stops(
+                route.operator,
+                &route.id,
+                &route.direction,
+                route.service_type(),
+            ) else {
+                continue;
+            };
+            let stop_ids: Vec<String> = rows
+                .map(|(_, stop)| {
+                    stops
+                        .entry((operator, stop.id.clone()))
+                        .or_insert_with(|| Stop {
+                            operator,
+                            id: stop.id.clone(),
+                            name_tc: stop.name_tc.clone(),
+                            name_en: stop.name_en.clone(),
+                            coordinates: Coordinates {
+                                lat: stop.lat,
+                                lon: stop.lon,
+                            },
+                        });
+                    stop.id.clone()
+                })
+                .collect();
+            if stop_ids.len() >= 2 {
+                network.routes.push(RoutePattern {
+                    operator,
+                    route: route.number().to_owned(),
+                    variant: format!("{}/{}/{}", route.id, route.direction, route.service_type()),
+                    stop_ids,
+                });
+            }
+        }
+        network.stops.extend(stops.into_values());
+        add_tram(&mut network);
+        network
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn bundled_catalog_plans_chuk_yuen_to_heep_woh() {
+        demo(
+            // 竹園北邨桃園樓 → 蒲崗村道（中華基督教會協和書院）
+            Coordinates {
+                lat: 22.3459,
+                lon: 114.1935,
+            },
+            Coordinates {
+                lat: 22.3468,
+                lon: 114.2047,
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn bundled_catalog_plans_chuk_yuen_to_scout_centennial() {
+        demo(
+            // 竹園北邨桃園樓 → 灣仔日善街23號（香港童軍百周年紀念大樓）
+            Coordinates {
+                lat: 22.3459,
+                lon: 114.1935,
+            },
+            Coordinates {
+                lat: 22.2774,
+                lon: 114.1795,
+            },
+        )
+        .await;
+    }
+
+    async fn demo(origin: Coordinates, destination: Coordinates) {
+        eprintln!(
+            "pack: {} stops, {} patterns, {} headways",
+            pack().network().stops.len(),
+            pack().network().routes.len(),
+            pack().headways().len()
+        );
+        let options = plan(origin, destination).await;
+        assert!(!options.is_empty());
+        for (shown, option) in options.iter().enumerate() {
+            eprintln!(
+                "=== itinerary {}: {:.1} min static -> {:.1} min live+walk ===",
+                shown + 1,
+                option.itinerary.estimated_minutes,
+                option.adjusted_minutes
+            );
+            for (leg_index, leg) in option.itinerary.legs.iter().enumerate() {
+                match leg {
+                    Leg::Walk {
+                        from,
+                        to,
+                        estimated_minutes,
+                    } => eprintln!(
+                        "  walk {estimated_minutes:.1} min -> {}  ({:.4},{:.4}) -> ({:.4},{:.4})",
+                        option.adjusts[leg_index]
+                            .walk_minutes
+                            .map(|m| format!("{m:.1} min PedRoute"))
+                            .unwrap_or_else(|| "static".to_owned()),
+                        from.lat,
+                        from.lon,
+                        to.lat,
+                        to.lon
+                    ),
+                    Leg::Ride {
+                        operator,
+                        route,
+                        variant,
+                        boarding_stop,
+                        alighting_stop,
+                        stops,
+                        estimated_minutes,
+                        path,
+                    } => {
+                        eprintln!(
+                            "  {operator:?} {route} [{variant}] {stops} stops {estimated_minutes:.1} min  {} -> {}  ({} path pts, wait {}, deps {:?})",
+                            boarding_stop.name_tc,
+                            alighting_stop.name_tc,
+                            path.len(),
+                            option.adjusts[leg_index]
+                                .wait
+                                .map(|wait| format!(
+                                    "{:.1} min {}",
+                                    wait.minutes,
+                                    match wait.source {
+                                        WaitSource::Live => "live",
+                                        WaitSource::Scheduled => "sched",
+                                    }
+                                ))
+                                .unwrap_or_else(|| "static".to_owned()),
+                            departures(variant, 3),
+                        );
+                        assert_eq!(path.len(), stops + 1);
+                    }
+                }
+            }
+        }
     }
 }

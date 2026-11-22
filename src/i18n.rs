@@ -96,14 +96,14 @@ translations! {
     Stations => "車站", "Stations";
 
     AirportExpress => "機場快綫", "Airport Express";
-    TungChungLine => "東涌綫", "Tung Chung Line";
-    TuenMaLine => "屯馬綫", "Tuen Ma Line";
-    TseungKwanOLine => "將軍澳綫", "Tseung Kwan O Line";
-    TsuenWanLine => "荃灣綫", "Tsuen Wan Line";
-    IslandLine => "港島綫", "Island Line";
-    KwunTongLine => "觀塘綫", "Kwun Tong Line";
-    EastRailLine => "東鐵綫", "East Rail Line";
-    SouthIslandLine => "南港島綫", "South Island Line";
+    TungChungLine => "東涌線", "Tung Chung Line";
+    TuenMaLine => "屯馬線", "Tuen Ma Line";
+    TseungKwanOLine => "將軍澳線", "Tseung Kwan O Line";
+    TsuenWanLine => "荃灣線", "Tsuen Wan Line";
+    IslandLine => "港島線", "Island Line";
+    KwunTongLine => "觀塘線", "Kwun Tong Line";
+    EastRailLine => "東鐵線", "East Rail Line";
+    SouthIslandLine => "南港島線", "South Island Line";
     DisneylandResortLine => "迪士尼綫", "Disneyland Resort Line";
 
     StopSaved => "★ 已收藏", "★ Saved";
@@ -123,6 +123,17 @@ translations! {
     MissingLightRailStopIdColumn => "找不到輕鐵車站代碼欄位", "Missing Light Rail stop ID column";
     MissingLightRailChineseStopNameColumn => "找不到輕鐵中文站名欄位", "Missing Chinese Light Rail stop name column";
     MissingLightRailEnglishStopNameColumn => "找不到輕鐵英文站名欄位", "Missing English Light Rail stop name column";
+
+    OnboardingTagline => "香港交通，一目瞭然。", "Hong Kong transit at a glance.";
+    OnboardingSelectLanguage => "選擇語言", "Select language";
+    OnboardingNext => "繼續", "Next";
+    OnboardingSwipeTitle => "滑動切換", "Swipe between views";
+    OnboardingSwipeBody => "喺主畫面左右滑動，切換附近車站同收藏路線。", "Swipe left or right on the home screen to switch between nearby stops and favourites.";
+    OnboardingSwipeAlt => "左右滑動手勢示意圖", "Illustration of a horizontal swipe gesture";
+    OnboardingGotIt => "知道了", "Got it";
+    OnboardingDisclaimerTitle => "免責聲明", "Disclaimer";
+    OnboardingDisclaimerBody => "班次時間由營辦商提供，僅供參考，實際到站時間可能有誤差。", "Arrival times are provided by transport operators and are for reference only. Actual arrival times may vary.";
+    OnboardingStart => "開始使用", "Start using";
 }
 
 // Keep whole phrases together so each language can place arguments naturally.

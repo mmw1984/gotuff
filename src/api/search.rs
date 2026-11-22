@@ -8,7 +8,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use futures_timer::Delay;
 use serde::Deserialize;
 
-use super::{catalog, ctb, get_response_with, kmb, mtr};
+use super::{catalog, ctb, get_response_with, kmb, mtr, rail_data};
 
 const CATALOG: &str = "https://data.hkbus.app/routeFareList.min.json";
 const CATALOG_MIRROR: &str = "https://hkbus.github.io/hk-bus-crawling/routeFareList.min.json";
@@ -73,9 +73,115 @@ pub fn bundled_index() -> Arc<[SearchRoute]> {
                     region: (row.operator == catalog::Operator::Gmb).then(|| row.region.clone()),
                 }
             })
+            .chain(rail_tram_rows())
             .collect()
     });
     Arc::clone(&ROUTES)
+}
+
+/// MTR, Light Rail and Tram routes synthesized from bundled rail data so they
+/// are searchable offline and merged into the fetched catalog snapshot.
+fn rail_tram_rows() -> Vec<SearchRoute> {
+    let rail_row = |operator: &'static str,
+                    colour: &'static str,
+                    route: &str,
+                    origin: &str,
+                    destination: &str,
+                    origin_en: &str,
+                    destination_en: &str,
+                    direction: &str| SearchRoute {
+        route: route.to_owned(),
+        operator,
+        operator_colour: colour,
+        origin: origin.to_owned(),
+        destination: destination.to_owned(),
+        origin_en: origin_en.to_owned(),
+        destination_en: destination_en.to_owned(),
+        joint_operator: None,
+        joint_operator_colour: None,
+        joint_direction: None,
+        direction: direction.to_owned(),
+        service_type: String::new(),
+        route_id: None,
+        region: None,
+    };
+    let mut rows = Vec::new();
+    for line in rail_data::MTR_LINES {
+        let station = |code: &str| {
+            rail_data::mtr_station(code)
+                .map(|station| (station.name_zh, station.name_en))
+                .unwrap_or(("", ""))
+        };
+        let (origin, origin_en) = line
+            .stations
+            .first()
+            .map(|code| station(code))
+            .unwrap_or_default();
+        let (destination, destination_en) = line
+            .stations
+            .last()
+            .map(|code| station(code))
+            .unwrap_or_default();
+        rows.push(rail_row(
+            "MTR",
+            line.colour,
+            line.code,
+            origin,
+            destination,
+            origin_en,
+            destination_en,
+            "DT",
+        ));
+        // One row per branch so branch termini (落馬洲, 康城, …) also match.
+        for branch in line.branches {
+            let (term, term_en) = branch
+                .stations
+                .last()
+                .map(|code| station(code))
+                .unwrap_or_default();
+            rows.push(rail_row(
+                "MTR",
+                line.colour,
+                line.code,
+                origin,
+                term,
+                origin_en,
+                term_en,
+                "DT",
+            ));
+        }
+    }
+    for route in rail_data::LIGHT_RAIL_ROUTES {
+        let terminus = |direction: u8| {
+            rail_data::light_rail_stops_on_route(route.route, direction)
+                .last()
+                .map(|stop| (stop.name_zh, stop.name_en))
+                .unwrap_or_default()
+        };
+        let (origin, origin_en) = terminus(1);
+        let (destination, destination_en) = terminus(2);
+        rows.push(rail_row(
+            "LRT",
+            "#D3A809",
+            route.route,
+            origin,
+            destination,
+            origin_en,
+            destination_en,
+            "1",
+        ));
+    }
+    rows.push(rail_row(
+        "TRAM",
+        "#005a33",
+        "TRAM",
+        "電車",
+        "叮叮",
+        "Hong Kong Tramways",
+        "Ding Ding",
+        "E",
+    ));
+    rows
 }
 
 /// Load the route index once per app process. Calls share the same in-flight
@@ -117,7 +223,19 @@ fn cached_index() -> Option<Arc<[SearchRoute]>> {
 }
 
 async fn update_index() -> Result<Arc<[SearchRoute]>, String> {
-    let snapshot: Arc<[SearchRoute]> = fetch_routes().await?.into();
+    let mut routes = fetch_routes().await?;
+    // Keep synthesized rail rows for anything the catalog lacks (e.g. tram),
+    // without duplicating MTR/LRT rows the catalog already provides.
+    let existing: HashSet<(String, String)> = routes
+        .iter()
+        .map(|row| (row.operator.to_owned(), row.route.clone()))
+        .collect();
+    routes.extend(
+        rail_tram_rows()
+            .into_iter()
+            .filter(|row| !existing.contains(&(row.operator.to_owned(), row.route.clone()))),
+    );
+    let snapshot: Arc<[SearchRoute]> = routes.into();
     *INDEX.lock().unwrap() = Some(Arc::clone(&snapshot));
     Ok(snapshot)
 }
@@ -575,7 +693,7 @@ mod tests {
         let mtr = search_routes(&routes, "tcl")[0];
         assert_eq!(mtr.operator, "MTR");
         assert_eq!(mtr.operator_colour, mtr::line_colour("TCL"));
-        assert_eq!(search_routes(&routes, "東涌綫"), vec![mtr]);
+        assert_eq!(search_routes(&routes, "東涌線"), vec![mtr]);
         assert_eq!(search_routes(&routes, "614p")[0].operator, "LRT");
         assert_eq!(search_routes(&routes, "a31")[0].operator, "LWB");
     }

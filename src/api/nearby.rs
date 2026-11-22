@@ -4,8 +4,8 @@ use futures::{stream, FutureExt, StreamExt};
 use serde::Deserialize;
 
 use super::{
-    catalog, ctb, deserialize_string, get_json, gmb, lrt, minutes_until, mtr, rail_data,
-    DataResponse,
+    catalog, ctb, deserialize_string, get_json, gmb, lrt, minutes_until, mtr, rail_data, schedule,
+    tram, DataResponse,
 };
 
 const KMB: &str = "https://data.etabus.gov.hk/v1/transport/kmb";
@@ -40,6 +40,10 @@ pub enum DepartureKind {
         platform: String,
         destination: String,
     },
+    Tram {
+        stop_code: String,
+        direction: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +54,9 @@ pub struct NearbyDeparture {
     pub destination: String,
     pub stop_name: String,
     pub minutes: Option<i64>,
+    /// True when `minutes` came from the timetable pack rather than a live
+    /// feed — the card shows it dimmed without the live pulse.
+    pub scheduled: bool,
     pub distance_m: f64,
 }
 
@@ -192,6 +199,12 @@ pub fn group_departures(rows: Vec<NearbyDeparture>) -> Vec<NearbyDeparture> {
                 direction.clone(),
                 String::new(),
             ),
+            DepartureKind::Tram { direction, .. } => (
+                "TRAM".into(),
+                "電車".to_owned(),
+                direction.clone(),
+                String::new(),
+            ),
         };
         match grouped.get_mut(&key) {
             Some(previous) => {
@@ -239,6 +252,7 @@ fn bus_rows(stop: &NearbyStop, distance_m: f64, etas: Vec<StopEta>) -> Vec<Nearb
             destination: eta.dest_tc,
             stop_name: stop.name_tc.clone(),
             minutes: minutes_until(eta.eta.as_deref()),
+            scheduled: false,
             distance_m,
         })
         .collect()
@@ -266,8 +280,13 @@ fn combine(
     }
 }
 
-async fn buses(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture>, String> {
-    let selected = catalog::nearby(catalog::Operator::Kmb, lat, lon, radius_m, 8);
+async fn buses(
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    stop_limit: usize,
+) -> Result<Vec<NearbyDeparture>, String> {
+    let selected = catalog::nearby(catalog::Operator::Kmb, lat, lon, radius_m, stop_limit);
     if selected.is_empty() {
         return Ok(Vec::new());
     }
@@ -320,6 +339,7 @@ fn train_rows(
                     .unwrap_or_else(|| train.dest.clone()),
                 stop_name: station.chinese.clone(),
                 minutes: train.minutes(),
+                scheduled: false,
                 distance_m,
             })
         })
@@ -363,6 +383,9 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
 
 const ETA_CONCURRENCY: usize = 6;
 const OPERATOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// Stops per operator covered by the bundled route scan and live ETA
+/// fetches. Fixed for the session so the card set never shifts mid-scroll.
+pub const NEARBY_STOP_LIMIT: usize = 8;
 
 struct Service {
     route: String,
@@ -392,6 +415,7 @@ fn ctb_rows(
                 destination: eta.dest_tc.unwrap_or_default(),
                 stop_name: stop.name_tc.clone(),
                 minutes: minutes_until(eta.eta.as_deref()),
+                scheduled: false,
                 distance_m,
             })
         })
@@ -422,10 +446,11 @@ fn gmb_rows(
                     region: service.region.clone(),
                 },
                 route: service.route.clone(),
-                colour: "#198e45".into(),
+                colour: "#34C759".into(),
                 destination: service.destination.clone(),
                 stop_name: stop.name_tc.clone(),
                 minutes,
+                scheduled: false,
                 distance_m,
             })
         })
@@ -436,11 +461,39 @@ async fn minibus_departures(
     lat: f64,
     lon: f64,
     radius_m: f64,
+    stop_limit: usize,
 ) -> Result<Vec<NearbyDeparture>, String> {
-    let selected = catalog::nearby(catalog::Operator::Gmb, lat, lon, radius_m, 8);
+    let selected = catalog::nearby(catalog::Operator::Gmb, lat, lon, radius_m, stop_limit);
     if selected.is_empty() {
         return Ok(Vec::new());
     }
+    // Routes the timetable pack does not cover cannot be time-filtered —
+    // fetch their published windows once per session so the next refresh
+    // can apply the same service-window rule.
+    let missing: Vec<(String, String)> = selected
+        .iter()
+        .flat_map(|(_, _, services)| services.iter())
+        .map(|&id| {
+            let row = &catalog::routes()[id];
+            (row.region.clone(), row.number().to_owned())
+        })
+        .filter(|(region, route)| {
+            !region.is_empty()
+                && !schedule::gmb_pack_known(region, route)
+                && !schedule::gmb_cached(region, route)
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .take(8)
+        .collect();
+    stream::iter(missing.into_iter().map(|(region, route)| async move {
+        if let Ok(seqs) = gmb::headways(&region, &route).await {
+            schedule::record_gmb_headways(&region, &route, &seqs);
+        }
+    }))
+    .buffer_unordered(3)
+    .collect::<Vec<_>>()
+    .await;
     let results = stream::iter(
         selected
             .into_iter()
@@ -477,9 +530,10 @@ async fn citybus_departures(
     lat: f64,
     lon: f64,
     radius_m: f64,
+    stop_limit: usize,
     fetch: impl AsyncFn(&str, &str) -> Result<Vec<ctb::Eta>, String>,
 ) -> Result<Vec<NearbyDeparture>, String> {
-    let selected = catalog::nearby(catalog::Operator::Ctb, lat, lon, radius_m, 8);
+    let selected = catalog::nearby(catalog::Operator::Ctb, lat, lon, radius_m, stop_limit);
     if selected.is_empty() {
         return Ok(Vec::new());
     }
@@ -555,13 +609,19 @@ fn lrt_rows(
                     destination: route.dest_ch,
                     stop_name: station.chinese.clone(),
                     minutes: lrt::arrival_minutes(&route.time_ch),
+                    scheduled: false,
                     distance_m,
                 })
         })
         .collect()
 }
 
-async fn light_rail(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture>, String> {
+async fn light_rail(
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    stop_limit: usize,
+) -> Result<Vec<NearbyDeparture>, String> {
     let stations = lrt::stations()?;
     let mut selected: Vec<_> = stations
         .iter()
@@ -571,7 +631,7 @@ async fn light_rail(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDepar
         })
         .collect();
     selected.sort_by(|a, b| a.1.total_cmp(&b.1));
-    selected.truncate(8);
+    selected.truncate(stop_limit);
     if selected.is_empty() {
         return Ok(Vec::new());
     }
@@ -588,7 +648,86 @@ async fn light_rail(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDepar
     combine(results)
 }
 
+/// Tram rows behave like MTR rows: one row per direction at the nearest
+/// stop, showing the next departure's terminus and ETA.
+async fn trams(
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    stop_limit: usize,
+) -> Result<Vec<NearbyDeparture>, String> {
+    let stops = tram::stops().await?;
+    let mut selected: Vec<_> = stops
+        .iter()
+        .map(|stop| (stop, haversine_distance(lat, lon, stop.lat, stop.lon)))
+        .filter(|(_, distance)| *distance <= radius_m)
+        .collect();
+    selected.sort_by(|a, b| a.1.total_cmp(&b.1));
+    selected.truncate(stop_limit);
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    type TramResult = Result<(String, tram::Direction, String, f64, Vec<tram::Departure>), String>;
+    let results: Vec<TramResult> =
+        stream::iter(selected.into_iter().flat_map(|(stop, distance)| {
+            tram::stop_directions(&stop.code)
+                .iter()
+                .map(move |direction| {
+                    let code = stop.code.clone();
+                    let name = stop.name_tc.clone();
+                    async move {
+                        let rows = tram::upcoming_departures(&code, *direction).await?;
+                        Ok((code, *direction, name, distance, rows))
+                    }
+                })
+                .collect::<Vec<_>>()
+        }))
+        .buffer_unordered(ETA_CONCURRENCY)
+        .collect()
+        .await;
+    let mut rows = Vec::new();
+    for result in results {
+        let Ok((code, direction, name, distance, departures)) = result else {
+            continue;
+        };
+        let Some(next) = departures.iter().min_by_key(|row| row.minutes_until) else {
+            continue;
+        };
+        rows.push(NearbyDeparture {
+            kind: DepartureKind::Tram {
+                stop_code: code,
+                direction: direction.as_str().to_owned(),
+            },
+            route: "電車".into(),
+            colour: TRAM_COLOUR.into(),
+            destination: next.destination_tc.clone(),
+            stop_name: name,
+            minutes: Some(next.minutes_until.max(0)),
+            scheduled: false,
+            distance_m: distance,
+        });
+    }
+    Ok(rows)
+}
+
+const TRAM_COLOUR: &str = "#005a33";
+
+#[cfg(test)]
 pub fn bundled_departures(lat: f64, lon: f64, radius: f64) -> Vec<NearbyDeparture> {
+    bundled_departures_within(lat, lon, radius, NEARBY_STOP_LIMIT)
+}
+
+/// Nearby catalog rows within `radius`, covering up to `stop_limit` stops
+/// per operator. Each catalog route-variant first passes the timetable
+/// window check from [`schedule`] — the Wheels rule that keeps night and
+/// special departures off the daytime homescreen — and carries a scheduled
+/// ETA so the card never waits on live feeds to show a time.
+pub fn bundled_departures_within(
+    lat: f64,
+    lon: f64,
+    radius: f64,
+    stop_limit: usize,
+) -> Vec<NearbyDeparture> {
     if !valid_location(lat, lon, radius) {
         return Vec::new();
     }
@@ -598,9 +737,18 @@ pub fn bundled_departures(lat: f64, lon: f64, radius: f64) -> Vec<NearbyDepartur
         catalog::Operator::Ctb,
         catalog::Operator::Gmb,
     ] {
-        for (stop, distance_m, services) in catalog::nearby(operator, lat, lon, radius, 8) {
+        for (stop, distance_m, services) in catalog::nearby(operator, lat, lon, radius, stop_limit)
+        {
             for &service in services {
                 let route = &catalog::routes()[service];
+                let (minutes, scheduled) = match schedule::service_window(route, &stop.id) {
+                    schedule::ServiceWindow::Inactive => continue,
+                    schedule::ServiceWindow::Active { next_secs } => (
+                        next_secs.map(|secs| ((secs.max(0) as f64) / 60.0).round() as i64),
+                        true,
+                    ),
+                    schedule::ServiceWindow::Unknown => (None, false),
+                };
                 let (kind, colour) = match operator {
                     catalog::Operator::Kmb => (
                         DepartureKind::Kmb {
@@ -626,7 +774,7 @@ pub fn bundled_departures(lat: f64, lon: f64, radius: f64) -> Vec<NearbyDepartur
                             route_seq: route.direction.clone(),
                             region: route.region.clone(),
                         },
-                        "#198e45",
+                        "#34C759",
                     ),
                 };
                 rows.push(NearbyDeparture {
@@ -635,33 +783,51 @@ pub fn bundled_departures(lat: f64, lon: f64, radius: f64) -> Vec<NearbyDepartur
                     colour: colour.to_owned(),
                     destination: route.destination.clone(),
                     stop_name: stop.name_tc.clone(),
-                    minutes: None,
+                    minutes,
+                    scheduled,
                     distance_m,
                 });
             }
         }
     }
-    for (station, distance_m) in rail_data::nearest_mtr_stations(lat, lon, 8) {
+    for (station, distance_m) in rail_data::nearest_mtr_stations(lat, lon, stop_limit) {
         if distance_m > radius {
             continue;
         }
         for &line_code in station.lines {
-            rows.push(NearbyDeparture {
-                kind: DepartureKind::Mtr {
-                    line_code: line_code.to_owned(),
-                    station_code: station.code.to_owned(),
-                    direction: "UP".to_owned(),
-                },
-                route: line_code.to_owned(),
-                colour: mtr::line_colour(line_code).to_owned(),
-                destination: mtr::line_name(line_code).to_owned(),
-                stop_name: station.name_zh.to_owned(),
-                minutes: None,
-                distance_m,
-            });
+            let line = rail_data::mtr_line(line_code);
+            let terminus = |last: bool| {
+                line.and_then(|line| {
+                    let station = if last {
+                        line.stations.last()
+                    } else {
+                        line.stations.first()
+                    };
+                    station.and_then(|code| {
+                        rail_data::mtr_station(code).map(|station| station.name_zh)
+                    })
+                })
+                .unwrap_or_else(|| mtr::line_name(line_code))
+            };
+            for (direction, destination) in [("UP", terminus(false)), ("DOWN", terminus(true))] {
+                rows.push(NearbyDeparture {
+                    kind: DepartureKind::Mtr {
+                        line_code: line_code.to_owned(),
+                        station_code: station.code.to_owned(),
+                        direction: direction.to_owned(),
+                    },
+                    route: line_code.to_owned(),
+                    colour: mtr::line_colour(line_code).to_owned(),
+                    destination: destination.to_owned(),
+                    stop_name: station.name_zh.to_owned(),
+                    minutes: None,
+                    scheduled: false,
+                    distance_m,
+                });
+            }
         }
     }
-    for (station, distance_m) in rail_data::nearest_light_rail_stops(lat, lon, 8) {
+    for (station, distance_m) in rail_data::nearest_light_rail_stops(lat, lon, stop_limit) {
         if distance_m > radius {
             continue;
         }
@@ -678,6 +844,7 @@ pub fn bundled_departures(lat: f64, lon: f64, radius: f64) -> Vec<NearbyDepartur
                 destination: station.name_zh.to_owned(),
                 stop_name: station.name_zh.to_owned(),
                 minutes: None,
+                scheduled: false,
                 distance_m,
             });
         }
@@ -685,45 +852,384 @@ pub fn bundled_departures(lat: f64, lon: f64, radius: f64) -> Vec<NearbyDepartur
     group_departures(rows)
 }
 
+/// One direction page inside a [`NearbyRow`]: for joint (cross-harbour)
+/// services the KMB and CTB legs of the same physical direction are merged,
+/// so `kinds` can hold both operators' identifiers. Wheels shows the
+/// nearest stop of each direction, so the page tracks its stop's canonical
+/// id and distance to let a nearer stop replace a further one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NearbyPage {
+    pub kinds: Vec<DepartureKind>,
+    pub destination: String,
+    pub stop_name: String,
+    pub minutes: Option<i64>,
+    /// True while `minutes` still comes from the timetable fallback rather
+    /// than a live ETA — rendered dimmed and without the pulse icon.
+    pub scheduled: bool,
+    pub stop: String,
+    pub stop_distance: f64,
+}
+
+/// A swipeable nearby row: one route/variant at one stop with a horizontal
+/// page per direction, matching the reference app's `RouteCard` pager.
+#[derive(Clone, Debug)]
+pub struct NearbyRow {
+    pub route: String,
+    pub colour: String,
+    pub joint_colour: Option<String>,
+    pub stop_name: String,
+    pub distance_m: f64,
+    pub pages: Vec<NearbyPage>,
+}
+
+type JointMap = std::collections::HashMap<(String, String, String), String>;
+
+fn joint_directions() -> &'static JointMap {
+    static MAP: std::sync::LazyLock<JointMap> = std::sync::LazyLock::new(|| {
+        catalog::routes()
+            .iter()
+            .filter(|row| !row.joint_direction.is_empty())
+            .map(|row| {
+                let operator = match row.operator {
+                    catalog::Operator::Kmb => "KMB",
+                    catalog::Operator::Ctb => "CTB",
+                    catalog::Operator::Gmb => "GMB",
+                };
+                (
+                    (operator.to_owned(), row.id.clone(), row.direction.clone()),
+                    row.joint_direction.clone(),
+                )
+            })
+            .collect()
+    });
+    &MAP
+}
+
+/// Group flat departures into swipeable rows. Mirroring Wheels'
+/// `get_homescreen_routes`, a row is one *route* — not one route at one
+/// stop — so a route serving several nearby stops still renders a single
+/// card. Each direction page shows that direction's nearest stop; the KMB
+/// and CTB legs of a joint route fold into the same page through the
+/// canonical (KMB) direction codes.
+pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
+    let joints = joint_directions();
+    // A CTB route with a KMB counterpart joins the shared "BUS" group;
+    // standalone CTB routes keep their own group so e.g. CTB "2" never
+    // merges with the unrelated KMB "2".
+    let joint_ctb: std::collections::HashSet<&String> = joints
+        .keys()
+        .filter(|(operator, _, _)| operator == "CTB")
+        .map(|(_, route, _)| route)
+        .collect();
+    let mut out: Vec<NearbyRow> = Vec::new();
+    let mut index = std::collections::HashMap::<(&'static str, String), usize>::new();
+    let mut page_keys = std::collections::HashMap::<(usize, String), usize>::new();
+    for row in rows {
+        // KMB and Citybus use different ids for the same physical stop —
+        // KMB alone mints several ids for one point — so canonical ids keep
+        // both operators' departures on the same page.
+        let alias_stop = |stop_id: &String| -> String {
+            let id = crate::api::catalog::joint_stop_alias()
+                .get(stop_id)
+                .map_or(stop_id.as_str(), String::as_str);
+            crate::api::catalog::stop_cluster()
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.to_owned())
+        };
+        let (row_key, page_key, canonical_stop) = match &row.kind {
+            DepartureKind::Kmb {
+                stop_id,
+                route,
+                bound,
+                ..
+            } => (("BUS", route.clone()), bound.clone(), alias_stop(stop_id)),
+            DepartureKind::Ctb {
+                stop_id,
+                route,
+                direction,
+            } => {
+                let canonical = joints
+                    .get(&("CTB".to_owned(), route.clone(), direction.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| direction.clone());
+                (
+                    (
+                        if joint_ctb.contains(route) {
+                            "BUS"
+                        } else {
+                            "CTB"
+                        },
+                        route.clone(),
+                    ),
+                    canonical,
+                    alias_stop(stop_id),
+                )
+            }
+            DepartureKind::Gmb {
+                stop_id, route_seq, ..
+            } => (
+                ("GMB", row.route.clone()),
+                route_seq.clone(),
+                stop_id.clone(),
+            ),
+            DepartureKind::Mtr {
+                line_code,
+                station_code,
+                direction,
+            } => (
+                ("MTR", line_code.clone()),
+                direction.clone(),
+                station_code.clone(),
+            ),
+            DepartureKind::Lrt {
+                station_id,
+                route,
+                destination,
+                ..
+            } => (
+                ("LRT", route.clone()),
+                destination.clone(),
+                station_id.clone(),
+            ),
+            DepartureKind::Tram {
+                stop_code,
+                direction,
+            } => (
+                ("TRAM", String::new()),
+                direction.clone(),
+                stop_code.clone(),
+            ),
+        };
+        let row_index = *index.entry(row_key).or_insert_with(|| {
+            out.push(NearbyRow {
+                route: row.route.clone(),
+                colour: row.colour.clone(),
+                joint_colour: None,
+                stop_name: row.stop_name.clone(),
+                distance_m: row.distance_m,
+                pages: Vec::new(),
+            });
+            out.len() - 1
+        });
+        // Live ETA payloads sometimes omit the destination — fall back to
+        // the catalog terminus so the card never renders a bare arrow.
+        let row_destination = if row.destination.is_empty() {
+            match &row.kind {
+                DepartureKind::Kmb { route, bound, .. } => {
+                    crate::api::catalog::direction_destination(
+                        crate::api::catalog::Operator::Kmb,
+                        route,
+                        bound,
+                    )
+                    .unwrap_or_default()
+                    .to_owned()
+                }
+                DepartureKind::Ctb {
+                    route, direction, ..
+                } => crate::api::catalog::direction_destination(
+                    crate::api::catalog::Operator::Ctb,
+                    route,
+                    direction,
+                )
+                .unwrap_or_default()
+                .to_owned(),
+                _ => row.destination.clone(),
+            }
+        } else {
+            row.destination.clone()
+        };
+        let entry = &mut out[row_index];
+        if row.distance_m < entry.distance_m {
+            entry.distance_m = row.distance_m;
+            entry.stop_name = row.stop_name.clone();
+        }
+        let page_index = *page_keys.entry((row_index, page_key)).or_insert_with(|| {
+            entry.pages.push(NearbyPage {
+                kinds: Vec::new(),
+                destination: row_destination.clone(),
+                stop_name: row.stop_name.clone(),
+                minutes: None,
+                scheduled: false,
+                stop: canonical_stop.clone(),
+                stop_distance: row.distance_m,
+            });
+            entry.pages.len() - 1
+        });
+        let page = &mut entry.pages[page_index];
+        if page.stop != canonical_stop {
+            // A further stop in the same direction stays off the card —
+            // Wheels' direction object carries only the nearest stop.
+            if row.distance_m >= page.stop_distance {
+                continue;
+            }
+            page.stop = canonical_stop;
+            page.stop_distance = row.distance_m;
+            page.stop_name = row.stop_name.clone();
+            page.destination = row_destination.clone();
+            page.minutes = row.minutes;
+            page.scheduled = row.scheduled;
+            page.kinds.clear();
+            page.kinds.push(row.kind.clone());
+            continue;
+        }
+        // Regular-service KMB variants sort first so a page tap opens the
+        // main service rather than a special working.
+        let insert_at = match &row.kind {
+            DepartureKind::Kmb { service_type, .. } if service_type == "1" => 0,
+            DepartureKind::Kmb { .. } => page
+                .kinds
+                .iter()
+                .position(|kind| {
+                    !matches!(kind, DepartureKind::Kmb { service_type, .. } if service_type == "1")
+                })
+                .unwrap_or(page.kinds.len()),
+            _ => page.kinds.len(),
+        };
+        if !page.kinds.contains(&row.kind) {
+            page.kinds.insert(insert_at, row.kind.clone());
+        }
+        if minute_key(row.minutes) < minute_key(page.minutes) {
+            page.minutes = row.minutes;
+            page.scheduled = row.scheduled;
+        }
+        // The page label is the canonical direction name — the regular
+        // service's terminus — not whichever special working happens to
+        // depart first (Wheels' direction_name behaves the same way).
+        let canonical_label = match &row.kind {
+            DepartureKind::Kmb { service_type, .. } => service_type == "1",
+            _ => false,
+        };
+        if !row_destination.is_empty() && (page.destination.is_empty() || canonical_label) {
+            page.destination = row_destination.clone();
+        }
+        if matches!(row.kind, DepartureKind::Kmb { .. }) {
+            entry.colour = row.colour.clone();
+        }
+    }
+    for row in &mut out {
+        // Wheels lists inbound before outbound on route cards.
+        let is_bus = row
+            .pages
+            .iter()
+            .flat_map(|page| page.kinds.iter())
+            .any(|kind| matches!(kind, DepartureKind::Kmb { .. } | DepartureKind::Ctb { .. }));
+        if is_bus {
+            row.pages.sort_by_key(|page| {
+                page.kinds
+                    .first()
+                    .map(|kind| match kind {
+                        DepartureKind::Kmb { bound, .. } => bound != "I",
+                        // Citybus direction letters live in CTB space — a
+                        // CTB "O" leg can be the joint route's "I" page.
+                        DepartureKind::Ctb {
+                            route, direction, ..
+                        } => {
+                            joints
+                                .get(&("CTB".to_owned(), route.clone(), direction.clone()))
+                                .map_or(direction.as_str(), String::as_str)
+                                != "I"
+                        }
+                        _ => true,
+                    })
+                    .unwrap_or(true)
+            });
+        }
+        // A route is joint whenever the catalogue says it is — not only when
+        // both operators' departures happen to be present on the page (the
+        // partner's ETAs may not have landed yet, which would flip the number
+        // back to a single colour until they do).
+        let joint = row.pages.iter().any(|page| {
+            page.kinds
+                .iter()
+                .any(|kind| matches!(kind, DepartureKind::Kmb { .. }))
+                && page
+                    .kinds
+                    .iter()
+                    .any(|kind| matches!(kind, DepartureKind::Ctb { .. }))
+        }) || (row.pages.iter().any(|page| {
+            page.kinds
+                .iter()
+                .any(|kind| matches!(kind, DepartureKind::Kmb { .. } | DepartureKind::Ctb { .. }))
+        }) && joints.keys().any(|(_, route, _)| route == &row.route));
+        if joint {
+            row.joint_colour = Some("#e8b500".to_owned());
+        }
+    }
+    out
+}
+
 pub fn with_live_departures(
     bundled: &[NearbyDeparture],
     batches: &[Vec<NearbyDeparture>],
 ) -> Vec<NearbyDeparture> {
-    let live = batches.iter().flatten();
-    let live_kinds: std::collections::BTreeSet<_> = live.clone().map(|row| &row.kind).collect();
+    // A live row whose feed returned no prediction keeps the timetable
+    // fallback — "no live ETA" is not "no service", and a scheduled time
+    // beats a bare dash until the feed says otherwise.
+    let scheduled: std::collections::BTreeMap<_, _> = bundled
+        .iter()
+        .filter(|row| row.minutes.is_some() && row.scheduled)
+        .map(|row| (row.kind.clone(), row.minutes))
+        .collect();
+    let mut live: Vec<NearbyDeparture> = batches.iter().flatten().cloned().collect();
+    for row in &mut live {
+        if row.minutes.is_none() {
+            if let Some(&minutes) = scheduled.get(&row.kind) {
+                row.minutes = minutes;
+                row.scheduled = true;
+            }
+        }
+    }
+    let live_kinds: std::collections::BTreeSet<_> =
+        live.iter().map(|row| row.kind.clone()).collect();
     let live_lrt: std::collections::BTreeSet<_> = live
-        .clone()
+        .iter()
         .filter_map(|row| match &row.kind {
             DepartureKind::Lrt {
                 station_id, route, ..
-            } => Some((station_id, route)),
+            } => Some((station_id.clone(), route.clone())),
             _ => None,
         })
         .collect();
     let missing = bundled.iter().filter(|row| match &row.kind {
         DepartureKind::Lrt {
             station_id, route, ..
-        } => !live_lrt.contains(&(station_id, route)),
+        } => !live_lrt.contains(&(station_id.clone(), route.clone())),
         _ => !live_kinds.contains(&row.kind),
     });
-    group_departures(live.chain(missing).cloned().collect())
+    group_departures(live.into_iter().chain(missing.cloned()).collect())
 }
 
+#[cfg(test)]
 pub async fn nearby_departures(
     lat: f64,
     lon: f64,
     radius_m: f64,
+    publish: impl FnMut(usize, Vec<NearbyDeparture>),
+) -> Result<(), String> {
+    nearby_departures_within(lat, lon, radius_m, NEARBY_STOP_LIMIT, publish).await
+}
+
+/// Live nearby ETA batches for up to `stop_limit` stops per operator —
+/// wider coverage when the sheet is expanded, like Wheels'
+/// `expand_eta_coverage`.
+pub async fn nearby_departures_within(
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    stop_limit: usize,
     mut publish: impl FnMut(usize, Vec<NearbyDeparture>),
 ) -> Result<(), String> {
     if !valid_location(lat, lon, radius_m) {
         return Err("Invalid location or radius".into());
     }
     let operators = [
-        operator_timeout("KMB", buses(lat, lon, radius_m)).boxed_local(),
+        operator_timeout("KMB", buses(lat, lon, radius_m, stop_limit)).boxed_local(),
         operator_timeout("MTR", trains(lat, lon, radius_m)).boxed_local(),
-        citybus_departures(lat, lon, radius_m, ctb::etas).boxed_local(),
-        operator_timeout("GMB", minibus_departures(lat, lon, radius_m)).boxed_local(),
-        operator_timeout("LRT", light_rail(lat, lon, radius_m)).boxed_local(),
+        citybus_departures(lat, lon, radius_m, stop_limit, ctb::etas).boxed_local(),
+        operator_timeout("GMB", minibus_departures(lat, lon, radius_m, stop_limit)).boxed_local(),
+        operator_timeout("LRT", light_rail(lat, lon, radius_m, stop_limit)).boxed_local(),
+        operator_timeout("TRAM", trams(lat, lon, radius_m, stop_limit)).boxed_local(),
     ];
     let mut pending = operators
         .into_iter()
@@ -750,7 +1256,7 @@ mod tests {
             Ok(Vec::new())
         };
         let (lat, lon, radius) = (22.2976, 114.1722, 500.0);
-        futures::executor::block_on(citybus_departures(lat, lon, radius, fetch)).unwrap();
+        futures::executor::block_on(citybus_departures(lat, lon, radius, 8, fetch)).unwrap();
         let expected = catalog::nearby(catalog::Operator::Ctb, lat, lon, radius, 8)
             .into_iter()
             .flat_map(|(stop, _, services)| {
@@ -777,10 +1283,31 @@ mod tests {
             .any(|row| matches!(row.kind, DepartureKind::Gmb { .. })));
         assert!(rows
             .iter()
-            .all(|row| row.distance_m <= 500.0 && row.minutes.is_none()));
+            .all(|row| row.distance_m <= 500.0 && (row.minutes.is_none() || row.scheduled)));
+
+        // A joint route's KMB and Citybus legs at the same physical stop
+        // collapse into one card even though the operators use different
+        // stop ids.
+        let grouped = into_rows(bundled_departures(22.2847, 114.1565, 200.0));
+        let joint_101 = grouped
+            .iter()
+            .filter(|row| row.route == "101")
+            .flat_map(|row| row.pages.iter())
+            .filter(|page| {
+                page.kinds
+                    .iter()
+                    .any(|kind| matches!(kind, DepartureKind::Kmb { .. }))
+                    && page
+                        .kinds
+                        .iter()
+                        .any(|kind| matches!(kind, DepartureKind::Ctb { .. }))
+            })
+            .count();
+        assert!(joint_101 > 0, "{grouped:#?}");
 
         let mut live = rows[0].clone();
         live.minutes = Some(3);
+        live.scheduled = false;
         let merged = with_live_departures(&rows, &[vec![live.clone()]]);
         assert_eq!(merged.len(), rows.len());
         assert_eq!(
@@ -791,7 +1318,43 @@ mod tests {
                 .minutes,
             live.minutes,
         );
-        assert_eq!(merged.iter().filter(|row| row.minutes.is_some()).count(), 1);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|row| row.minutes.is_some() && !row.scheduled)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn live_row_without_prediction_keeps_timetable_minutes() {
+        let mut bundled = rows(100.0);
+        let live_kind = bundled[0].kind.clone();
+        bundled[0].minutes = Some(12);
+        bundled[0].scheduled = true;
+        let mut live = bundled[0].clone();
+        live.minutes = None;
+        live.scheduled = false;
+        let merged = with_live_departures(&bundled, &[vec![live]]);
+        let row = merged.iter().find(|row| row.kind == live_kind).unwrap();
+        assert_eq!(row.minutes, Some(12));
+        assert!(row.scheduled);
+    }
+
+    #[test]
+    fn live_row_with_prediction_overrides_timetable_minutes() {
+        let mut bundled = rows(100.0);
+        let live_kind = bundled[0].kind.clone();
+        bundled[0].minutes = Some(12);
+        bundled[0].scheduled = true;
+        let mut live = bundled[0].clone();
+        live.minutes = Some(4);
+        live.scheduled = false;
+        let merged = with_live_departures(&bundled, &[vec![live]]);
+        let row = merged.iter().find(|row| row.kind == live_kind).unwrap();
+        assert_eq!(row.minutes, Some(4));
+        assert!(!row.scheduled);
     }
 
     fn citybus_rows(distance: f64) -> Vec<NearbyDeparture> {

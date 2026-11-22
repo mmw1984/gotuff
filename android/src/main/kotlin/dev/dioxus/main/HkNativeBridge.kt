@@ -36,6 +36,11 @@ class HkNativeBridge private constructor(
     private var legacyLocationListener: LocationListener? = null
     private var legacyLocationTimeout: Runnable? = null
     private var legacyLocationRequestId = 0L
+    private var legacyProvidersPending: List<String> = emptyList()
+    private var legacyEmittedAny = false
+    private var watchManager: LocationManager? = null
+    private var watchListener: LocationListener? = null
+    private var pendingWatch = false
     private val onUnpinned: () -> Unit = {
         pending = null
         emitUnpinned()
@@ -55,8 +60,15 @@ class HkNativeBridge private constructor(
         requestingLocationPermission = false
         if (closed) return@register
         if (permissions.values.any { it } || hasLocationPermission()) {
+            // A watch requested before the grant starts as soon as it lands;
+            // the one-shot fix still goes out so the first paint is instant.
+            if (pendingWatch) {
+                pendingWatch = false
+                startLocationWatchInternal()
+            }
             requestCurrentLocation()
         } else {
+            pendingWatch = false
             emitLocationError("permission_denied")
         }
     }
@@ -65,11 +77,87 @@ class HkNativeBridge private constructor(
         notifier.unpinEvents.add(onUnpinned)
     }
 
+    var onMapReady: (() -> Unit)? = null
+
+    @JavascriptInterface
+    fun mapReady() = onMain { onMapReady?.invoke() }
+
+    // Byte-range read straight from the APK asset (pmtiles/fonts.pak ship
+    // uncompressed so openFd gives a real fd — skip() is an O(1) lseek).
+    // Pulling only the bytes a tile/glyph request needs beats hauling the
+    // whole 27MB archive into the JS heap before the map can even build.
+    @JavascriptInterface
+    fun readAssetRange(name: String, offset: Long, length: Long): String? {
+        val file = name.substringBefore('?').substringAfterLast('/')
+        if (file.isEmpty() || offset < 0 || length < 0 || length > 64L * 1024 * 1024) return null
+        return try {
+            activity.assets.openFd(file).use { afd ->
+                afd.createInputStream().use { input ->
+                    var remaining = offset
+                    while (remaining > 0) {
+                        val skipped = input.skip(remaining)
+                        if (skipped <= 0) return null
+                        remaining -= skipped
+                    }
+                    val buf = ByteArray(length.toInt())
+                    var read = 0
+                    while (read < buf.size) {
+                        val n = input.read(buf, read, buf.size - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    android.util.Base64.encodeToString(buf, 0, read, android.util.Base64.NO_WRAP)
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    // Display corner radius in CSS px so the search page's rounded card can
+    // match the device's screen rounding while it morphs open/closed.
+    @JavascriptInterface
+    fun cornerRadiusPx(): Float {
+        if (Build.VERSION.SDK_INT < 31) return 0f
+        var cssPx = 0f
+        val latch = java.util.concurrent.CountDownLatch(1)
+        main.post {
+            try {
+                val insets = activity.window?.decorView?.rootWindowInsets
+                val corner = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)
+                val radius = corner?.radius ?: 0
+                if (radius > 0) {
+                    cssPx = radius / webView.resources.displayMetrics.density
+                }
+            } catch (_: Throwable) {
+                // No rounded-corner info on this device — JS falls back.
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(80, java.util.concurrent.TimeUnit.MILLISECONDS)
+        return cssPx
+    }
+
     @JavascriptInterface
     fun setBackEnabled(enabled: Boolean) = onMain { back.setEnabled(enabled) }
 
     @JavascriptInterface
     fun moveToBack() = onMain { activity.moveTaskToBack(true) }
+
+    // Synchronous read for the JS side: returns the cached network/GPS
+    // last-known fix so the map can *open* centred on the user's real
+    // position instead of the hard-coded default and flying later.
+    @JavascriptInterface
+    fun lastKnownLocationJson(): String {
+        if (!hasLocationPermission()) return ""
+        val manager = activity.getSystemService(LocationManager::class.java) ?: return ""
+        val location = lastKnownLocation(manager) ?: return ""
+        return JSONObject()
+            .put("lat", location.latitude)
+            .put("lon", location.longitude)
+            .toString()
+    }
 
     @JavascriptInterface
     fun requestLocation() = onMain {
@@ -83,6 +171,98 @@ class HkNativeBridge private constructor(
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 )
             )
+        }
+    }
+
+    // Continuous GPS for walking navigation: `requestLocation()` keeps
+    // re-emitting the cached last-known fix and hops between providers, which
+    // makes a follow-mode arrow jump backwards every poll. This registers one
+    // provider and lets it stream.
+    @JavascriptInterface
+    fun startLocationWatch() = onMain {
+        if (hasLocationPermission()) {
+            startLocationWatchInternal()
+        } else {
+            pendingWatch = true
+            if (!requestingLocationPermission) {
+                requestingLocationPermission = true
+                locationPermission.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun stopLocationWatch() = onMain {
+        pendingWatch = false
+        stopLocationWatchInternal()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startLocationWatchInternal() {
+        stopLocationWatchInternal()
+        val manager = activity.getSystemService(LocationManager::class.java)
+        if (manager == null) {
+            emitLocationError("unavailable")
+            return
+        }
+        // GPS first for real bearing/speed; the network provider keeps the
+        // arrow moving indoors, where GPS never gets a lock.
+        val provider = when {
+            runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }
+                .getOrDefault(false) -> LocationManager.GPS_PROVIDER
+            runCatching { manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }
+                .getOrDefault(false) -> LocationManager.NETWORK_PROVIDER
+            else -> {
+                emitLocationError("unavailable")
+                return
+            }
+        }
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                if (!closed) emitLocation(location)
+            }
+
+            override fun onProviderDisabled(provider: String) {
+                // GPS switched off mid-walk — re-register on whatever is left.
+                if (provider == LocationManager.GPS_PROVIDER) startLocationWatchInternal()
+            }
+
+            override fun onProviderEnabled(provider: String) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+        }
+        watchManager = manager
+        watchListener = listener
+        try {
+            manager.requestLocationUpdates(
+                provider,
+                WATCH_INTERVAL_MS,
+                0f,
+                listener,
+                Looper.getMainLooper()
+            )
+        } catch (_: SecurityException) {
+            stopLocationWatchInternal()
+            emitLocationError("permission_denied")
+        } catch (_: IllegalArgumentException) {
+            stopLocationWatchInternal()
+            emitLocationError("unavailable")
+        }
+    }
+
+    private fun stopLocationWatchInternal() {
+        val manager = watchManager
+        val listener = watchListener
+        watchManager = null
+        watchListener = null
+        if (manager != null && listener != null) {
+            runCatching { manager.removeUpdates(listener) }
         }
     }
 
@@ -128,38 +308,68 @@ class HkNativeBridge private constructor(
             emitLocationError("unavailable")
             return
         }
-        val provider = listOf(
-            LocationManager.GPS_PROVIDER,
+        // A fresh GPS fix can take several seconds from a cold start — emit
+        // the cached last-known position first so the map centers and nearby
+        // departures load immediately, then refine when the fix lands.
+        lastKnownLocation(manager)?.let { emitLocation(it, fresh = false) }
+        val providers = listOf(
             LocationManager.NETWORK_PROVIDER,
+            LocationManager.GPS_PROVIDER,
             LocationManager.PASSIVE_PROVIDER
-        ).firstOrNull { candidate ->
+        ).filter { candidate ->
             runCatching { manager.isProviderEnabled(candidate) }.getOrDefault(false)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && provider != null) {
-            try {
-                manager.getCurrentLocation(provider, null, activity.mainExecutor) { location ->
-                    if (closed) return@getCurrentLocation
-                    if (location != null) {
-                        emitLocation(location)
-                    } else {
-                        emitLastKnownOrError(manager)
-                    }
-                }
-            } catch (_: SecurityException) {
-                emitLocationError("permission_denied")
-            } catch (_: IllegalArgumentException) {
-                emitLastKnownOrError(manager)
-            }
-        } else if (provider != null) {
-            requestSingleLocation(manager, provider)
+        // Ask every enabled provider in parallel — a WiFi/cell fix lands in
+        // well under a second in the city, GPS refines it a moment later.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && providers.isNotEmpty()) {
+            requestCurrentFromProviders(manager, providers)
+        } else if (providers.isNotEmpty()) {
+            legacyEmittedAny = false
+            requestSingleLocation(manager, providers)
         } else {
             emitLastKnownOrError(manager)
         }
     }
 
+    private fun requestCurrentFromProviders(manager: LocationManager, providers: List<String>) {
+        // Per-request state: whichever providers resolve emit their fix; the
+        // cached last-known fallback fires only when every provider failed.
+        val state = object {
+            var pending = providers.size
+            var resolved = false
+        }
+        val finish = {
+            state.pending -= 1
+            if (state.pending <= 0 && !state.resolved) emitLastKnownOrError(manager)
+        }
+        for (provider in providers) {
+            try {
+                manager.getCurrentLocation(provider, null, activity.mainExecutor) { location ->
+                    if (closed) return@getCurrentLocation
+                    if (location != null && isRecent(location)) {
+                        state.resolved = true
+                        emitLocation(location)
+                    }
+                    finish()
+                }
+            } catch (_: SecurityException) {
+                state.resolved = true
+                emitLocationError("permission_denied")
+                finish()
+            } catch (_: IllegalArgumentException) {
+                finish()
+            }
+        }
+    }
+
+    private fun isRecent(location: Location): Boolean =
+        System.currentTimeMillis() - location.time <= MAX_LAST_KNOWN_AGE_MS
+
     @Suppress("DEPRECATION")
-    private fun requestSingleLocation(manager: LocationManager, provider: String) {
-        if (closed || legacyLocationListener != null) return
+    private fun requestSingleLocation(manager: LocationManager, providers: List<String>) {
+        if (closed || legacyLocationListener != null || providers.isEmpty()) return
+        val provider = providers.first()
+        legacyProvidersPending = providers.drop(1)
         val requestId = ++legacyLocationRequestId
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
@@ -196,11 +406,17 @@ class HkNativeBridge private constructor(
         val manager = legacyLocationManager
         stopLegacyLocationRequest()
         if (location != null) {
+            legacyEmittedAny = true
             emitLocation(location)
-        } else if (manager != null) {
-            emitLastKnownOrError(manager)
-        } else {
-            emitLocationError("unavailable")
+        }
+        val rest = legacyProvidersPending
+        legacyProvidersPending = emptyList()
+        if (rest.isNotEmpty() && manager != null) {
+            // Chain to the next provider: a fast network fix already went
+            // out, GPS follows for precision; failures walk the list too.
+            requestSingleLocation(manager, rest)
+        } else if (!legacyEmittedAny && location == null) {
+            if (manager != null) emitLastKnownOrError(manager) else emitLocationError("unavailable")
         }
     }
 
@@ -240,10 +456,16 @@ class HkNativeBridge private constructor(
             .maxByOrNull { it.time }
     }
 
-    private fun emitLocation(location: Location) {
+    private fun emitLocation(location: Location, fresh: Boolean = true) {
         val detail = JSONObject()
             .put("lat", location.latitude)
             .put("lon", location.longitude)
+            .put("fresh", fresh)
+        if (location.hasAccuracy()) detail.put("accuracy", location.accuracy.toDouble())
+        // Bearing/speed are what turn the navigation arrow and decide whether
+        // it may trust the device heading over the route tangent.
+        if (location.hasBearing()) detail.put("heading", location.bearing.toDouble())
+        if (location.hasSpeed()) detail.put("speed", location.speed.toDouble())
         emitLocationDetail(detail)
     }
 
@@ -267,7 +489,9 @@ class HkNativeBridge private constructor(
     override fun onDestroy(owner: LifecycleOwner) {
         closed = true
         pending = null
+        pendingWatch = false
         stopLegacyLocationRequest()
+        stopLocationWatchInternal()
         main.removeCallbacksAndMessages(null)
         back.close()
         permission.unregister()
@@ -282,8 +506,12 @@ class HkNativeBridge private constructor(
 
     companion object {
         private const val MAX_LAST_KNOWN_AGE_MS = 30 * 60 * 1000L
+        // One fix per second is enough to keep a walking arrow smooth without
+        // burning battery the way a 200ms GPS request would.
+        private const val WATCH_INTERVAL_MS = 1000L
 
         fun attach(activity: AppCompatActivity, webView: WebView): HkNativeBridge {
+            WebView.setWebContentsDebuggingEnabled(true)
             val bridge = HkNativeBridge(activity, webView)
             activity.lifecycle.addObserver(bridge)
             webView.addJavascriptInterface(bridge, "HkAndroid")

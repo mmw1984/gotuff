@@ -370,6 +370,13 @@ fn settings_defaults_partial_json_and_round_trip() {
             transport_filters: vec![TransportFilter::Bus, TransportFilter::Mtr],
             haptics: false,
             map_style: "liberty".into(),
+            onboarded: true,
+            home: Some(crate::store::QuickPlace {
+                lat: 22.3,
+                lon: 114.1,
+                name: "屋企".into(),
+            }),
+            work: None,
         };
         store.save_settings(&settings).await.unwrap();
         assert_eq!(

@@ -3,8 +3,10 @@ const { readdirSync, readFileSync } = require('node:fs');
 const { test } = require('node:test');
 
 const files = readdirSync(__dirname).filter((name) => name.endsWith('.svg')).sort();
-// Map pin marker drawn taller than the square grid on purpose.
-const nonSquare = new Set(['bus-stop.svg']);
+// Map pin marker drawn taller than the square grid on purpose; the MTR exit
+// badge and the onboarding gesture illustration are full-size artwork, not
+// 24px glyphs.
+const nonSquare = new Set(['bus-stop.svg', 'ExitMarker.svg', 'tutorial-swipe.svg']);
 
 function parse(source) {
   const stack = [];

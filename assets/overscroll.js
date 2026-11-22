@@ -1,7 +1,7 @@
 (() => {
   if (window.hkOverscroll) return;
   window.hkOverscroll = true;
-  const vertical = '.nearby-list, .search-results, .favourites-list, .route-timeline, .mtr-directions, .lrt-platform-list';
+  const vertical = '.nearby-list, .search-results, .favourites-list, .mtr-directions, .lrt-platform-list';
   const horizontal = '.mode-chips, .route-eta-row, .keypad-letters';
   const selector = `${vertical}, ${horizontal}`;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -51,6 +51,7 @@
     const delta = g.horizontal ? dx : dy;
     const position = g.horizontal ? g.el.scrollLeft : g.el.scrollTop;
     const extent = g.horizontal ? g.el.scrollWidth - g.el.clientWidth : g.el.scrollHeight - g.el.clientHeight;
+    if (extent <= 0 && !g.horizontal) { gesture = undefined; return; }
     const edge = (position <= 1 && delta > 0) || (position >= extent - 1 && delta < 0);
     if (!edge && !g.pulled) {
       g.x = touch.clientX;

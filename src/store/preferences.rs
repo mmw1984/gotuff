@@ -30,6 +30,7 @@ pub enum TransportFilter {
     Minibus,
     Mtr,
     Lrt,
+    Tram,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,7 +40,14 @@ pub struct ViewedRoute {
     pub id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuickPlace {
+    pub lat: f64,
+    pub lon: f64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub language: Language,
@@ -47,6 +55,12 @@ pub struct Settings {
     pub transport_filters: Vec<TransportFilter>,
     pub haptics: bool,
     pub map_style: String,
+    /// True once the onboarding flow has been completed or skipped.
+    pub onboarded: bool,
+    /// Saved 屋企 quick-jump location.
+    pub home: Option<QuickPlace>,
+    /// Saved 公司 quick-jump location.
+    pub work: Option<QuickPlace>,
 }
 
 impl Default for Settings {
@@ -56,6 +70,9 @@ impl Default for Settings {
             transport_filters: Vec::new(),
             haptics: true,
             map_style: "transit".to_owned(),
+            onboarded: false,
+            home: None,
+            work: None,
         }
     }
 }

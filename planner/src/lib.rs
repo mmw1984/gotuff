@@ -27,10 +27,21 @@ use std::sync::Arc;
 use futures::lock::Mutex;
 
 const WALK_RADIUS_METRES: f64 = 400.0;
+/// How far the origin/destination may be from a stop. Wider than the
+/// inter-stop transfer radius so direct services past the destination (e.g. a
+/// cross-harbour bus whose stop is a short walk away) still qualify.
+const ACCESS_RADIUS_METRES: f64 = 800.0;
+/// Straight-line walks ignore streets, slopes and stairs. LandsD PedRoute
+/// measurements in built-up Hong Kong run roughly 1.5–2x the crow-fly time;
+/// applying a conservative detour factor keeps feeder services competitive
+/// against unrealistic "just walk" options.
+const WALK_DETOUR: f64 = 1.5;
 const EARTH_RADIUS_METRES: f64 = 6_371_000.0;
-const BOARDING_SECONDS: u32 = 120;
-const TRANSFER_SECONDS: u32 = 180;
-const MAX_ITINERARIES: usize = 3;
+const BOARDING_SECONDS: u32 = 90;
+const TRANSFER_SECONDS: u32 = 120;
+/// Static ranking can only see straight-line times; widening the candidate
+/// pool lets the live/walk adjustment re-rank genuinely different options.
+const MAX_ITINERARIES: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Coordinates {
@@ -115,7 +126,7 @@ pub struct RoutePattern {
     pub stop_ids: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Network {
     pub stops: Vec<Stop>,
     pub routes: Vec<RoutePattern>,
@@ -138,6 +149,8 @@ pub enum Leg {
         stops: usize,
         /// Includes the boarding estimate and any transfer penalty.
         estimated_minutes: f32,
+        /// Stop coordinates along the ride, boarding stop first.
+        path: Vec<Coordinates>,
     },
 }
 
@@ -197,12 +210,14 @@ impl Point {
         2.0 * EARTH_RADIUS_METRES * half_chord.min(1.0).asin()
     }
 
-    fn walking_seconds(self, other: Self) -> Option<u32> {
-        if self.chord_squared(other) > WALK_RADIUS_METRES.powi(2) {
+
+
+    fn walking_seconds_within(self, other: Self, radius: f64) -> Option<u32> {
+        if self.chord_squared(other) > radius.powi(2) {
             return None;
         }
         let distance = self.distance(other);
-        (distance <= WALK_RADIUS_METRES).then(|| (distance / 1.25).ceil() as u32)
+        (distance <= radius).then(|| (distance * WALK_DETOUR / 1.25).ceil() as u32)
     }
 }
 
@@ -352,20 +367,35 @@ impl JourneyGraph {
         let query = Query {
             origin,
             destination,
-            access: nearby(&self.grid, &self.points, start).collect(),
-            egress: nearby(&self.grid, &self.points, end)
+            access: nearby_within(&self.grid, &self.points, start, ACCESS_RADIUS_METRES)
+                .collect(),
+            egress: nearby_within(&self.grid, &self.points, end, ACCESS_RADIUS_METRES)
                 .map(|edge| (edge.to, edge.seconds))
                 .collect(),
-            direct: start.walking_seconds(end),
+            direct: start.walking_seconds_within(end, ACCESS_RADIUS_METRES),
         };
         let Some(first) = self.shortest(&query, &[]) else {
             return Vec::new();
         };
         let mut seen = HashSet::new();
-        let mut candidates = vec![(Vec::new(), first)];
         let mut returned_services = HashSet::new();
+        let mut returned_corridors = HashSet::new();
         let mut itineraries = Vec::new();
-        while !candidates.is_empty() {
+        // Direct A→B rides never compete for pool slots: emit them up front
+        // so a slower direct bus cannot be crowded out by transfers.
+        for path in self.direct_candidates(&query) {
+            returned_services.insert(path.services.clone());
+            let itinerary = self.itinerary(&query, &path);
+            if returned_corridors.insert(corridor(&itinerary)) {
+                itineraries.push(itinerary);
+            }
+        }
+        let mut candidates: Vec<(Vec<usize>, Path)> = vec![(Vec::new(), first)];
+        let mut counted = 0usize;
+        for _ in 0..MAX_ITINERARIES * 4 {
+            if candidates.is_empty() {
+                break;
+            }
             let best = candidates
                 .iter()
                 .enumerate()
@@ -376,11 +406,9 @@ impl JourneyGraph {
             if !returned_services.insert(path.services.clone()) {
                 continue;
             }
-            itineraries.push(self.itinerary(&query, &path));
-            if itineraries.len() == MAX_ITINERARIES {
-                break;
-            }
-            for service in path.services {
+            // Spawn exclusion candidates from every path, even corridor
+            // duplicates — their services may still unlock unseen corridors.
+            for &service in &path.services {
                 let mut blocked = excluded.clone();
                 blocked.push(service);
                 blocked.sort_unstable();
@@ -390,7 +418,22 @@ impl JourneyGraph {
                     }
                 }
             }
+            let itinerary = self.itinerary(&query, &path);
+            // Same-corridor alternatives (e.g. CTB 101/111/111P, or joint
+            // KMB/CTB services stopping at the same pair of stops) are not
+            // genuinely different journeys — spend the candidate pool on
+            // itineraries whose ride corridors differ.
+            if !returned_corridors.insert(corridor(&itinerary)) {
+                continue;
+            }
+            itineraries.push(itinerary);
+            counted += 1;
+            if counted >= MAX_ITINERARIES {
+                break;
+            }
         }
+        itineraries
+            .sort_by(|a, b| a.estimated_minutes.total_cmp(&b.estimated_minutes));
         itineraries
     }
 
@@ -464,6 +507,118 @@ impl JourneyGraph {
         None
     }
 
+    /// Best direct ride for each service serving both the access and egress
+    /// areas, regardless of how it ranks against transfers in the static
+    /// model. Fed into the same corridor-dedupe pipeline as searched paths.
+    fn direct_candidates(&self, query: &Query) -> Vec<Path> {
+        let stop_count = self.stops.len();
+        let start = 2 * stop_count + self.visits.len();
+        let end = start + 1;
+        let access: HashMap<usize, u32> = query
+            .access
+            .iter()
+            .map(|edge| (edge.to, edge.seconds))
+            .collect();
+        if access.is_empty() || query.egress.is_empty() {
+            return Vec::new();
+        }
+        let mut by_pattern = vec![Vec::new(); self.patterns.len()];
+        for (index, visit) in self.visits.iter().enumerate() {
+            by_pattern[visit.pattern].push(index);
+        }
+        let mut best: HashMap<usize, Path> = HashMap::new();
+        for visits in &by_pattern {
+            // cum[i] is the ride time from visit 0 to visit i.
+            let mut cum = Vec::with_capacity(visits.len() + 1);
+            cum.push(0u32);
+            for &visit in visits {
+                cum.push(
+                    cum.last().copied().unwrap_or(0)
+                        + self.visits[visit].next.map_or(0, |edge| edge.seconds),
+                );
+            }
+            for i in 0..visits.len() {
+                let Some(&access_seconds) = access.get(&self.visits[visits[i]].stop) else {
+                    continue;
+                };
+                for j in (i + 1)..visits.len() {
+                    let stop_j = self.visits[visits[j]].stop;
+                    let Some(&egress_seconds) = query.egress.get(&stop_j) else {
+                        continue;
+                    };
+                    let seconds =
+                        access_seconds + BOARDING_SECONDS + (cum[j] - cum[i]) + egress_seconds;
+                    let service = self.patterns[self.visits[visits[i]].pattern].service;
+                    if best
+                        .get(&service)
+                        .is_some_and(|path: &Path| path.seconds <= seconds)
+                    {
+                        continue;
+                    }
+                    let node = |index: usize| 2 * stop_count + visits[index];
+                    let mut links = vec![
+                        (
+                            Link {
+                                from: start,
+                                seconds: access_seconds,
+                                step: Step::Walk,
+                            },
+                            self.visits[visits[i]].stop,
+                        ),
+                        (
+                            Link {
+                                from: self.visits[visits[i]].stop,
+                                seconds: self.visits[visits[i]]
+                                    .next
+                                    .map_or(0, |edge| edge.seconds)
+                                    + BOARDING_SECONDS,
+                                step: Step::Board,
+                            },
+                            node(i + 1),
+                        ),
+                    ];
+                    for k in (i + 1)..j {
+                        links.push((
+                            Link {
+                                from: node(k),
+                                seconds: self.visits[visits[k]]
+                                    .next
+                                    .map_or(0, |edge| edge.seconds),
+                                step: Step::ContinueRide,
+                            },
+                            node(k + 1),
+                        ));
+                    }
+                    links.push((
+                        Link {
+                            from: node(j),
+                            seconds: 0,
+                            step: Step::Alight,
+                        },
+                        stop_count + stop_j,
+                    ));
+                    links.push((
+                        Link {
+                            from: stop_count + stop_j,
+                            seconds: egress_seconds,
+                            step: Step::Walk,
+                        },
+                        end,
+                    ));
+                    best.insert(
+                        service,
+                        Path {
+                            seconds,
+                            links,
+                            services: vec![service],
+                        },
+                    );
+                }
+            }
+        }
+        best.into_values().collect()
+    }
+
     fn visit(&self, node: usize) -> &Visit {
         &self.visits[node - 2 * self.stops.len()]
     }
@@ -513,6 +668,10 @@ impl JourneyGraph {
                         alighting_stop: Arc::clone(&self.stops[visit.stop]),
                         stops: 1,
                         estimated_minutes: minutes,
+                        path: vec![
+                            self.stops[link.from % stop_count].coordinates,
+                            self.stops[visit.stop].coordinates,
+                        ],
                     });
                 }
                 Step::ContinueRide => {
@@ -520,6 +679,7 @@ impl JourneyGraph {
                         alighting_stop,
                         stops,
                         estimated_minutes,
+                        path,
                         ..
                     }) = legs.last_mut()
                     else {
@@ -528,6 +688,7 @@ impl JourneyGraph {
                     *alighting_stop = Arc::clone(&self.stops[self.visit(to).stop]);
                     *stops += 1;
                     *estimated_minutes += minutes;
+                    path.push(self.stops[self.visit(to).stop].coordinates);
                 }
                 Step::Walk | Step::Alight => {}
             }
@@ -544,17 +705,28 @@ fn nearby<'a>(
     points: &'a [Point],
     point: Point,
 ) -> impl Iterator<Item = Edge> + 'a {
+    nearby_within(grid, points, point, WALK_RADIUS_METRES)
+}
+
+fn nearby_within<'a>(
+    grid: &'a HashMap<Cell, Vec<usize>>,
+    points: &'a [Point],
+    point: Point,
+    radius: f64,
+) -> impl Iterator<Item = Edge> + 'a {
     let (x, y, z) = point.cell();
-    (-1..=1)
+    let range = (radius / WALK_RADIUS_METRES).ceil() as i32;
+    (-range..=range)
         .flat_map(move |dx| {
-            (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| (x + dx, y + dy, z + dz)))
+            (-range..=range)
+                .flat_map(move |dy| (-range..=range).map(move |dz| (x + dx, y + dy, z + dz)))
         })
         .filter_map(|cell| grid.get(&cell))
         .flatten()
         .filter_map(move |&to| {
             Some(Edge {
                 to,
-                seconds: point.walking_seconds(points[to])?,
+                seconds: point.walking_seconds_within(points[to], radius)?,
             })
         })
 }
@@ -565,6 +737,28 @@ struct Query {
     access: Vec<Edge>,
     egress: HashMap<usize, u32>,
     direct: Option<u32>,
+}
+
+/// Ride corridors of an itinerary, ignoring service identity, so joint
+/// services and same-stop route variants share a signature.
+fn corridor(itinerary: &Itinerary) -> Vec<(i32, i32, i32, i32)> {
+    itinerary
+        .legs
+        .iter()
+        .filter_map(|leg| match leg {
+            Leg::Ride {
+                boarding_stop,
+                alighting_stop,
+                ..
+            } => Some((
+                (boarding_stop.coordinates.lat * 1000.0) as i32,
+                (boarding_stop.coordinates.lon * 1000.0) as i32,
+                (alighting_stop.coordinates.lat * 1000.0) as i32,
+                (alighting_stop.coordinates.lon * 1000.0) as i32,
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]

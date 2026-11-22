@@ -1,26 +1,92 @@
 (function () {
-  const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+  const PMTILES_KEY = "hong-kong";
   const EMPTY = { type: "FeatureCollection", features: [] };
   let map = null;
   let initializing = false;
   let loaded = false;
+  let doveHome = false;
   let markerIcons = {};
   let pins = EMPTY;
   let stops = EMPTY;
+  let rawStops = EMPTY;
   let route = EMPTY;
+  // Journey-planner geometry: rides carry per-leg colours, walks render
+  // dashed. Kept in dedicated sources so a journey never fights the
+  // single-colour route/track display.
+  let journeyRide = EMPTY;
+  let journeyWalk = EMPTY;
   let routeColour = "#0053B9";
+  // True while `route` still holds the straight stop-to-stop placeholder
+  // drawn before the real road-following shape arrives — live markers stay
+  // hidden in that window so they can never appear off the route line.
+  let routeProvisional = false;
   let selectedStop = null;
   let pendingFit = null;
   let pendingFocus = null;
   let focusGuardUntil = 0;
+  // A fresh fix that beat the map load: consumed by the load handler, which
+  // jumps the camera onto it before the splash lifts.
+  let pendingLaunchFix = null;
+  // True while the user is dragging, pinching, rotating or pitching the
+  // map. Programmatic camera moves (easeTo, fitBounds, setPadding) cancel
+  // in-progress gestures in MapLibre, so they are deferred until the
+  // gesture ends instead of fighting it.
+  let userCameraGesture = false;
   let pinMarkers = [];
   let selectedMarker = null;
   let userMarker = null;
-  let routeLineMarker = null;
   let userLocation = [114.1722, 22.2976];
   const WALK_MAX_METRES = 3000;
   let userLocationAvailable = false;
   let liveConfig = null;
+  let liveSource = "wheels";
+  // Walking navigation: tilted follow camera, a ground-aligned arrow and the
+  // walked/remaining halves of the walk polyline.
+  let navActive = false;
+  let navFollow = false;
+  let navMarker = null;
+  let navBearing = 0;
+  let navPosition = null;
+  let navDone = EMPTY;
+  let navTodo = EMPTY;
+  // A start request that beat the style load — the nav sources do not exist
+  // yet, so the load handler replays it.
+  let pendingNav = null;
+
+  function emitMapCenter() {
+    if (!map) return;
+    const center = map.getCenter();
+    window.dispatchEvent(
+      new CustomEvent("hk-map-event", {
+        detail: {
+          id: "",
+          kind: "map-center",
+          lat: center.lat,
+          lon: center.lng,
+        },
+      }),
+    );
+  }
+
+  function reportLiveSource(trackedCount, inferredCount) {
+    // No socket agencies configured means this route can only ever be
+    // predicted (GMB); a route with tracker sockets but nothing on the map
+    // yet still counts as live tracking.
+    const canTrack = (liveConfig?.agencies || []).length > 0;
+    const next =
+      trackedCount > 0
+        ? "wheels"
+        : inferredCount > 0 || !canTrack
+          ? "eta"
+          : "wheels";
+    if (next === liveSource) return;
+    liveSource = next;
+    window.dispatchEvent(
+      new CustomEvent("hk-map-event", {
+        detail: { id: next, kind: "live-source" },
+      }),
+    );
+  }
   let liveSockets = new Map();
   let liveBuses = new Map();
   let liveMarkers = new Map();
@@ -61,8 +127,28 @@
   let backTarget = null;
   let backStyle = null;
   let backTimer = null;
+  let backDim = null;
+  let backPanel = null;
+  let backClose = null;
   function clearBack() {
     clearTimeout(backTimer);
+    if (backPanel) {
+      backPanel.style.transition = "";
+      backPanel.style.transform = "";
+      backPanel.style.animation = "";
+      backPanel.classList.remove("back-dragging");
+      backPanel = null;
+    }
+    if (backClose) {
+      backClose.classList.remove("back-armed");
+      backClose = null;
+    }
+    if (backDim) {
+      const dim = backDim;
+      dim.style.opacity = "0";
+      setTimeout(() => dim.remove(), 160);
+      backDim = null;
+    }
     if (backTarget) {
       if (backStyle === null) backTarget.removeAttribute("style");
       else backTarget.setAttribute("style", backStyle);
@@ -72,13 +158,42 @@
   window.addEventListener("hk-back-progress", ({ detail }) => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     if (!detail || !Number.isFinite(detail.progress)) return;
+    const progress = Math.max(0, Math.min(1, detail.progress));
+    // Wheels model: the sheet panel slides down translateY(p·10vh), a dim
+    // overlay fades in over the map, and the close button arms red — the
+    // rest of the page does not move.
+    // The journey screens are scroll-driven sheets too, so predictive back
+    // must slide them exactly like a route page.
+    const detailPage =
+      document.querySelector(".route-detail") ||
+      document.querySelector(".journey-screen");
+    if (detailPage) {
+      if (!backPanel) {
+        backPanel = detailPage;
+        backPanel.style.transition = "none";
+        backPanel.style.animation = "none";
+      }
+      backPanel.classList.add("back-dragging");
+      backPanel.style.transform = `translateY(${progress * 10}vh)`;
+      if (!backDim) {
+        backDim = document.createElement("div");
+        backDim.className = "back-dim";
+        detailPage.parentElement?.insertBefore(backDim, detailPage);
+      }
+      backDim.style.opacity = String(Math.min(1, progress * 10));
+      backClose =
+        backClose ||
+        detailPage.parentElement?.querySelector(".map-tool.close") ||
+        detailPage.parentElement?.querySelector(".map-tool.journey-back");
+      backClose?.classList.toggle("back-armed", progress > 0);
+      return;
+    }
     if (!backTarget) {
       backTarget = document.querySelector(".favourites-sheet, .station-sheet, .search-screen, .route-detail, .nearby-sheet.expanded");
       if (!backTarget) return;
       backStyle = backTarget.getAttribute("style");
     }
     clearTimeout(backTimer);
-    const progress = Math.max(0, Math.min(1, detail.progress));
     const direction = detail.edge === "right" ? -1 : 1;
     Object.assign(backTarget.style, {
       animation: "none", transition: "none", overflow: "hidden",
@@ -87,28 +202,67 @@
       borderRadius: `${28 * progress}px`,
     });
   });
-  window.addEventListener("hk-back-cancel", () => {
+  // Back can mean two things: leaving the route (the sheet unmounts anyway)
+  // or stepping the selected stop back (the sheet must stay). Dismissing the
+  // panel here would strand an empty map behind a still-open route screen, so
+  // back always springs the panel home — the leaving case unmounts it a frame
+  // later regardless.
+  const restoreBack = () => {
+    if (backPanel) {
+      backPanel.style.transition = "transform 200ms cubic-bezier(.2,1.4,.4,1)";
+      backPanel.style.transform = "translateY(0)";
+      if (backDim) backDim.style.opacity = "0";
+      backClose?.classList.remove("back-armed");
+      backTimer = setTimeout(clearBack, 210);
+      return;
+    }
     if (!backTarget) return;
     Object.assign(backTarget.style, {
       transition: "transform 200ms cubic-bezier(.2,1.4,.4,1), border-radius 200ms ease-out",
       transform: "translateX(0) scale(1)", borderRadius: "0px",
     });
     backTimer = setTimeout(clearBack, 210);
-  });
-  window.addEventListener("hk-back", clearBack);
-  window.addEventListener("popstate", clearBack);
+  };
+  window.addEventListener("hk-back-cancel", restoreBack);
+  window.addEventListener("hk-back", restoreBack);
+  window.addEventListener("popstate", restoreBack);
+
+  function kickRepaint() {
+    if (!loaded) return;
+    map.resize();
+    map.triggerRepaint();
+    // Force the WebView compositor to invalidate the canvas layer —
+    // resize()+triggerRepaint alone can leave a stale texture strip.
+    const canvas = map.getCanvas();
+    canvas.style.opacity = "0.999";
+    window.setTimeout(() => {
+      canvas.style.opacity = "";
+      map.triggerRepaint();
+    }, 60);
+  }
 
   let wasHome = false;
+  let wasDetail = false;
   new MutationObserver(() => {
     const home = !!document.querySelector(".home-page .home-overlay");
+    const detail =
+      !!document.querySelector(".route-detail") ||
+      !!document.querySelector(".journey-screen");
     if (!home && wasHome && loaded) resetCameraPadding();
     if (home && !wasHome && loaded) {
       requestAnimationFrame(() => {
         map.resize();
-        window.hkMap.recenter();
+        window.hkMap.recenter(true);
       });
     }
+    // WebView compositor can keep stale texture tiles across page
+    // transitions (white/blue blank strip) — kick a repaint when the
+    // home/detail shell flips and again after layout settles.
+    if ((home !== wasHome || detail !== wasDetail) && loaded) {
+      [40, 250, 900].forEach((delay) => window.setTimeout(kickRepaint, delay));
+    }
     wasHome = home;
+    wasDetail = detail;
   }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 
   function pointFeature(item) {
@@ -124,6 +278,7 @@
         colour: String(item.colour || "#0053B9"),
         label: String(item.label || ""),
         name: String(item.name || ""),
+        lines: Array.isArray(item.lines) ? item.lines.map(String) : [],
         distanceAlong:
           item.distance_along === null || item.distance_along === undefined
             ? null
@@ -145,6 +300,116 @@
     };
   }
 
+  const SNAP_MAX_METRES = 140;
+
+  function routeLines() {
+    const geometry = route && route.features[0] && route.features[0].geometry;
+    if (!geometry) return [];
+    if (geometry.type === "LineString") return [geometry.coordinates];
+    if (geometry.type === "MultiLineString") return geometry.coordinates;
+    return [];
+  }
+
+  function snapCoordToLines([px, py], lines, maxMetres = SNAP_MAX_METRES) {
+    const metresX = 111320 * Math.cos((py * Math.PI) / 180);
+    const metresY = 111320;
+    let best = null;
+    let bestDist = maxMetres;
+    for (const line of lines) {
+      for (let i = 0; i < line.length - 1; i++) {
+        const ax = line[i][0];
+        const ay = line[i][1];
+        const dx = (line[i + 1][0] - ax) * metresX;
+        const dy = (line[i + 1][1] - ay) * metresY;
+        const lenSq = dx * dx + dy * dy;
+        let t = 0;
+        if (lenSq > 0) {
+          t = ((px - ax) * metresX * dx + (py - ay) * metresY * dy) / lenSq;
+          t = Math.max(0, Math.min(1, t));
+        }
+        const qx = ax + (line[i + 1][0] - ax) * t;
+        const qy = ay + (line[i + 1][1] - ay) * t;
+        const dist = Math.hypot((px - qx) * metresX, (py - qy) * metresY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = [qx, qy];
+        }
+      }
+    }
+    return best;
+  }
+
+  // Wheels paints stops already passed by the selected stop in the route
+  // colour whitened by 50%, and upcoming stops in the full route colour.
+  function mixColorWithWhite(colour, percent) {
+    const match = /^#?([0-9a-f]{6})$/i.exec((colour || "").trim());
+    if (!match) return colour;
+    const value = parseInt(match[1], 16);
+    const amount = Math.max(0, Math.min(100, percent)) / 100;
+    const mix = (channel) => Math.round(channel + (255 - channel) * amount);
+    const r = mix((value >> 16) & 0xff);
+    const g = mix((value >> 8) & 0xff);
+    const b = mix(value & 0xff);
+    return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+  }
+
+  function stopSplit() {
+    const index = stops.features.findIndex(
+      (feature) => feature.properties.id === selectedStop,
+    );
+    return {
+      past:
+        index <= 0
+          ? EMPTY
+          : {
+              type: "FeatureCollection",
+              features: stops.features.slice(0, index),
+            },
+      future:
+        index < 0
+          ? stops
+          : {
+              type: "FeatureCollection",
+              features: stops.features.slice(index),
+            },
+    };
+  }
+
+  function applyStopSplit() {
+    if (!loaded) return;
+    const split = stopSplit();
+    map.getSource("hk-stops-past")?.setData(split.past);
+    map.getSource("hk-stops-future")?.setData(split.future);
+  }
+
+  function applyStops() {
+    const lines = routeLines();
+    stops =
+      lines.length && rawStops.features.length
+        ? {
+            type: "FeatureCollection",
+            features: rawStops.features.map((feature) => {
+              const snapped = snapCoordToLines(
+                feature.geometry.coordinates,
+                lines,
+              );
+              return snapped
+                ? {
+                    type: "Feature",
+                    geometry: { type: "Point", coordinates: snapped },
+                    properties: feature.properties,
+                  }
+                : feature;
+            }),
+          }
+        : rawStops;
+    if (loaded) {
+      map.getSource("hk-stops").setData(stops);
+      applyStopSplit();
+      renderSelectedMarker();
+    }
+  }
+
   function emit(feature, fallbackKind) {
     const properties = feature && feature.properties;
     if (!properties || properties.id === undefined) return;
@@ -160,10 +425,13 @@
 
   function pinElement(properties) {
     const element = document.createElement("div");
-    element.style.width = properties.kind === "lrt" ? "30px" : "22px";
-    element.style.height = properties.kind === "lrt" ? "30px" : "22px";
+    element.style.width = properties.kind === "lrt" ? "30px" : "28px";
+    element.style.height = properties.kind === "lrt" ? "30px" : "28px";
     element.style.cursor = "pointer";
-    if (properties.kind === "lrt") {
+    if (properties.kind === "mtr") {
+      // MTR stations are drawn by the canvas overlay layers — the pin only
+      // exists as an invisible tap target, snapped onto the track.
+    } else if (properties.kind === "lrt") {
       const image = document.createElement("img");
       image.src = markerIcons.lrt;
       image.alt = "";
@@ -191,12 +459,24 @@
     pinMarkers.forEach((marker) => marker.remove());
     pinMarkers = [];
     if (!loaded) return;
+    const index = mtrRoutes ? mtrLineIndex() : null;
     pins.features.forEach((feature) => {
+      let coordinates = feature.geometry.coordinates;
+      const lines = feature.properties?.lines;
+      if (index && Array.isArray(lines) && lines.length) {
+        const geometries = lines.flatMap(
+          (name) => index.get(name)?.coords || [],
+        );
+        const snapped = geometries.length
+          ? snapCoordToLines(coordinates, geometries, 300)
+          : null;
+        if (snapped) coordinates = snapped;
+      }
       const marker = new maplibregl.Marker({
         element: pinElement(feature.properties),
         anchor: "center",
       })
-        .setLngLat(feature.geometry.coordinates)
+        .setLngLat(coordinates)
         .addTo(map);
       pinMarkers.push(marker);
     });
@@ -213,30 +493,35 @@
       (item) => item.properties.id === selectedStop,
     );
     if (!feature) return;
+    // Wheels' selected-stop lollipop: coloured pole + big coloured head
+    // with a white halo ring and a white sign plate, 45×58, anchored with
+    // a -25px upward offset.
     const element = document.createElement("div");
-    element.style.width = "24px";
-    element.style.height = "36px";
+    element.style.width = "45px";
+    element.style.height = "58px";
     element.style.cursor = "pointer";
     element.style.color = routeColour;
     const sign = document.createElement("div");
     sign.className = "map-pin-pop";
-    sign.style.height = "36px";
+    sign.style.height = "58px";
     sign.style.transformOrigin = "bottom center";
     sign.innerHTML =
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 36" width="24" height="36" aria-hidden="true">' +
-      '<path d="M12 18V36" stroke="white" stroke-width="5"/>' +
-      '<path d="M12 18V36" stroke="currentColor" stroke-width="3"/>' +
-      '<rect x="1" y="1" width="22" height="23" rx="4" fill="currentColor" stroke="white" stroke-width="2"/>' +
-      '<rect x="6" y="5" width="12" height="14" rx="2" fill="white"/>' +
-      '<path d="M8 8H16V13H8Z" fill="currentColor"/>' +
-      '<path d="M8 18V21M16 18V21" stroke="white" stroke-width="2"/>' +
-      '<path d="M8 16H10M14 16H16" stroke="currentColor" stroke-width="2"/>' +
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1166" width="45" height="58" aria-hidden="true">' +
+      '<defs><filter id="stop-d" x="-30%" y="-20%" width="160%" height="140%">' +
+      '<feDropShadow dx="5" dy="5" stdDeviation="10" flood-opacity="0.25"/></filter></defs>' +
+      '<g filter="url(#stop-d)">' +
+      '<rect x="391" y="540" width="118" height="560" rx="32" fill="white"/>' +
+      '<circle cx="450" cy="339" r="296" fill="white"/>' +
+      '<rect x="413" y="562" width="74" height="520" rx="20" fill="currentColor"/>' +
+      '<circle cx="450" cy="339" r="256" fill="currentColor"/>' +
+      '<rect x="282" y="244" width="336" height="190" rx="10" fill="white"/>' +
+      '</g>' +
       '</svg>';
     element.appendChild(sign);
     selectedMarker = new maplibregl.Marker({
       element,
-      anchor: "bottom",
-      offset: [0, 0],
+      anchor: "center",
+      offset: [0, -25],
     })
       .setLngLat(feature.geometry.coordinates)
       .addTo(map);
@@ -282,16 +567,19 @@
       userMarker.remove();
       userMarker = null;
     }
+    // The navigation arrow stands in for the static dot — a second blue disc
+    // would sit under a rotating, pitched marker.
+    if (navActive) return;
     if (!loaded || !userLocationAvailable) return;
     const element = document.createElement("div");
-    element.style.width = "32px";
-    element.style.height = "32px";
+    element.style.width = "24px";
+    element.style.height = "24px";
     element.style.pointerEvents = "none";
     const image = document.createElement("img");
     image.src = markerIcons.userLocation;
     image.alt = "";
-    image.width = 32;
-    image.height = 32;
+    image.width = 24;
+    image.height = 24;
     element.appendChild(image);
     userMarker = new maplibregl.Marker({
       element,
@@ -301,65 +589,6 @@
       .addTo(map);
   }
 
-  function routeLineMidpoint(coordinates) {
-    if (!coordinates.length) return null;
-    if (coordinates.length === 1) return coordinates[0];
-    const lengths = [];
-    let totalLength = 0;
-    for (let index = 1; index < coordinates.length; index += 1) {
-      const first = coordinates[index - 1];
-      const second = coordinates[index];
-      const latitude = ((first[1] + second[1]) * Math.PI) / 360;
-      const longitudeDelta = (second[0] - first[0]) * Math.cos(latitude);
-      const latitudeDelta = second[1] - first[1];
-      const length = Math.hypot(longitudeDelta, latitudeDelta);
-      lengths.push(length);
-      totalLength += length;
-    }
-    if (totalLength === 0) return coordinates[0];
-    let remaining = totalLength / 2;
-    for (let index = 0; index < lengths.length; index += 1) {
-      const length = lengths[index];
-      if (remaining <= length || index === lengths.length - 1) {
-        const fraction = length === 0 ? 0 : remaining / length;
-        const first = coordinates[index];
-        const second = coordinates[index + 1];
-        return [
-          first[0] + (second[0] - first[0]) * fraction,
-          first[1] + (second[1] - first[1]) * fraction,
-        ];
-      }
-      remaining -= length;
-    }
-    return coordinates[coordinates.length - 1];
-  }
-
-  function renderRouteLineBubble() {
-    if (routeLineMarker) {
-      routeLineMarker.remove();
-      routeLineMarker = null;
-    }
-    if (!loaded) return;
-    const coordinates = route.features[0]?.geometry?.coordinates || [];
-    const routeName = document
-      .querySelector?.(".route-map-label strong")
-      ?.textContent?.trim();
-    const midpoint = routeLineMidpoint(coordinates);
-    if (!routeName || !midpoint) return;
-    const element = document.createElement("div");
-    element.className = "route-line-bubble";
-    element.style.borderColor = routeColour;
-    element.style.color = routeColour;
-    element.textContent = routeName;
-    routeLineMarker = new maplibregl.Marker({
-      element,
-      anchor: "center",
-    })
-      .setLngLat(midpoint)
-      .addTo(map);
-    routeLineMarker.getElement().style.zIndex = "12";
-  }
-
   function removeLiveMarker(key) {
     const liveMarker = liveMarkers.get(key);
     if (!liveMarker) return;
@@ -367,22 +596,36 @@
     liveMarkers.delete(key);
   }
 
-  function addLiveMarker(key, agency, coordinates, routeNumber) {
+  // Wheels-style marker: 32px white disc ringed in the operator colour, the
+  // route number in the same colour, a pulsing ring, and a conic progress
+  // arc for the share of the segment travelled. ETA-inferred and tracked
+  // buses look identical.
+  function addLiveMarker(key, agency, coordinates, routeNumber, progress) {
+    const estimated = agency === "eta";
+    const colour =
+      agency === "kmb"
+        ? "#EE171F"
+        : agency === "ctb"
+          ? "#0053B9"
+          : (typeof liveConfig === "object" && liveConfig && liveConfig.colour) ||
+            "#34C759";
     const element = document.createElement("div");
     element.className = "live-bus-marker";
-    if (agency === "gmb") {
-      element.className += " live-bus-estimated";
-    }
-    const colour = agency === "gmb" ? "#34C759" : agency === "ctb" ? "#0053B9" : "#EF4444";
     element.style.setProperty("--live-bus-color", colour);
     element.style.zIndex = "15";
     const pulse = document.createElement("span");
     pulse.className = "live-bus-pulse";
+    element.appendChild(pulse);
     const badge = document.createElement("span");
     badge.className = "live-bus-badge";
-    badge.style.backgroundColor = colour;
     if (routeNumber) {
       badge.textContent = routeNumber;
+      badge.style.fontSize =
+        routeNumber.length <= 2
+          ? "14px"
+          : routeNumber.length === 3
+            ? "11px"
+            : "9px";
     } else {
       const image = document.createElement("img");
       image.src = markerIcons.liveBus;
@@ -391,16 +634,11 @@
       image.height = 18;
       badge.appendChild(image);
     }
-    if (agency !== "gmb") element.appendChild(pulse);
     element.appendChild(badge);
-    if (agency === "gmb") {
-      badge.style.opacity = "0.6";
-      const label = document.createElement("span");
-      label.className = "live-bus-estimated-label";
-      label.textContent = "預計";
-      label.style.opacity = "0.6";
-      element.appendChild(label);
-    }
+    const arc = document.createElement("div");
+    arc.className = "live-bus-progress";
+    element.appendChild(arc);
+    updateLiveProgress(element, progress, colour);
     const marker = new maplibregl.Marker({
       element,
       anchor: "center",
@@ -408,7 +646,94 @@
     })
       .setLngLat(coordinates)
       .addTo(map);
-    liveMarkers.set(key, { marker, element });
+    liveMarkers.set(key, { marker, element, colour });
+  }
+
+  function updateLiveProgress(element, progress, colour) {
+    const arc = element.querySelector(".live-bus-progress");
+    if (!arc) return;
+    const value = Number(progress);
+    if (Number.isFinite(value) && value > 0) {
+      const degrees = Math.min(1, value) * 360;
+      arc.style.background = `conic-gradient(${colour} 0deg ${degrees}deg, transparent ${degrees}deg 360deg)`;
+      arc.style.display = "block";
+    } else {
+      arc.style.display = "none";
+    }
+  }
+
+  // Mirrors `stitch_parts` in src/api/shape.rs: joins the parts of a
+  // MultiLineString into one ordered polyline, reversing parts drawn
+  // backwards and dropping repeated junction points, so Rust's
+  // `distance_along` values land on the same positions here.
+  function flattenRouteCoords(geometry) {
+    if (!geometry) return [];
+    const parts =
+      geometry.type === "MultiLineString"
+        ? geometry.coordinates
+        : geometry.type === "LineString"
+          ? [geometry.coordinates]
+          : [];
+    const points = [];
+    const samePoint = (a, b) => a[0] === b[0] && a[1] === b[1];
+    for (const part of parts) {
+      let ordered = part;
+      const tail = points[points.length - 1];
+      if (
+        tail &&
+        part.length &&
+        !samePoint(part[0], tail) &&
+        samePoint(part[part.length - 1], tail)
+      ) {
+        ordered = [...part].reverse();
+      }
+      for (const point of ordered) {
+        if (!points.length || !samePoint(points[points.length - 1], point)) {
+          points.push(point);
+        }
+      }
+    }
+    return points;
+  }
+
+  // The flattened route only changes when a different geometry is loaded —
+  // rebuilding the array every animation frame just re-does identical work.
+  let liveRouteGeometry = null;
+  let liveRouteCoordsCache = [];
+  function liveRouteCoordinates() {
+    const geometry = route.features[0]?.geometry;
+    if (geometry !== liveRouteGeometry) {
+      liveRouteGeometry = geometry;
+      liveRouteCoordsCache = flattenRouteCoords(geometry);
+    }
+    return liveRouteCoordsCache;
+  }
+
+  // Fresh snapshots can disagree with the dead-reckoned position (the bus
+  // ran late, an ETA slipped, a segment hop re-anchored the window). Rather
+  // than teleporting, glide from where the marker is drawn to the new
+  // position over this many seconds.
+  const LIVE_BLEND_SECONDS = 0.7;
+
+  function liveBusDisplayPosition(bus, routeCoordinates, now) {
+    let position = window.hkMapLiveBuses?.interpolatePosition(
+      bus,
+      liveConfig?.stops || [],
+      routeCoordinates,
+    );
+    if (position && bus._blend_from) {
+      const t = (now - bus._blend_at) / LIVE_BLEND_SECONDS;
+      if (t >= 1) {
+        delete bus._blend_from;
+      } else {
+        const eased = 1 - (1 - t) * (1 - t);
+        position = [
+          bus._blend_from[0] + (position[0] - bus._blend_from[0]) * eased,
+          bus._blend_from[1] + (position[1] - bus._blend_from[1]) * eased,
+        ];
+      }
+    }
+    return position;
   }
 
   function updateLiveBusPositions() {
@@ -418,8 +743,11 @@
       return;
     }
     const now = Date.now() / 1000;
-    const routeCoordinates =
-      route.features[0]?.geometry?.coordinates || [];
+    const routeCoordinates = liveRouteCoordinates();
+    const positions = new Map();
+    const shownProgress = new Map();
+    let trackedCount = 0;
+    let inferredCount = 0;
     for (const [key, bus] of liveBuses) {
       const lastSeen = Number(bus.last_seen_timestamp);
       if (!Number.isFinite(lastSeen) || now - lastSeen > 180) {
@@ -427,18 +755,44 @@
         removeLiveMarker(key);
         continue;
       }
-      const position = window.hkMapLiveBuses?.interpolatePosition(
-        bus,
-        liveConfig.stops,
-        routeCoordinates,
-      );
-      if (!position) {
+      const position = liveBusDisplayPosition(bus, routeCoordinates, now);
+      if (bus._agency === "eta") {
+        if (position) inferredCount += 1;
+      } else {
+        trackedCount += 1;
+      }
+      // With no route geometry the only position interpolatePosition can
+      // offer is a straight stop-to-stop chord — a marker floating off the
+      // map lines. No marker is strictly better than a wrong one.
+      if (!position || routeProvisional || routeCoordinates.length < 2) {
         removeLiveMarker(key);
         continue;
       }
+      positions.set(key, position);
+      shownProgress.set(
+        key,
+        window.hkMapLiveBuses?.advancedProgress(bus, now) ??
+          (Number(bus.progress) || 0),
+      );
+    }
+    reportLiveSource(trackedCount, inferredCount);
+    for (const [key, bus] of liveBuses) {
+      const position = positions.get(key);
+      if (!position) continue;
+      // Auto mode prefers real tracked positions — while any Wheels bus is
+      // reporting, ETA-inferred markers stay hidden so the two feeds never
+      // double-draw a vehicle. Inferred markers only appear when the tracker
+      // feed is silent.
+      if (bus._agency === "eta" && trackedCount > 0) {
+        removeLiveMarker(key);
+        continue;
+      }
+      const progress = shownProgress.get(key) ?? bus.progress;
       const current = liveMarkers.get(key);
-      if (current) current.marker.setLngLat(position);
-      else addLiveMarker(key, bus._agency, position, liveConfig.route);
+      if (current) {
+        current.marker.setLngLat(position);
+        updateLiveProgress(current.element, progress, current.colour);
+      } else addLiveMarker(key, bus._agency, position, liveConfig.route, progress);
     }
     scheduleLiveAnimation();
   }
@@ -477,36 +831,50 @@
     if (!Array.isArray(message.active_buses)) return;
     const now = Date.now() / 1000;
     const seen = new Set();
+    const routeCoordinates = liveRouteCoordinates();
     for (const bus of message.active_buses) {
-      if (agency !== "gmb" && (
-        String(bus.route || "").toUpperCase() !== liveConfig.route ||
-        String(bus.bound || "").toUpperCase() !== liveConfig.direction
-      )) {
-        continue;
+      if (agency !== "gmb" && agency !== "eta") {
+        const expected = liveConfig.bounds?.[agency] || liveConfig.direction;
+        if (
+          String(bus.route || "").toUpperCase() !== liveConfig.route ||
+          String(bus.bound || "").toUpperCase() !== expected
+        ) {
+          continue;
+        }
       }
       const lastSeen = Number(bus.last_seen_timestamp);
       if (!Number.isFinite(lastSeen) || now - lastSeen > 180) continue;
       const key = `${agency}:${String(bus.id || "")}`;
       seen.add(key);
       const previous = liveBuses.get(key);
+      // Same stop pair: keep the marker's displayed progress (including
+      // drift past the stop while its ETA is stale) so a refresh never
+      // snaps it backwards — only a tracker-reported arrival (progress
+      // exactly 1) or a fully stale snapshot resets to the new value.
+      const previousProgress = previous
+        ? window.hkMapLiveBuses.advancedProgress(previous, now)
+        : null;
       if (
-        agency === "gmb" && previous &&
+        agency === "eta" &&
+        previous &&
         previous.last_stop_id === bus.last_stop_id &&
         previous.next_stop_id === bus.next_stop_id &&
-        now < Number(previous.predicted_arrival_at_next_stop) &&
-        window.hkMapLiveBuses.advancedProgress(previous, now) < 0.99 &&
+        previousProgress !== null &&
+        previousProgress < 1.15 &&
+        Number(previous.progress) !== 1 &&
         Number(bus.predicted_arrival_at_next_stop) <=
           Number(previous.predicted_arrival_at_next_stop) + 90
       ) {
-        bus.progress = Math.max(
-          Number(bus.progress) || 0,
-          window.hkMapLiveBuses.advancedProgress(previous, now),
-        );
+        bus.progress = Math.max(Number(bus.progress) || 0, previousProgress);
       }
+      const blendFrom = previous
+        ? liveBusDisplayPosition(previous, routeCoordinates, now)
+        : null;
       liveBuses.set(key, {
         ...bus,
         _agency: agency,
         _received_at: now,
+        ...(blendFrom ? { _blend_from: blendFrom, _blend_at: now } : {}),
       });
     }
     for (const [key, bus] of liveBuses) {
@@ -571,15 +939,22 @@
 
   function setLiveBuses(config) {
     const agencies = Array.isArray(config?.agencies)
-      ? [...new Set(config.agencies.filter((agency) => agency === "kmb" || agency === "ctb"))]
+      ? [...new Set(config.agencies.filter((agency) => agency === "kmb" || agency === "ctb" || agency === "gmb"))]
       : [];
     const next = {
       route: String(config?.route || "").toUpperCase(),
       direction: String(config?.direction || "").toUpperCase(),
       agencies,
+      bounds:
+        config?.bounds && typeof config.bounds === "object"
+          ? config.bounds
+          : {},
       stops: Array.isArray(config?.stops) ? config.stops : [],
     };
-    if (!next.route || !["I", "O"].includes(next.direction) || !agencies.length) {
+    // An empty route means "no live session" (leaving a route screen);
+    // GMB routes pass their number with no socket agencies — they run on
+    // ETA-inferred vehicles only and must not be treated as a clear.
+    if (!next.route) {
       clearLiveBuses();
       return;
     }
@@ -594,12 +969,29 @@
       liveConfig.agencies.join(",") === next.agencies.join(",") &&
       sameStops;
     if (unchanged) {
-      liveConfig = next;
+      liveConfig = { ...next, colour: liveConfig?.colour || null };
       scheduleLiveAnimation();
       return;
     }
+    // ETA-inferred vehicles arrive on the "eta" channel via setGmbVehicles;
+    // keep them across same-route tracker reconfigures so a stop projection
+    // refresh doesn't blank the prediction markers. A route change is a new
+    // session and clears stale inferred markers.
+    const sameRoute =
+      liveConfig &&
+      liveConfig.route === next.route &&
+      liveConfig.direction === next.direction;
+    const etaEntries = sameRoute
+      ? [...liveBuses.entries()].filter(([key]) => key.startsWith("eta:"))
+      : [];
+    const previousColour = sameRoute ? liveConfig?.colour : null;
     clearLiveBuses();
-    liveConfig = next;
+    for (const [key, bus] of etaEntries) liveBuses.set(key, bus);
+    liveConfig = {
+      ...next,
+      colour: previousColour || null,
+    };
+    reportLiveSource(0, liveBuses.size);
     for (const agency of agencies) {
       connectLiveSocket(agency);
     }
@@ -608,8 +1000,16 @@
 
   function addLayers() {
     map.addSource("hk-stops", { type: "geojson", data: stops });
+    map.addSource("hk-stops-past", { type: "geojson", data: EMPTY });
+    map.addSource("hk-stops-future", { type: "geojson", data: EMPTY });
     map.addSource("hk-route", { type: "geojson", data: route });
     map.addSource("hk-walk", { type: "geojson", data: walkFeatures() });
+    map.addSource("hk-journey-ride", { type: "geojson", data: journeyRide });
+    map.addSource("hk-journey-walk", { type: "geojson", data: journeyWalk });
+    // Registered here rather than on demand: setData on a missing source
+    // throws, and navigation can start before the style reports loaded.
+    map.addSource("hk-nav-done", { type: "geojson", data: navDone });
+    map.addSource("hk-nav-todo", { type: "geojson", data: navTodo });
 
     map.addLayer({
       id: "hk-route-outline",
@@ -645,67 +1045,387 @@
       },
     });
     map.addLayer({
-      id: "hk-stop-circles",
-      type: "circle",
-      source: "hk-stops",
+      id: "hk-journey-outline",
+      type: "line",
+      source: "hk-journey-ride",
+      layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "circle-radius": [
-          "case",
-          ["==", ["get", "id"], selectedStop || ""],
-          7,
-          5,
-        ],
-        "circle-color": routeColour,
-        "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": 2,
+        "line-color": "#ffffff",
+        "line-width": 9,
+        "line-opacity": 0.95,
       },
     });
     map.addLayer({
-      id: "hk-pin-circles",
-      type: "circle",
-      source: "hk-pins",
+      id: "hk-journey-line",
+      type: "line",
+      source: "hk-journey-ride",
+      layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "circle-radius": 8,
-        "circle-color": ["get", "colour"],
-        "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": 3,
+        "line-color": ["get", "color"],
+        "line-width": 5,
+        "line-opacity": 0.9,
       },
     });
+    map.addLayer({
+      id: "hk-journey-walk-outline",
+      type: "line",
+      source: "hk-journey-walk",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#ffffff",
+        "line-width": 7,
+        "line-opacity": 0.82,
+      },
+    });
+    map.addLayer({
+      id: "hk-journey-walk-line",
+      type: "line",
+      source: "hk-journey-walk",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": ["get", "color"],
+        "line-width": 4,
+        "line-opacity": ["case", ["get", "estimated"], 0.58, 1],
+        "line-dasharray": [1.1, 1.45],
+      },
+    });
+    const stopOuterRadius = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      8, 2, 10, 3.5, 14, 8, 18, 11, 24, 16,
+    ];
+    const stopInnerRadius = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      8, 1, 10, 1.75, 14, 4, 18, 5.5, 24, 8,
+    ];
+    map.addLayer({
+      id: "hk-stops-past-outer",
+      type: "circle",
+      source: "hk-stops-past",
+      paint: {
+        "circle-radius": stopOuterRadius,
+        "circle-color": mixColorWithWhite(routeColour, 50),
+        "circle-opacity": 1,
+      },
+    });
+    map.addLayer({
+      id: "hk-stops-past-inner",
+      type: "circle",
+      source: "hk-stops-past",
+      paint: {
+        "circle-radius": stopInnerRadius,
+        "circle-color": "#ffffff",
+        "circle-opacity": 1,
+      },
+    });
+    map.addLayer({
+      id: "hk-stops-future-outer",
+      type: "circle",
+      source: "hk-stops-future",
+      paint: {
+        "circle-radius": stopOuterRadius,
+        "circle-color": routeColour,
+        "circle-opacity": 1,
+      },
+    });
+    map.addLayer({
+      id: "hk-stops-future-inner",
+      type: "circle",
+      source: "hk-stops-future",
+      paint: {
+        "circle-radius": stopInnerRadius,
+        "circle-color": "#ffffff",
+        "circle-opacity": 1,
+      },
+    });
+    for (const layerId of ["hk-stops-past-outer", "hk-stops-future-outer"]) {
+      map.on("click", layerId, (event) =>
+        emit(event.features && event.features[0], "stop"),
+      );
+      map.on("mouseenter", layerId, () => {
+        map.getCanvas().style.cursor = "pointer";
+      });
+      map.on("mouseleave", layerId, () => {
+        map.getCanvas().style.cursor = "";
+      });
+    }
+    // Navigation geometry sits above everything: walked stretch in grey, the
+    // road still to walk in Google-blue over a white casing.
+    map.addLayer({
+      id: "hk-nav-done-line",
+      type: "line",
+      source: "hk-nav-done",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#9aa5a8",
+        "line-width": 5,
+        "line-opacity": 0.85,
+      },
+    });
+    map.addLayer({
+      id: "hk-nav-todo-outline",
+      type: "line",
+      source: "hk-nav-todo",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#ffffff",
+        "line-width": 9,
+        "line-opacity": 0.95,
+      },
+    });
+    map.addLayer({
+      id: "hk-nav-todo-line",
+      type: "line",
+      source: "hk-nav-todo",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#1a73e8",
+        "line-width": 6,
+        "line-opacity": 0.98,
+      },
+    });
+  }
 
-    map.on("click", "hk-stop-circles", (event) =>
-      emit(event.features && event.features[0], "stop"),
-    );
-    map.on("mouseenter", "hk-stop-circles", () => {
-      map.getCanvas().style.cursor = "pointer";
-    });
-    map.on("mouseleave", "hk-stop-circles", () => {
-      map.getCanvas().style.cursor = "";
-    });
+  function applyPendingFit() {
+    if (!loaded || !pendingFit || userCameraGesture) return;
+    const coordinates = pendingFit;
+    const focus = pendingFocus;
+    pendingFit = null;
+    pendingFocus = null;
+    fitCoordinates(coordinates, focus);
   }
 
   function fitCoordinates(coordinates, focus) {
     if (!loaded || !coordinates || coordinates.length === 0) return;
     resetCameraPadding();
+    // Leaving walking navigation hands over a tilted camera; framing a route
+    // or journey must always come back to a north-up, flat view.
     if (focus) {
-      map.easeTo({ center: focus, zoom: 16, offset: [0, -80], duration: 500 });
+      map.easeTo({
+        center: focus,
+        zoom: 16,
+        offset: [0, -80],
+        pitch: 0,
+        bearing: 0,
+        duration: 500,
+      });
       return;
     }
     if (coordinates.length === 1) {
-      map.easeTo({ center: coordinates[0], zoom: Math.max(map.getZoom(), 14) });
+      map.easeTo({
+        center: coordinates[0],
+        zoom: Math.max(map.getZoom(), 14),
+        pitch: 0,
+        bearing: 0,
+      });
       return;
     }
     const bounds = new maplibregl.LngLatBounds();
     coordinates.forEach((coordinate) => bounds.extend(coordinate));
     map.fitBounds(bounds, {
-      padding: { top: 90, right: 48, bottom: 180, left: 48 },
+      padding: { top: 90, right: 48, bottom: routeBottomPadding(), left: 48 },
       maxZoom: 15,
+      pitch: 0,
+      bearing: 0,
       duration: 500,
     });
   }
 
+  // The route or journey sheet can cover nearly half the screen — a fixed
+  // bottom pad pushes the far end of the line (and any live markers on it)
+  // under the sheet. Pad by the sheet's real height so the whole route
+  // stays visible.
+  function routeBottomPadding() {
+    const sheet =
+      document.querySelector(".journey-sheet") ||
+      document.querySelector(".route-sheet");
+    const rect = sheet?.getBoundingClientRect();
+    if (!rect || rect.height <= 0) return 180;
+    const mapRect = map.getContainer().getBoundingClientRect();
+    const covered = Math.max(
+      0,
+      mapRect.bottom - Math.max(rect.top, mapRect.top),
+    );
+    return Math.min(covered + 36, mapRect.height * 0.6);
+  }
+
+  // Walking navigation camera: the arrow sits in the lower third, so the
+  // instruction card at the top and the ETA card at the bottom never cover
+  // the road ahead.
+  function navPadding() {
+    return {
+      top: 116,
+      bottom: Math.round(map.getContainer().clientHeight * 0.38),
+      left: 0,
+      right: 0,
+    };
+  }
+
+  function navReducedMotion() {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  // Bearing of the walk's first real segment — duplicate vertices would
+  // otherwise yield a meaningless 0°.
+  function bearingAlong(coordinates) {
+    if (!Array.isArray(coordinates) || coordinates.length < 2) return 0;
+    const start = coordinates[0];
+    const target = coordinates.find((point) => distanceMetres(start, point) > 1);
+    if (!target) return 0;
+    const rad = Math.PI / 180;
+    const east = (target[0] - start[0]) * Math.cos(start[1] * rad);
+    const north = target[1] - start[1];
+    return (Math.atan2(east, north) / rad + 360) % 360;
+  }
+
+  function lineCollection(coordinates) {
+    return {
+      type: "FeatureCollection",
+      features:
+        Array.isArray(coordinates) && coordinates.length >= 2
+          ? [
+              {
+                type: "Feature",
+                geometry: { type: "LineString", coordinates },
+                properties: {},
+              },
+            ]
+          : [],
+    };
+  }
+
+  function startNavigation(coordinates, heading) {
+    const path = Array.isArray(coordinates) ? coordinates : [];
+    if (path.length < 2) return;
+    if (!loaded) {
+      pendingNav = { coordinates: path, heading };
+      return;
+    }
+    // Re-entering navigation (a reroute that restarts the camera) must not
+    // leave a stale arrow behind.
+    stopNavigation();
+    navActive = true;
+    navFollow = true;
+    navPosition = path[0];
+    navBearing = Number.isFinite(heading) ? heading : bearingAlong(path);
+    renderUserMarker();
+    const element = document.createElement("div");
+    element.className = "walk-nav-arrow";
+    navMarker = new maplibregl.Marker({
+      element,
+      anchor: "center",
+      rotation: navBearing,
+      rotationAlignment: "map",
+      pitchAlignment: "map",
+    })
+      .setLngLat(navPosition)
+      .addTo(map);
+    navDone = EMPTY;
+    navTodo = lineCollection(path);
+    map.getSource("hk-nav-done")?.setData(navDone);
+    map.getSource("hk-nav-todo")?.setData(navTodo);
+    // Rotation gestures fight a heading-locked camera.
+    map.dragRotate?.disable();
+    map.touchZoomRotate?.disableRotation?.();
+    // Padding has to ride the same call as the camera move: a setPadding()
+    // after easeTo cancels the animation mid-flight.
+    map.easeTo({
+      center: navPosition,
+      zoom: 18.5,
+      pitch: 55,
+      bearing: navBearing,
+      padding: navPadding(),
+      duration: navReducedMotion() ? 0 : 700,
+    });
+  }
+
+  function updateNavigation(lat, lon, heading) {
+    if (!navActive || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    navPosition = [Number(lon), Number(lat)];
+    if (Number.isFinite(heading)) {
+      // Shortest-arc damping: a raw GNSS bearing jitters enough to spin the
+      // arrow, so only 35% of the error is applied per fix.
+      const delta = (((heading - navBearing) % 360) + 540) % 360 - 180;
+      navBearing = (navBearing + delta * 0.35 + 360) % 360;
+    }
+    // The arrow always tracks the fix — panning ahead to look at the route
+    // must never freeze the user's own position on screen.
+    navMarker?.setLngLat(navPosition);
+    navMarker?.setRotation(navBearing);
+    if (navFollow && loaded) {
+      map.easeTo({
+        center: navPosition,
+        bearing: navBearing,
+        duration: navReducedMotion() ? 0 : 150,
+        easing: (t) => t,
+      });
+    }
+  }
+
+  function resumeNavigation() {
+    if (!navActive) return;
+    navFollow = true;
+    if (!navPosition || !loaded) return;
+    map.easeTo({
+      center: navPosition,
+      zoom: 18.5,
+      pitch: 55,
+      bearing: navBearing,
+      padding: navPadding(),
+      duration: navReducedMotion() ? 0 : 350,
+    });
+  }
+
+  function setNavigationProgress(done, todo) {
+    navDone = lineCollection(done);
+    navTodo = lineCollection(todo);
+    if (!loaded) return;
+    map.getSource("hk-nav-done")?.setData(navDone);
+    map.getSource("hk-nav-todo")?.setData(navTodo);
+  }
+
+  function stopNavigation() {
+    pendingNav = null;
+    if (!navActive) return;
+    navActive = false;
+    navFollow = false;
+    navPosition = null;
+    if (navMarker) {
+      navMarker.remove();
+      navMarker = null;
+    }
+    navDone = EMPTY;
+    navTodo = EMPTY;
+    if (loaded) {
+      map.getSource("hk-nav-done")?.setData(navDone);
+      map.getSource("hk-nav-todo")?.setData(navTodo);
+      map.dragRotate?.enable();
+      map.touchZoomRotate?.enableRotation?.();
+      // Reset synchronously: the detail screen's route fit lands on the next
+      // frame and would cancel a 400ms ease mid-flight, stranding the map at
+      // 55° with the sheet on top of it.
+      map.stop();
+      map.jumpTo({
+        pitch: 0,
+        bearing: 0,
+        padding: { top: 0, bottom: 0, left: 0, right: 0 },
+      });
+    }
+    renderUserMarker();
+  }
+
   function signalMapReady() {
-    const notify = () =>
+    const notify = () => {
       window.dispatchEvent(new CustomEvent("hk-map-ready"));
+      // Native splash lifts on this — it is also hard-capped at 1.5s so a
+      // slow load can never trap the user behind it.
+      try {
+        window.HkAndroid?.mapReady?.();
+      } catch {}
+    };
     if (window.__hkMainCssReady) {
       notify();
       return;
@@ -715,46 +1435,249 @@
 
   window.hkMap = {
     async init(elementId, icons) {
+      const __mark = (n) => {
+        try {
+          (window.__mt = window.__mt || { e: [] }).e.push([
+            n,
+            Math.round(performance.now()),
+          ]);
+        } catch {}
+      };
+      __mark("init");
       if (icons) markerIcons = icons;
       if (map || initializing) return;
-      if (!window.maplibregl || !window.hkMapStyle) {
-        window.setTimeout(
-          () => window.hkMap.init(elementId, markerIcons),
-          50,
-        );
+      if (!window.maplibregl || !window.pmtiles) {
+        if (typeof window.setTimeout === "function") {
+          window.setTimeout(
+            () => window.hkMap.init(elementId, markerIcons),
+            50,
+          );
+        }
         return;
       }
       initializing = true;
       try {
-        const response = await fetch(STYLE_URL);
-        if (!response.ok) throw new Error(`Map style request failed: ${response.status}`);
-        const baseStyle = await response.json();
-        const style = window.hkMapStyle(baseStyle);
+        const protocol = new pmtiles.Protocol();
+        maplibregl.addProtocol("pmtiles", protocol.tile);
+        const localAssets = markerIcons.localAssets || {};
+        // Native byte-range reads from the (uncompressed) APK asset — a
+        // getBytes call pulls only the ~50KB it needs instead of the whole
+        // archive having to land in the JS heap first.
+        const nativeRange = (() => {
+          const bridge = window.HkAndroid;
+          if (typeof bridge?.readAssetRange !== "function") return null;
+          return (url, offset, length) => {
+            const name = String(url).split("?")[0].split("/").pop();
+            const b64 = bridge.readAssetRange(name, offset, length);
+            if (!b64) throw new Error(`Asset range failed: ${name}`);
+            const bin = atob(b64);
+            const u8 = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+            return u8;
+          };
+        })();
+        let fontsPakPromise = null;
+        const loadFontsPak = () =>
+          (fontsPakPromise ??= Promise.all([
+            window.__hkFontsIdxPreload ??
+              fetch(markerIcons.fontsIdx).then((r) => r.json()),
+            // With nativeRange the pak is sliced per-request — no preload.
+            nativeRange
+              ? Promise.resolve(null)
+              : (window.__hkFontsPakPreload ??
+                fetch(markerIcons.fontsPak).then((r) => r.arrayBuffer())),
+          ]));
+        // Boot the shared worker pool before the map exists so tile decode
+        // runs in parallel with the pmtiles fetch instead of after it.
+        // Default pool is 1 worker — z17 needs ~20 tiles parsed, so give it
+        // more cores on real hardware.
+        try {
+          maplibregl.setWorkerCount?.(4);
+          maplibregl.prewarm?.();
+        } catch (_) {}
+        maplibregl.addProtocol("localmap", async (params) => {
+          const key = decodeURIComponent(
+            params.url.replace(/^localmap:\/\//, ""),
+          );
+          if (key.startsWith("fonts/") && markerIcons.fontsPak) {
+            (window.__glyphReqs = (window.__glyphReqs || 0) + 1);
+            const [idx, pak] = await loadFontsPak();
+            const span = idx[key];
+            // A range the font simply doesn't cover (e.g. the private-use
+            // block) must answer EMPTY, not throw — a throw surfaces as a
+            // tile/source error and stalls the whole render at deep zooms.
+            if (!span) return { data: new ArrayBuffer(0) };
+            if (nativeRange) {
+              return {
+                data: nativeRange(markerIcons.fontsPak, span[0], span[1]).buffer,
+              };
+            }
+            return { data: pak.slice(span[0], span[0] + span[1]) };
+          }
+          const url = localAssets[key];
+          if (!url) throw new Error(`Unbundled map asset: ${key}`);
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(`Map asset ${key}: ${response.status}`);
+          return {
+            data:
+              params.type === "json"
+                ? await response.json()
+                : await response.arrayBuffer(),
+          };
+        });
+        // With nativeRange the archive never enters the JS heap — each
+        // getBytes call lseeks the APK asset for its slice. The in-memory
+        // path stays as a fallback for desktop/test environments.
+        let tileBytesPromise = null;
+        const tileBytes = () =>
+          (tileBytesPromise ??=
+            window.__hkPmtilesPreload ??
+            fetch(markerIcons.pmtilesUrl).then((response) => {
+              if (!response.ok)
+                throw new Error(`PMTiles fetch failed: ${response.status}`);
+              return response.arrayBuffer();
+            }));
+        const styleResponse = await fetch(markerIcons.styleUrl);
+        if (!styleResponse.ok) throw new Error(`Map style request failed: ${styleResponse.status}`);
+        if (!nativeRange) {
+          const bytes = await tileBytes();
+          const magicOk =
+            bytes.byteLength === 0 ||
+            (bytes.byteLength > 16 &&
+              String.fromCharCode(...new Uint8Array(bytes.slice(0, 7))) ===
+                "PMTiles");
+          if (!magicOk) {
+            throw new Error("PMTiles payload is not a pmtiles archive");
+          }
+        }
+        __mark("fetch-done");
+        const style = await styleResponse.json();
+        style.glyphs = "localmap://fonts/{fontstack}/{range}.pbf";
+        style.sprite = "localmap://sprites/light";
+        // The archive only carries z0–15 — without maxzoom the renderer
+        // requests z16+ tiles, misses every one, and shows a flat sea-blue
+        // canvas. With it set, deeper zooms overzoom the z15 tiles instead.
+        if (style.sources?.protomaps) {
+          style.sources.protomaps.maxzoom = 15;
+        }
+        // Glyph ranges feed labels — fetch the pak eagerly so text lands
+        // with the first tiles instead of trailing them.
+        loadFontsPak().catch(() => {});
+        const bufferSource = {
+          getKey: () => PMTILES_KEY,
+          getBytes: (offset, length) => {
+            const t0 = performance.now();
+            const stat = (data) => {
+              const s = (window.__tileStats ??= { n: 0, ms: 0, bytes: 0 });
+              s.n++;
+              s.ms += performance.now() - t0;
+              s.bytes += data.byteLength;
+              return { data };
+            };
+            if (nativeRange) {
+              try {
+                return Promise.resolve(
+                  stat(nativeRange(markerIcons.pmtilesUrl, offset, length).buffer),
+                );
+              } catch (_) {}
+            }
+            return tileBytes().then((bytes) =>
+              stat(bytes.slice(offset, offset + length)),
+            );
+          },
+        };
+        protocol.add(new pmtiles.PMTiles(bufferSource));
+        // A fresh fix stashed by the MapView eval may already have beaten the
+        // fetch — opening straight onto it means the first painted tiles are
+        // the user's street instead of an overview that jumps away.
+        const launchFix = window.__hkFreshFix;
+        if (Array.isArray(launchFix)) {
+          userLocation = launchFix;
+          userLocationAvailable = true;
+          pendingLaunchFix = launchFix;
+        }
+        const container = document.getElementById?.(elementId);
+        const overviewCam = { center: [114.14, 22.355], zoom: 11 };
+        // Straight to street zoom when the fix is known: high-zoom tiles are
+        // each tiny (a few streets), so ~20 of them beat a couple of dense
+        // district tiles — measured ~0.9s to load vs ~19s at z13.
         map = new maplibregl.Map({
           container: elementId,
           style,
-          center: userLocation,
-          zoom: 15.5,
+          center: launchFix ? { lng: launchFix[0], lat: launchFix[1] } : overviewCam.center,
+          zoom: launchFix ? 17 : overviewCam.zoom,
           attributionControl: false,
+          validateStyle: false,
+          crossSourceCollisions: false,
+          refreshExpiredTiles: false,
         });
+        __mark("map-created");
+        window.__map = map;
+        map.on("load", () => __mark("load"));
+        map.on("idle", () => __mark("idle"));
+        let sawTile = false;
+        map.on("sourcedata", (e) => {
+          if (!sawTile && e.sourceDataType === "content" && e.tile) {
+            sawTile = true;
+            __mark("first-tile");
+          }
+        });
+        let sawFrame = false;
+        map.on("render", () => {
+          if (sawFrame) return;
+          sawFrame = true;
+          __mark("first-frame");
+        });
+        // The canvas can be created while the container is hidden behind
+        // onboarding, leaving a narrow strip. Resize whenever it changes.
+        if (window.ResizeObserver && container) {
+          new ResizeObserver(() => {
+            if (!map || container.clientWidth === 0) return;
+            map.resize();
+            map.triggerRepaint();
+          }).observe(container);
+        }
         if (maplibregl.AttributionControl) {
           map.addControl(new maplibregl.AttributionControl({
-            compact: false,
-            customAttribution: '<a href="https://maplibre.org/" target="_blank">MapLibre</a>',
-          }), "top-left");
+            compact: true,
+            customAttribution:
+              '<a href="https://maplibre.org/" target="_blank">MapLibre</a> © OpenStreetMap',
+          }), "bottom-left");
         }
         map.on("moveend", () => {
-          const center = map.getCenter();
-          window.dispatchEvent(
-            new CustomEvent("hk-map-event", {
-              detail: {
-                id: "",
-                kind: "map-center",
-                lat: center.lat,
-                lon: center.lng,
-              },
-            }),
-          );
+          userCameraGesture = false;
+          applyPendingFit();
+          emitMapCenter();
+        });
+        map.on("movestart", (event) => {
+          // While the picker is up, a gesture invalidates the pinned centre
+          // immediately so the reticle lifts and the CTA dims.
+          if (document.querySelector(".destination-picker")) {
+            window.dispatchEvent(
+              new CustomEvent("hk-map-event", {
+                detail: { id: "", kind: "map-center-moving" },
+              }),
+            );
+          }
+          // A real gesture (not our own easeTo) hands the camera back to the
+          // user — navigation keeps moving the arrow but stops chasing it.
+          if (event.originalEvent && navActive && navFollow) {
+            navFollow = false;
+            window.dispatchEvent(
+              new CustomEvent("hk-map-event", {
+                detail: { id: "", kind: "navigation-pan" },
+              }),
+            );
+          }
+        });
+        for (const name of ["movestart", "zoomstart", "rotatestart", "pitchstart"]) {
+          map.on(name, (event) => {
+            if (event.originalEvent) userCameraGesture = true;
+          });
+        }
+        map.on("idle", () => {
+          userCameraGesture = false;
+          applyPendingFit();
         });
         map.on("dragend", () => {
           const center = map.project(map.getCenter());
@@ -772,18 +1695,50 @@
         });
         map.on("load", () => {
           loaded = true;
+          renderMtrOverlay();
           addLayers();
-          renderRouteLineBubble();
           renderPinMarkers();
           renderSelectedMarker();
           renderUserMarker();
-          if (document.querySelector(".home-page")) {
-            map.jumpTo({ center: userLocation, ...homePadding() });
+          // A fix that arrived before load (stashed from the eval's
+          // hk-location stash or an early setUserLocation) lands the camera
+          // straight on it — no animated dive, the splash hides the cut.
+          if (
+            pendingLaunchFix &&
+            !doveHome &&
+            !userCameraGesture &&
+            document.querySelector(".home-page")
+          ) {
+            doveHome = true;
+            map.jumpTo({ center: userLocation, zoom: 17, ...homePadding() });
           }
-          if (pendingFit) fitCoordinates(pendingFit, pendingFocus);
-          if (selectedStop !== null) window.hkMap.selectStop(selectedStop, !pendingFit);
+          pendingLaunchFix = null;
+          // A picker mounted before the map finished loading gets its centre
+          // without waiting for a gesture.
+          if (document.querySelector(".destination-picker")) emitMapCenter();
+          const hadFit = Boolean(pendingFit);
+          applyPendingFit();
+          if (selectedStop !== null) window.hkMap.selectStop(selectedStop, !hadFit);
+          // Navigation can be requested before the style is ready; its
+          // sources only exist now.
+          if (pendingNav) {
+            const nav = pendingNav;
+            pendingNav = null;
+            startNavigation(nav.coordinates, nav.heading);
+          }
           scheduleLiveAnimation();
           signalMapReady();
+          // The WebView compositor can show a stale narrow strip after
+          // onboarding; re-sizing and forcing a repaint restores the canvas.
+          const refresh = () => {
+            map.resize();
+            map.triggerRepaint();
+          };
+          if (container) {
+            [0, 300, 1200, 3000].forEach((delay) =>
+              window.setTimeout(refresh, delay),
+            );
+          }
         });
       } catch (error) {
         initializing = false;
@@ -794,7 +1749,8 @@
         );
       }
     },
-    setRoute(coordinates, colour) {
+    setRoute(coordinates, colour, provisional) {
+      routeProvisional = !!provisional;
       routeColour = colour || "#0053B9";
       route = {
         type: "FeatureCollection",
@@ -813,44 +1769,124 @@
         map.getSource("hk-route").setData(route);
         map.setPaintProperty("hk-route-line", "line-color", routeColour);
         map.setPaintProperty("hk-route-outline", "line-color", "#ffffff");
-        map.setPaintProperty("hk-stop-circles", "circle-color", routeColour);
-        renderRouteLineBubble();
+        map.setPaintProperty("hk-stops-future-outer", "circle-color", routeColour);
+        map.setPaintProperty(
+          "hk-stops-past-outer",
+          "circle-color",
+          mixColorWithWhite(routeColour, 50),
+        );
+        applyStops();
         renderSelectedMarker();
       }
     },
-    setStops(features) {
-      stops = featureCollection(features || []);
+    setTrack(lines, colour) {
+      routeProvisional = false;
+      routeColour = colour || "#005a33";
+      route = {
+        type: "FeatureCollection",
+        features:
+          Array.isArray(lines) && lines.length
+            ? [
+                {
+                  type: "Feature",
+                  geometry: { type: "MultiLineString", coordinates: lines },
+                  properties: {},
+                },
+              ]
+            : [],
+      };
       if (loaded) {
-        map.getSource("hk-stops").setData(stops);
-        renderSelectedMarker();
+        map.getSource("hk-route").setData(route);
+        map.setPaintProperty("hk-route-line", "line-color", routeColour);
+        map.setPaintProperty("hk-route-outline", "line-color", "#ffffff");
+        map.setPaintProperty("hk-stops-future-outer", "circle-color", routeColour);
+        map.setPaintProperty(
+          "hk-stops-past-outer",
+          "circle-color",
+          mixColorWithWhite(routeColour, 50),
+        );
+        applyStops();
+      }
+    },
+    setStops(features) {
+      rawStops = featureCollection(features || []);
+      applyStops();
+    },
+    // Journey planner: segments = [{coordinates: [[lon,lat],…], colour,
+    // walk, estimated}]. Rides draw in each leg's operator colour, walks as a
+    // dashed pedestrian line — `estimated` marks straight endpoint
+    // fallbacks drawn lighter than verified street geometry.
+    setJourney(segments) {
+      const rides = [];
+      const walks = [];
+      for (const segment of Array.isArray(segments) ? segments : []) {
+        const coordinates = segment.coordinates || [];
+        if (coordinates.length < 2) continue;
+        const feature = {
+          type: "Feature",
+          geometry: { type: "LineString", coordinates },
+          properties: {
+            color: segment.colour || "#0053B9",
+            estimated: segment.estimated === true,
+          },
+        };
+        (segment.walk ? walks : rides).push(feature);
+      }
+      journeyRide = { type: "FeatureCollection", features: rides };
+      journeyWalk = { type: "FeatureCollection", features: walks };
+      if (loaded) {
+        map.getSource("hk-journey-ride").setData(journeyRide);
+        map.getSource("hk-journey-walk").setData(journeyWalk);
       }
     },
     setLiveBuses(config) {
       setLiveBuses(config);
     },
+    setLiveSource() {
+      // Source is now derived automatically from whichever channel actually
+      // has vehicles: tracked buses take the "wheels" label, ETA-inferred
+      // vehicles fall back to "eta". Kept as a no-op for older callers.
+    },
     setGmbVehicles(config) {
-      if (liveConfig?.agencies.join(",") !== "gmb") {
-        clearLiveBuses();
+      // Inferred vehicles live in their own "eta" channel so they can
+      // coexist with real socket-tracked buses and be told apart from them;
+      // they must not add a socket agency — there is no gmb feed.
+      // A live session must already exist (opened by setLiveBuses) and the
+      // payload must belong to it: a stale inferred-arrivals push after the
+      // map was cleared (or while another route is showing) must not
+      // resurrect a config and draw markers against the wrong geometry.
+      if (
+        !liveConfig ||
+        !liveConfig.route ||
+        String(config?.route || "").toUpperCase() !== liveConfig.route ||
+        // A stale push from a previous direction on the same route must not
+        // inject vehicles whose stop pairs index the wrong direction's list.
+        (config?.direction !== undefined &&
+          String(config.direction).toUpperCase() !== liveConfig.direction)
+      ) {
+        return;
       }
-      liveConfig = { agencies: ["gmb"], stops: config.stops || [] };
-      handleLiveMessage("gmb", {
+      liveConfig = {
+        route: config.route || liveConfig?.route || "",
+        direction: liveConfig?.direction || "",
+        agencies: liveConfig?.agencies || [],
+        bounds: liveConfig?.bounds || {},
+        stops: config.stops?.length ? config.stops : liveConfig?.stops || [],
+        colour: config.colour || liveConfig?.colour || null,
+      };
+      handleLiveMessage("eta", {
         data: JSON.stringify({ active_buses: config.vehicles || [] }),
       });
     },
     selectStop(id, center = true) {
       selectedStop = id === null || id === undefined ? null : String(id);
       if (loaded) {
-        map.setPaintProperty("hk-stop-circles", "circle-radius", [
-          "case",
-          ["==", ["get", "id"], selectedStop || ""],
-          7,
-          5,
-        ]);
+        applyStopSplit();
         renderSelectedMarker();
         const selected = stops.features.find(
           (feature) => feature.properties.id === selectedStop,
         );
-        if (selected && center && Date.now() > focusGuardUntil) {
+        if (selected && center && Date.now() > focusGuardUntil && !userCameraGesture) {
           if (!document.querySelector(".home-page")) resetCameraPadding();
           map.easeTo({
             center: selected.geometry.coordinates,
@@ -869,8 +1905,18 @@
       userLocationAvailable = true;
       renderUserMarker();
       renderWalkLine();
-      if (loaded && center) {
-        map.easeTo({ center: userLocation, zoom: 15.5, duration: 500 });
+      if (center && !userCameraGesture) {
+        if (!loaded) {
+          pendingLaunchFix = userLocation;
+          return;
+        }
+        userCameraGesture = false;
+        if (doveHome) {
+          map.easeTo({ center: userLocation, zoom: 17, duration: 500, ...homePadding() });
+        } else {
+          doveHome = true;
+          map.jumpTo({ center: userLocation, zoom: 17, ...homePadding() });
+        }
       }
     },
     setFallbackLocation(lat, lon, center) {
@@ -878,15 +1924,33 @@
       userLocationAvailable = false;
       renderUserMarker();
       renderWalkLine();
-      if (loaded && center) {
-        map.easeTo({ center: userLocation, zoom: 15.5, duration: 500, ...homePadding() });
+      if (center) {
+        if (!loaded) {
+          pendingLaunchFix = userLocation;
+          return;
+        }
+        userCameraGesture = false;
+        if (doveHome) {
+          map.easeTo({ center: userLocation, zoom: 17, duration: 500, ...homePadding() });
+        } else {
+          doveHome = true;
+          map.jumpTo({ center: userLocation, zoom: 17, ...homePadding() });
+        }
       }
     },
     clear() {
+      stopNavigation();
       clearLiveBuses();
       pins = EMPTY;
       stops = EMPTY;
+      rawStops = EMPTY;
       route = EMPTY;
+      journeyRide = EMPTY;
+      journeyWalk = EMPTY;
+      // Until a non-provisional setRoute/setTrack lands there is no real
+      // geometry on screen — live markers must stay suppressed, never
+      // resurrected by a stale inferred-arrivals push.
+      routeProvisional = true;
       selectedStop = null;
       pinMarkers.forEach((marker) => marker.remove());
       pinMarkers = [];
@@ -894,13 +1958,13 @@
         selectedMarker.remove();
         selectedMarker = null;
       }
-      if (routeLineMarker) {
-        routeLineMarker.remove();
-        routeLineMarker = null;
-      }
       if (loaded) {
         map.getSource("hk-stops").setData(stops);
+        map.getSource("hk-stops-past")?.setData(EMPTY);
+        map.getSource("hk-stops-future")?.setData(EMPTY);
         map.getSource("hk-route").setData(route);
+        map.getSource("hk-journey-ride")?.setData(EMPTY);
+        map.getSource("hk-journey-walk")?.setData(EMPTY);
         renderWalkLine();
       }
     },
@@ -908,14 +1972,496 @@
       pendingFit = coordinates;
       pendingFocus = focus;
       focusGuardUntil = focus ? Date.now() + 1500 : 0;
-      if (loaded) fitCoordinates(coordinates, focus);
+      applyPendingFit();
     },
-    recenter() {
+    reportCenter() {
+      if (!map?.isMoving()) emitMapCenter();
+    },
+    recenter(keepZoom = false) {
       if (loaded) {
-        map.easeTo({ center: userLocation, zoom: 15.5, duration: 450, ...homePadding() });
+        userCameraGesture = false;
+        const options = { center: userLocation, duration: 450, ...homePadding() };
+        if (!keepZoom) options.zoom = 15.5;
+        map.easeTo(options);
       }
     },
+    // Walking navigation. `stopNavigation` is idempotent so a gesture Back
+    // (which never reaches the exit button) cannot leave a 55° camera or a
+    // live arrow behind.
+    startNavigation(coordinates, heading) {
+      startNavigation(coordinates, heading);
+    },
+    updateNavigation(lat, lon, heading) {
+      updateNavigation(lat, lon, heading);
+    },
+    setNavigationProgress(done, todo) {
+      setNavigationProgress(done, todo);
+    },
+    resumeNavigation() {
+      resumeNavigation();
+    },
+    stopNavigation() {
+      stopNavigation();
+    },
+    setMtrOverlay(config) {
+      mtrOverlay = config;
+      if (config?.exitIconUrl) mtrExitIconUrl = config.exitIconUrl;
+      if (!mtrOverlayLoaded && config && config.routesUrl) {
+        mtrOverlayLoaded = true;
+        fetch(config.routesUrl)
+          .then((response) => (response.ok ? response.json() : null))
+          .then((routes) => {
+            mtrRoutes = routes;
+            renderMtrOverlay();
+            // Pins may already exist from raw coordinates — rebuild them so
+            // the invisible MTR tap targets sit on the snapped positions.
+            renderPinMarkers();
+          })
+          .catch(() => {});
+      }
+      if (!mtrExitsLoaded && config && config.exitsUrl) {
+        mtrExitsLoaded = true;
+        fetch(config.exitsUrl)
+          .then((response) => (response.ok ? response.json() : null))
+          .then((exits) => {
+            if (Array.isArray(exits)) {
+              mtrExits = exits.map((exit) => ({
+                id: `${exit.name_en}-${exit.exit}`,
+                name: `${exit.name_zh} ${exit.exit}出口`,
+                lon: exit.lng,
+                lat: exit.lat,
+              }));
+              mtrExitById = new Map(mtrExits.map((exit) => [exit.id, exit]));
+              if (!mtrExitHandlersAttached && map) {
+                mtrExitHandlersAttached = true;
+                map.on("move", scheduleMtrExitMarkers);
+                map.on("zoom", scheduleMtrExitMarkers);
+              }
+            }
+            renderMtrOverlay();
+          })
+          .catch(() => {});
+      }
+      renderMtrOverlay();
+    },
   };
+
+  let mtrOverlay = null;
+  let mtrOverlayLoaded = false;
+  let mtrRoutes = null;
+  let mtrExits = null;
+  let mtrExitsLoaded = false;
+  let mtrExitIconUrl = null;
+  let mtrExitById = new Map();
+  let mtrExitHandlersAttached = false;
+  const mtrExitMarkers = new Map();
+  let mtrExitScheduled = false;
+  let mtrExitLastRun = 0;
+
+  const MTR_LAYER_IDS = [
+    "mtr-routes-casing",
+    "mtr-routes-line",
+    "mtr-stations-outer",
+    "mtr-stations-inner",
+    "mtr-interchange-stations-outer",
+    "mtr-interchange-stations-inner",
+    "mtr-exits-circle",
+  ];
+
+  function mtrLineIndex() {
+    const index = new Map();
+    for (const feature of mtrRoutes?.features || []) {
+      const name = feature?.properties?.line_name;
+      if (!name) continue;
+      let entry = index.get(name);
+      if (!entry) {
+        entry = { coords: [], color: feature?.properties?.color };
+        index.set(name, entry);
+      }
+      const geometry = feature?.geometry;
+      if (geometry?.type === "LineString") {
+        entry.coords.push(geometry.coordinates);
+      } else if (geometry?.type === "MultiLineString") {
+        entry.coords.push(...geometry.coordinates);
+      }
+    }
+    return index;
+  }
+
+  // Station coordinates come from a different dataset than the track lines,
+  // so raw dots float off the track. Project every dot onto the geometry of
+  // its own lines and adopt the drawn line colour so they always match.
+  const mtrSnapCache = new WeakMap();
+  function snappedMtrCollection(collection) {
+    if (!collection || !mtrRoutes) return collection;
+    const cached = mtrSnapCache.get(collection);
+    if (cached) return cached;
+    const index = mtrLineIndex();
+    const snapped = {
+      ...collection,
+      features: (collection.features || []).map((feature) => {
+        const codes = feature?.properties?.lines;
+        const coord = feature?.geometry?.coordinates;
+        if (!Array.isArray(codes) || !Array.isArray(coord)) return feature;
+        const lines = [];
+        let colour = null;
+        for (const code of codes) {
+          const entry = index.get(code);
+          if (entry) {
+            lines.push(...entry.coords);
+            colour = colour || entry.color;
+          }
+        }
+        const point = lines.length ? snapCoordToLines(coord, lines, 300) : null;
+        return {
+          ...feature,
+          geometry: point
+            ? { type: "Point", coordinates: point }
+            : feature.geometry,
+          properties: {
+            ...feature.properties,
+            color: colour || feature?.properties?.color,
+          },
+        };
+      }),
+    };
+    mtrSnapCache.set(collection, snapped);
+    return snapped;
+  }
+
+  function ensureMtrExitStyle() {
+    if (document.getElementById("mtr-exit-marker-style")) return;
+    const style = document.createElement("style");
+    style.id = "mtr-exit-marker-style";
+    style.textContent =
+      "@keyframes exitMarkerIn{0%{transform:scale(.2);opacity:0}60%{transform:scale(1.15);opacity:1}80%{transform:scale(.94);opacity:1}100%{transform:scale(1);opacity:1}}@keyframes exitMarkerOut{0%{transform:scale(1);opacity:1}100%{transform:scale(.6);opacity:0}}@media (prefers-reduced-motion: reduce){.exit-marker-inner{animation:none !important}}";
+    document.head.appendChild(style);
+  }
+
+  function mtrExitMarkerElement(exit) {
+    ensureMtrExitStyle();
+    const element = document.createElement("div");
+    element.style.width = "23px";
+    element.style.height = "23px";
+    element.style.pointerEvents = "auto";
+    element.title = exit.name || exit.id;
+    const inner = document.createElement("div");
+    inner.className = "exit-marker-inner";
+    inner.style.width = "100%";
+    inner.style.height = "100%";
+    inner.style.opacity = "0";
+    inner.style.willChange = "transform, opacity";
+    const image = document.createElement("img");
+    image.src = mtrExitIconUrl || "";
+    image.alt = exit.name || "Exit";
+    image.style.width = "23px";
+    image.style.height = "23px";
+    image.style.display = "block";
+    image.draggable = false;
+    inner.appendChild(image);
+    element.appendChild(inner);
+    requestAnimationFrame(() => {
+      inner.style.animation =
+        "exitMarkerIn 260ms cubic-bezier(.215,.61,.355,1) forwards";
+    });
+    element.__inner = inner;
+    return element;
+  }
+
+  function updateMtrExitMarkers() {
+    mtrExitScheduled = false;
+    if (!map || !loaded) return;
+    const now = performance.now();
+    if (map.getZoom() < 15 || !mtrOverlayEnabled() || !mtrExits) {
+      mtrExitMarkers.forEach((marker) => marker.remove());
+      mtrExitMarkers.clear();
+      mtrExitLastRun = now;
+      return;
+    }
+    if (now - mtrExitLastRun < 250) {
+      scheduleMtrExitMarkers();
+      return;
+    }
+    mtrExitLastRun = now;
+    const bounds = map.getBounds();
+    const wanted = new Set();
+    for (const exit of mtrExits) {
+      if (
+        exit.lon >= bounds.getWest() &&
+        exit.lon <= bounds.getEast() &&
+        exit.lat >= bounds.getSouth() &&
+        exit.lat <= bounds.getNorth()
+      ) {
+        wanted.add(exit.id);
+      }
+    }
+    mtrExitMarkers.forEach((marker, id) => {
+      if (wanted.has(id)) return;
+      const inner = marker.getElement().__inner;
+      if (!inner || inner.dataset.removing === "1") return;
+      inner.dataset.removing = "1";
+      inner.style.animation = "exitMarkerOut 140ms ease-out forwards";
+      const done = () => {
+        marker.remove();
+        mtrExitMarkers.delete(id);
+      };
+      inner.addEventListener("animationend", done, { once: true });
+      setTimeout(done, 200);
+    });
+    for (const id of wanted) {
+      if (mtrExitMarkers.has(id)) continue;
+      const exit = mtrExitById.get(id);
+      if (!exit) continue;
+      const element = mtrExitMarkerElement(exit);
+      const marker = new maplibregl.Marker({
+        element,
+        anchor: "center",
+      }).setLngLat([exit.lon, exit.lat]);
+      marker.addTo(map);
+      mtrExitMarkers.set(id, marker);
+    }
+  }
+
+  function scheduleMtrExitMarkers() {
+    if (mtrExitScheduled) return;
+    mtrExitScheduled = true;
+    requestAnimationFrame(updateMtrExitMarkers);
+  }
+
+  // The rail overlay is opt-in: it renders only when the caller passes
+  // `enabled: true` or a non-empty `enabled` allowlist of rail categories.
+  // `lines` only carries geometry data — it never switches the overlay on,
+  // since the Rust side always sends the full rail dataset.
+  function mtrOverlayEnabled() {
+    if (!mtrOverlay) return false;
+    const { enabled } = mtrOverlay;
+    if (Array.isArray(enabled)) return enabled.length > 0;
+    return enabled === true;
+  }
+
+  // Interchange stations are drawn by their own layers, so drop them from
+  // the ordinary station source instead of drawing the same station twice.
+  function dedupeMtrStations(stations, interchanges) {
+    const stationFeatures = stations && stations.features;
+    const interchangeFeatures = interchanges && interchanges.features;
+    if (!Array.isArray(stationFeatures) || !Array.isArray(interchangeFeatures)) {
+      return stations;
+    }
+    const keyOf = (feature) => feature?.geometry?.coordinates?.join(",");
+    const interchangeKeys = new Set(
+      interchangeFeatures.map(keyOf).filter(Boolean),
+    );
+    return {
+      ...stations,
+      features: stationFeatures.filter(
+        (feature) => !keyOf(feature) || !interchangeKeys.has(keyOf(feature)),
+      ),
+    };
+  }
+
+  function mtrBeforeId() {
+    return map.getLayer("hk-route-outline") ? "hk-route-outline" : undefined;
+  }
+
+  function renderMtrOverlay() {
+    if (!loaded) return;
+    const hasOverlayLayers = MTR_LAYER_IDS.some((id) => map.getLayer?.(id));
+    if (!mtrOverlay && !hasOverlayLayers) return;
+    if (mtrRoutes) {
+      const source = map.getSource("mtr-routes");
+      if (source) source.setData(mtrRoutes);
+      else map.addSource("mtr-routes", { type: "geojson", data: mtrRoutes });
+    }
+    if (mtrOverlay?.stations) {
+      const stations = snappedMtrCollection(
+        dedupeMtrStations(mtrOverlay.stations, mtrOverlay.interchanges),
+      );
+      const source = map.getSource("mtr-stations");
+      if (source) source.setData(stations);
+      else map.addSource("mtr-stations", { type: "geojson", data: stations });
+    }
+    if (mtrOverlay?.interchanges) {
+      const interchanges = snappedMtrCollection(mtrOverlay.interchanges);
+      const source = map.getSource("mtr-interchange-stations");
+      if (source) source.setData(interchanges);
+      else
+        map.addSource("mtr-interchange-stations", {
+          type: "geojson",
+          data: interchanges,
+        });
+    }
+    if (mtrExits) {
+      const exits = {
+        type: "FeatureCollection",
+        features: mtrExits.map((exit) => ({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [exit.lon, exit.lat] },
+          properties: { id: exit.id, name: exit.name },
+        })),
+      };
+      const source = map.getSource("mtr-exits");
+      if (source) source.setData(exits);
+      else map.addSource("mtr-exits", { type: "geojson", data: exits });
+    }
+    if (map.getSource("mtr-routes") && !map.getLayer?.("mtr-routes-casing")) {
+      map.addLayer({
+        id: "mtr-routes-casing",
+        type: "line",
+        source: "mtr-routes",
+        paint: {
+          "line-width": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            3.6,
+            14,
+            4.8,
+            24,
+            24,
+          ],
+          "line-color": "#fff",
+          "line-opacity": 0.8,
+        },
+        layout: { "line-cap": "round", "line-join": "round" },
+      }, mtrBeforeId());
+      map.addLayer({
+        id: "mtr-routes-line",
+        type: "line",
+        source: "mtr-routes",
+        paint: {
+          "line-width": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            1.2,
+            14,
+            2.4,
+            24,
+            9,
+          ],
+          "line-color": ["get", "color"],
+          "line-opacity": 1,
+        },
+        layout: { "line-cap": "round", "line-join": "round" },
+      }, mtrBeforeId());
+    }
+    if (map.getSource("mtr-stations") && !map.getLayer?.("mtr-stations-outer")) {
+      map.addLayer({
+        id: "mtr-stations-outer",
+        type: "circle",
+        source: "mtr-stations",
+        paint: {
+          "circle-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            1.512,
+            13,
+            3.024,
+            16,
+            6.048,
+            22,
+            3.36,
+          ],
+          "circle-color": ["get", "color"],
+        },
+      }, mtrBeforeId());
+      map.addLayer({
+        id: "mtr-stations-inner",
+        type: "circle",
+        source: "mtr-stations",
+        paint: {
+          "circle-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            0.756,
+            13,
+            1.512,
+            16,
+            3.024,
+            22,
+            1.68,
+          ],
+          "circle-color": "#fff",
+        },
+      }, mtrBeforeId());
+    }
+    if (
+      map.getSource("mtr-interchange-stations") &&
+      !map.getLayer?.("mtr-interchange-stations-outer")
+    ) {
+      map.addLayer({
+        id: "mtr-interchange-stations-outer",
+        type: "circle",
+        source: "mtr-interchange-stations",
+        paint: {
+          "circle-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            2.16,
+            13,
+            4.32,
+            16,
+            8.64,
+            22,
+            4.8,
+          ],
+          "circle-color": "#000",
+        },
+      }, mtrBeforeId());
+      map.addLayer({
+        id: "mtr-interchange-stations-inner",
+        type: "circle",
+        source: "mtr-interchange-stations",
+        paint: {
+          "circle-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            1.296,
+            13,
+            2.592,
+            16,
+            5.184,
+            22,
+            2.88,
+          ],
+          "circle-color": "#fff",
+        },
+      }, mtrBeforeId());
+    }
+    if (map.getSource("mtr-exits") && !map.getLayer?.("mtr-exits-circle")) {
+      map.addLayer(
+        {
+          id: "mtr-exits-circle",
+          type: "circle",
+          source: "mtr-exits",
+          minzoom: 13.5,
+          paint: {
+            "circle-radius": 3,
+            "circle-color": "#00944F",
+            "circle-opacity": 0.9,
+          },
+        },
+        mtrBeforeId(),
+      );
+    }
+    const visibility = mtrOverlayEnabled() ? "visible" : "none";
+    for (const id of MTR_LAYER_IDS) {
+      if (map.getLayer?.(id)) {
+        map.setLayoutProperty?.(id, "visibility", visibility);
+      }
+    }
+    scheduleMtrExitMarkers();
+  }
 
   if (Array.isArray(window.__hkMapCommandQueue)) {
     window.__hkMapCommandQueue

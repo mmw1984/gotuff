@@ -34,11 +34,129 @@ use super::get_json;
 
 const QUERY_URL: &str = "https://portal.csdi.gov.hk/server/rest/services/common/td_rcd_1638844988873_41214/MapServer/0/query";
 
+/// Same ArcGIS service shape as [`QUERY_URL`], on the Transport Department's
+/// "Green Minibus Route" dataset (`GMB_ROUTE_LINE`, CSDI id
+/// `td_rcd_1697082463580_57453`). Field names differ slightly: `ROUTE_NAME`
+/// instead of `ROUTE_NAMEE`, plus `ST_STOP_ID`/`ED_STOP_ID` terminus ids in
+/// the same id space as the GMB stop API.
+const GMB_QUERY_URL: &str = "https://portal.csdi.gov.hk/server/rest/services/common/td_rcd_1697082463580_57453/MapServer/0/query";
+
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 /// When matching an ordered list of stops, a later stretch of road only wins
 /// over an earlier one if it is closer by more than this many metres.
 const STOP_MATCH_TOLERANCE_M: f64 = 30.0;
+
+/// Session cache — a fetched shape never changes within an app run, and
+/// skipping the two portal queries means the straight stop-to-stop
+/// placeholder line (and the live-marker suppression that goes with it) is
+/// only ever visible on the very first open of a route.
+static SHAPE_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<(f64, f64)>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// A bundled Community-GTFS route entry: the shape kept Google-encoded (a
+/// few kilobytes per route instead of a decoded `Vec` held for the whole
+/// session) plus the median scheduled seconds of each stop-to-stop segment
+/// where the GTFS stop sequence lined up with the catalog one.
+struct BundledRoute {
+    encoded: String,
+    segment_secs: Vec<Option<u32>>,
+}
+
+/// Shapes from the Hong Kong Community GTFS feed (feed.justusewheels.com) —
+/// the same geometry the Wheels tracker reports `progress` against — keyed
+/// on the catalog route key (`"KMB|1|I|1"`, `"CTB|103|O|1"` or
+/// `"GMB|2000410|1|"`). Built offline by `tools/build-route-shapes.py`.
+static ROUTE_SHAPES: std::sync::LazyLock<std::collections::HashMap<String, BundledRoute>> =
+    std::sync::LazyLock::new(|| {
+        let packed: std::collections::HashMap<String, (String, Vec<Option<u32>>)> =
+            super::catalog::unpack(include_bytes!("../../data/route-shapes.json.gz"));
+        packed
+            .into_iter()
+            .map(|(key, (encoded, segment_secs))| {
+                (
+                    key,
+                    BundledRoute {
+                        encoded,
+                        segment_secs,
+                    },
+                )
+            })
+            .collect()
+    });
+
+fn bundled_entry(
+    operator: &str,
+    route: &str,
+    bound: &str,
+    service_type: &str,
+) -> Option<&'static BundledRoute> {
+    ROUTE_SHAPES.get(&format!(
+        "{}|{}|{}|{}",
+        operator.to_ascii_uppercase(),
+        route,
+        bound,
+        service_type
+    ))
+}
+
+/// The bundled GTFS polyline for a route, decoded on each call (microseconds
+/// for a route's few hundred points) so the map only holds the ~4 MB of
+/// encoded strings. `None` when the community feed lacks the route — the
+/// caller then falls back to the Transport Department fetch.
+pub(crate) fn bundled_shape(
+    operator: &str,
+    route: &str,
+    bound: &str,
+    service_type: &str,
+) -> Option<Vec<(f64, f64)>> {
+    bundled_entry(operator, route, bound, service_type).map(|entry| decode_polyline(&entry.encoded))
+}
+
+/// Median scheduled seconds per stop-to-stop segment of a bundled route, in
+/// catalog stop order. `None` per segment where the GTFS trip's stop list
+/// skipped that stop.
+pub(crate) fn bundled_segment_secs(
+    operator: &str,
+    route: &str,
+    bound: &str,
+    service_type: &str,
+) -> Option<&'static [Option<u32>]> {
+    bundled_entry(operator, route, bound, service_type).map(|entry| entry.segment_secs.as_slice())
+}
+
+/// Google encoded-polyline decode, 1e5 precision — the inverse of the
+/// encoder in `tools/build-route-shapes.py`.
+fn decode_polyline(encoded: &str) -> Vec<(f64, f64)> {
+    fn value(bytes: &[u8], index: &mut usize) -> i64 {
+        let (mut result, mut shift) = (0i64, 0u32);
+        loop {
+            let byte = i64::from(bytes[*index]) - 63;
+            *index += 1;
+            result |= (byte & 0x1f) << shift;
+            shift += 5;
+            if byte < 0x20 {
+                break;
+            }
+        }
+        if result & 1 == 1 {
+            !(result >> 1)
+        } else {
+            result >> 1
+        }
+    }
+    let bytes = encoded.as_bytes();
+    let mut index = 0;
+    let (mut lat, mut lon) = (0i64, 0i64);
+    let mut points = Vec::new();
+    while index < bytes.len() {
+        lat += value(bytes, &mut index);
+        lon += value(bytes, &mut index);
+        points.push((lat as f64 / 1e5, lon as f64 / 1e5));
+    }
+    points
+}
 
 /// Fetches the road-following polyline of a route.
 ///
@@ -49,6 +167,31 @@ const STOP_MATCH_TOLERANCE_M: f64 = 30.0;
 /// Joint-route geometry is corrected when its orientation disagrees with that
 /// stop.
 pub async fn route_shape(
+    operator: &str,
+    route: &str,
+    direction: &str,
+    first_stop: Option<(f64, f64)>,
+) -> Result<Vec<(f64, f64)>, String> {
+    let key = format!(
+        "{}|{}|{}|{:?}",
+        operator.to_lowercase(),
+        route.to_uppercase(),
+        direction.to_uppercase(),
+        first_stop
+    );
+    if let Ok(cache) = SHAPE_CACHE.lock() {
+        if let Some(hit) = cache.get(&key) {
+            return Ok(hit.clone());
+        }
+    }
+    let points = fetch_route_shape(operator, route, direction, first_stop).await?;
+    if let Ok(mut cache) = SHAPE_CACHE.lock() {
+        cache.insert(key, points.clone());
+    }
+    Ok(points)
+}
+
+async fn fetch_route_shape(
     operator: &str,
     route: &str,
     direction: &str,
@@ -86,6 +229,59 @@ pub async fn route_shape(
         return Ok(points.into_iter().rev().collect());
     }
 
+    Ok(points)
+}
+
+/// Fetches the road-following polyline of a green minibus route.
+///
+/// `route` is the route code (`"5M"`), `route_seq` the direction index
+/// (`"1"`/`"2"`) from the GMB API. `first_stop` is the route's first stop as
+/// `(lat, lng)`; `first_stop_id`/`last_stop_id` are its terminus stop ids,
+/// used to pick the right variant when several `ROUTE_ID`s share the route
+/// number (different regions or special departures). Geometry drawn the
+/// wrong way around is reversed so it always runs first stop → last stop.
+pub async fn gmb_route_shape(
+    route: &str,
+    route_seq: &str,
+    first_stop: Option<(f64, f64)>,
+    first_stop_id: Option<i64>,
+    last_stop_id: Option<i64>,
+) -> Result<Vec<(f64, f64)>, String> {
+    let key = format!(
+        "gmb|{}|{}|{:?}|{:?}",
+        route.to_uppercase(),
+        route_seq,
+        first_stop_id,
+        last_stop_id
+    );
+    if let Ok(cache) = SHAPE_CACHE.lock() {
+        if let Some(hit) = cache.get(&key) {
+            return Ok(hit.clone());
+        }
+    }
+    let route_seq: u8 = route_seq
+        .trim()
+        .parse()
+        .map_err(|_| format!("不支援的方向：{route_seq}"))?;
+    let route = validated_route(route).ok_or_else(|| format!("路線編號無效：{route}"))?;
+
+    let variants: FeatureCollection<GmbVariantProperties> =
+        get_json(&gmb_variants_url(&route, route_seq)).await?;
+    let route_id = gmb_main_route(&variants, first_stop_id, last_stop_id)
+        .ok_or_else(|| "暫時未有路線走線資料".to_owned())?;
+
+    let shape: FeatureCollection<serde_json::Value> =
+        get_json(&gmb_shape_url(route_id, route_seq)).await?;
+    let mut points = polyline_from_collection(&shape)?;
+    if points.len() < 2 {
+        return Err("暫時未有路線走線資料".to_owned());
+    }
+    if first_stop.is_some_and(|first_stop| needs_other_direction(&points, first_stop)) {
+        points.reverse();
+    }
+    if let Ok(mut cache) = SHAPE_CACHE.lock() {
+        cache.insert(key, points.clone());
+    }
     Ok(points)
 }
 
@@ -246,6 +442,16 @@ struct VariantProperties {
     company_code: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct GmbVariantProperties {
+    route_id: i64,
+    #[serde(default)]
+    st_stop_id: i64,
+    #[serde(default)]
+    ed_stop_id: i64,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     /// Distance along the route of the segment point closest to the stop.
@@ -324,7 +530,7 @@ fn local_xy(origin: (f64, f64), point: (f64, f64)) -> (f64, f64) {
     (x, y)
 }
 
-fn haversine_m(a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(crate) fn haversine_m(a: (f64, f64), b: (f64, f64)) -> f64 {
     let (lat1, lat2) = (a.0.to_radians(), b.0.to_radians());
     let d_lat = lat2 - lat1;
     let d_lng = (b.1 - a.1).to_radians();
@@ -386,6 +592,22 @@ fn shape_url(route_id: i64, route_seq: u8) -> String {
     )
 }
 
+fn gmb_variants_url(route: &str, route_seq: u8) -> String {
+    let filter = format!("ROUTE_NAME='{route}' AND ROUTE_SEQ={route_seq}");
+    format!(
+        "{GMB_QUERY_URL}?where={}&outFields=ROUTE_ID%2CST_STOP_ID%2CED_STOP_ID&returnGeometry=false&orderByFields=ROUTE_ID&f=geojson",
+        urlencoding::encode(&filter)
+    )
+}
+
+fn gmb_shape_url(route_id: i64, route_seq: u8) -> String {
+    let filter = format!("ROUTE_ID={route_id} AND ROUTE_SEQ={route_seq}");
+    format!(
+        "{GMB_QUERY_URL}?where={}&outFields=ROUTE_ID&outSR=4326&geometryPrecision=6&f=geojson",
+        urlencoding::encode(&filter)
+    )
+}
+
 fn main_route(
     variants: &FeatureCollection<VariantProperties>,
     companies: &[&str],
@@ -401,6 +623,32 @@ fn main_route(
                 feature.properties.company_code.contains('+'),
             )
         })
+}
+
+/// Picks the minibus variant whose terminus stop ids match the route's own
+/// stop list; with no id match the lowest `ROUTE_ID` (regular service) wins.
+fn gmb_main_route(
+    variants: &FeatureCollection<GmbVariantProperties>,
+    first_stop_id: Option<i64>,
+    last_stop_id: Option<i64>,
+) -> Option<i64> {
+    let score = |feature: &Feature<GmbVariantProperties>| {
+        u8::from(Some(feature.properties.st_stop_id) == first_stop_id) * 2
+            + u8::from(Some(feature.properties.ed_stop_id) == last_stop_id)
+    };
+    let best = variants
+        .features
+        .iter()
+        .max_by_key(|feature| (score(feature), -feature.properties.route_id))?;
+    if score(best) > 0 {
+        Some(best.properties.route_id)
+    } else {
+        variants
+            .features
+            .iter()
+            .map(|feature| feature.properties.route_id)
+            .min()
+    }
 }
 
 fn polyline_from_collection<P>(
@@ -492,6 +740,29 @@ mod tests {
     fn cumulative_distances_of_empty_and_single_point() {
         assert!(cumulative_distances(&[]).is_empty());
         assert_eq!(cumulative_distances(&[(22.3, 114.17)]), vec![0.0]);
+    }
+
+    #[test]
+    fn decodes_google_polyline_reference_string() {
+        // Google's documented example: (38.5, -120.2), (40.7, -120.95),
+        // (43.252, -126.453).
+        let points = decode_polyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@");
+        assert_eq!(points.len(), 3);
+        assert_point_close(points[0], (38.5, -120.2));
+        assert_point_close(points[1], (40.7, -120.95));
+        assert_point_close(points[2], (43.252, -126.453));
+    }
+
+    #[test]
+    fn bundled_shapes_resolve_for_known_routes() {
+        // KMB 1 inbound is in the community GTFS; a made-up key is not.
+        let shape = bundled_shape("kmb", "1", "I", "1").expect("KMB 1 I bundled");
+        assert!(shape.len() > 50);
+        assert!(bundled_shape("kmb", "NO_SUCH_ROUTE", "I", "1").is_none());
+        // Scheduled seconds arrive in catalog stop order, one slot short of
+        // the stop count.
+        let secs = bundled_segment_secs("kmb", "1", "I", "1").unwrap();
+        assert!(!secs.is_empty() && secs.iter().any(|sec| sec.is_some()));
     }
 
     #[test]
@@ -877,6 +1148,144 @@ mod tests {
         assert!(shape.contains("f=geojson"));
         for url in [variants, shape] {
             assert!(!url.contains('(') && !url.contains("%28"));
+        }
+    }
+
+    /// Replays a captured Wheels tracker feed through the real projection
+    /// path: catalog stops → `project_stops_onto_shape` → `point_at_distance`,
+    /// and reports how far each marker lands from the straight stop-to-stop
+    /// chord, how long each on-shape segment runs vs the chord, and where
+    /// projected order inverts. Run with `cargo test live_gap_probe --
+    /// --ignored --nocapture` after fetching shapes into /tmp/shapes and a
+    /// capture into /tmp/cap-*.ndjson.
+    #[test]
+    #[ignore]
+    fn live_gap_probe() {
+        use crate::api::catalog::{self, Operator};
+        let cases: &[(&str, Operator, &str, &str, u8)] = &[
+            ("/tmp/cap-kmb-1.ndjson", Operator::Kmb, "1", "I", 2),
+            ("/tmp/cap-kmb-1.ndjson", Operator::Kmb, "1", "O", 1),
+            ("/tmp/cap-kmb-103.ndjson", Operator::Kmb, "103", "I", 2),
+            ("/tmp/cap-ctb-103.ndjson", Operator::Ctb, "103", "O", 1),
+            ("/tmp/cap-kmb-11c.ndjson", Operator::Kmb, "11C", "I", 2),
+            ("/tmp/cap-kmb-11c.ndjson", Operator::Kmb, "11C", "O", 1),
+            ("/tmp/cap-kmb-11k.ndjson", Operator::Kmb, "11K", "I", 2),
+            ("/tmp/cap-kmb-11k.ndjson", Operator::Kmb, "11K", "O", 1),
+        ];
+        for (capture, operator, route, bound, seq) in cases {
+            let shape_path = format!(
+                "/tmp/shapes/{}-{route}-{seq}.json",
+                match operator {
+                    Operator::Kmb => "kmb",
+                    Operator::Ctb => "ctb",
+                    _ => "?",
+                }
+            );
+            let (Ok(parts), Ok(feed)) = (
+                std::fs::read_to_string(&shape_path),
+                std::fs::read_to_string(capture),
+            ) else {
+                continue;
+            };
+            let parts: Vec<Vec<[f64; 2]>> = serde_json::from_str(&parts).unwrap();
+            let mut shape = stitch_parts(parts);
+            let Some(stops) = catalog::route_stops(*operator, *route, *bound, "1") else {
+                println!("{route} {bound}: no catalog stops");
+                continue;
+            };
+            let stops: Vec<(String, (f64, f64))> = stops
+                .map(|(_, stop)| (stop.id.clone(), (stop.lat, stop.lon)))
+                .collect();
+            if stops.is_empty() {
+                continue;
+            }
+            // Joint shapes may be stored tail-first; flip like fetch does.
+            if shape.len() >= 2 && needs_other_direction(&shape, stops[0].1) {
+                let other_seq = if *seq == 1 { 2 } else { 1 };
+                let other_path =
+                    shape_path.replace(&format!("-{seq}.json"), &format!("-{other_seq}.json"));
+                let flipped = std::fs::read_to_string(&other_path)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Vec<Vec<[f64; 2]>>>(&text).ok())
+                    .map(stitch_parts)
+                    .filter(|candidate: &Vec<(f64, f64)>| candidate.len() >= 2)
+                    .unwrap_or_else(|| {
+                        let mut reversed = shape.clone();
+                        reversed.reverse();
+                        reversed
+                    });
+                shape = flipped;
+            }
+            let distances = cumulative_distances(&shape);
+            let coords: Vec<(f64, f64)> = stops.iter().map(|stop| stop.1).collect();
+            let alongs = project_stops_onto_shape(&shape, &distances, &coords);
+            let find = |id: &str| {
+                stops
+                    .iter()
+                    .position(|(stop_id, _)| stop_id == id || id.ends_with(&format!("-{stop_id}")))
+            };
+            let mut n = 0;
+            let mut unresolved = 0;
+            let mut backward = 0;
+            let mut sum_dev = 0.0;
+            let mut max_dev = 0.0;
+            let mut detours = Vec::new();
+            let mut worst: Option<(f64, String, usize, f64)> = None;
+            for line in feed.lines() {
+                let Ok(rec) = serde_json::from_str::<serde_json::Value>(line) else {
+                    continue;
+                };
+                let Some(buses) = rec
+                    .get("msg")
+                    .and_then(|msg| msg.get("active_buses"))
+                    .and_then(|buses| buses.as_array())
+                else {
+                    continue;
+                };
+                for bus in buses {
+                    if bus.get("bound").and_then(|v| v.as_str()) != Some(*bound) {
+                        continue;
+                    }
+                    n += 1;
+                    let last_id = bus["last_stop_id"].as_str().unwrap_or("");
+                    let next_id = bus["next_stop_id"].as_str().unwrap_or("");
+                    let (Some(li), Some(ni)) = (find(last_id), find(next_id)) else {
+                        unresolved += 1;
+                        continue;
+                    };
+                    let (start, end) = (alongs[li], alongs[ni]);
+                    if end < start {
+                        backward += 1;
+                    }
+                    let progress = bus["progress"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let ours =
+                        point_at_distance(&shape, &distances, start + (end - start) * progress);
+                    let (a, b) = (stops[li].1, stops[ni].1);
+                    let chord = lerp(a, b, progress);
+                    let dev = haversine_m(ours, chord);
+                    sum_dev += dev;
+                    if dev > max_dev {
+                        max_dev = dev;
+                        worst = Some((dev, format!("{last_id}->{next_id}"), ni, progress));
+                    }
+                    let span = end - start;
+                    let chord_len = haversine_m(a, b).max(1.0);
+                    detours.push(span / chord_len);
+                }
+            }
+            detours.sort_by(f64::total_cmp);
+            let med = detours.get(detours.len() / 2).copied().unwrap_or(0.0);
+            let p95 = detours
+                .get((detours.len() as f64 * 0.95) as usize)
+                .copied()
+                .unwrap_or(0.0);
+            println!(
+                "{route} {bound}: n={n} unresolved={unresolved} backward={backward} \
+                 mean_dev={:.0}m max_dev={:.0}m seg_detour med={med:.2} p95={p95:.2} \
+                 worst={worst:?}",
+                sum_dev / n.max(1) as f64,
+                max_dev
+            );
         }
     }
 }

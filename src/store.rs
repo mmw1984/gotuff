@@ -14,7 +14,7 @@ pub use backend::{LocalStorage, StorageBackend};
     unused_imports,
     reason = "Public API for the app's preferences and history callers"
 )]
-pub use preferences::{Language, Settings, TransportFilter, ViewedRoute};
+pub use preferences::{Language, QuickPlace, Settings, TransportFilter, ViewedRoute};
 
 const LEGACY_FAVOURITES_KEY: &str = "hk-transit-favourites";
 const FAVOURITES_KEY: &str = "hk-transit:favourites:v1";

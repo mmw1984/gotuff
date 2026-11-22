@@ -13,6 +13,10 @@ pub mod kmb;
 pub mod lrt;
 pub mod mtr;
 pub mod nearby;
+// Local road graph used to estimate road-following provisional route lines.
+pub mod roadnet;
+// Timetable-driven nearby-route filtering and static ETAs.
+pub mod schedule;
 // Static rail dataset for upcoming map and nearby features.
 #[allow(dead_code)]
 pub mod rail_data;
@@ -49,7 +53,9 @@ pub fn minutes_until_at(
     departure: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> i64 {
-    (departure - now).num_minutes().max(0)
+    ((departure - now).num_seconds() as f64 / 60.0)
+        .round()
+        .max(0.0) as i64
 }
 
 pub fn deserialize_string<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -221,9 +227,9 @@ pub fn minutes_until(eta: Option<&str>) -> Option<i64> {
         hong_kong.from_local_datetime(&local).single()
     })?;
     Some(
-        (timestamp.with_timezone(&chrono::Utc) - chrono::Utc::now())
-            .num_minutes()
-            .max(0),
+        ((timestamp.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds() as f64 / 60.0)
+            .round()
+            .max(0.0) as i64,
     )
 }
 

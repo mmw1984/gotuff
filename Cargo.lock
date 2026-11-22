@@ -2041,6 +2041,7 @@ dependencies = [
 name = "hk-transit-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "csv",
  "dioxus",
@@ -2054,6 +2055,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tokio",
  "urlencoding",
 ]
 

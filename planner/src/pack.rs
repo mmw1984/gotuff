@@ -164,11 +164,55 @@ impl TransitPack {
     pub fn data_date(&self) -> NaiveDate {
         self.date
     }
+    /// The service date this pack was built for — timetables cover a fixed
+    /// window from here, so update checks compare remote packs against it.
+    pub fn date(&self) -> NaiveDate {
+        self.date
+    }
+
     pub fn network(&self) -> &Network {
         &self.network
     }
     pub fn headways(&self) -> &[Headway] {
         &self.headways
+    }
+
+    /// Scheduled departure minutes after `minute` on `date` for a pattern,
+    /// from frequency windows and explicit departure rows.
+    pub fn next_departures(
+        &self,
+        pattern: usize,
+        date: NaiveDate,
+        minute: u16,
+        limit: usize,
+    ) -> Vec<u16> {
+        let mut departures = Vec::new();
+        for row in &self.headways {
+            if row.pattern as usize != pattern || !self.calendar.active(row.service as usize, date) {
+                continue;
+            }
+            if row.headway_seconds == 0 {
+                if row.start_minute >= minute {
+                    departures.push(row.start_minute);
+                }
+                continue;
+            }
+            let headway = row.headway_seconds.div_ceil(60) as u16;
+            if headway == 0 {
+                continue;
+            }
+            let mut departure = row.start_minute;
+            if departure < minute {
+                departure += (minute - departure).div_ceil(headway) * headway;
+            }
+            if departure <= row.end_minute {
+                departures.push(departure);
+            }
+        }
+        departures.sort_unstable();
+        departures.dedup();
+        departures.truncate(limit);
+        departures
     }
     pub fn calendar(&self) -> &Calendar {
         &self.calendar

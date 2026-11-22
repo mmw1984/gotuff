@@ -34,6 +34,7 @@ fn ride(operator: Operator, route: &str, from: &str, to: &str) -> Leg {
         alighting_stop: Arc::new(stop(operator, to, 22.32)),
         stops: 1,
         estimated_minutes: 10.0,
+        path: Vec::new(),
     }
 }
 

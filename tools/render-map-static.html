@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body, #m { margin: 0; height: 100%; overflow: hidden; }
+</style>
+<div id="m" style="width: 960px; height: 2202px"></div>
+<script src="/assets/vendor/maplibre-gl.js"></script>
+<script src="/assets/vendor/pmtiles.js"></script>
+<script>
+(async () => {
+  const [idx, pak, bytes, style] = await Promise.all([
+    fetch("/assets/fonts-idx.json").then((r) => r.json()),
+    fetch("/assets/fonts.pak").then((r) => r.arrayBuffer()),
+    fetch("/assets/hong-kong.pmtiles").then((r) => r.arrayBuffer()),
+    fetch("/assets/mapstyles.json").then((r) => r.json()),
+  ]);
+  const protocol = new pmtiles.Protocol();
+  maplibregl.addProtocol("pmtiles", protocol.tile);
+  maplibregl.addProtocol("localmap", async (params) => {
+    const key = decodeURIComponent(params.url.replace(/^localmap:\/\//, ""));
+    if (key.startsWith("fonts/")) {
+      const span = idx[key];
+      if (!span) throw new Error("no glyph " + key);
+      return { data: pak.slice(span[0], span[0] + span[1]) };
+    }
+    const r = await fetch("/assets/" + key);
+    if (!r.ok) throw new Error(key + ": " + r.status);
+    return {
+      data: params.type === "json" ? await r.json() : await r.arrayBuffer(),
+    };
+  });
+  protocol.add(
+    new pmtiles.PMTiles({
+      getKey: () => "hong-kong",
+      getBytes: (o, l) => Promise.resolve({ data: bytes.slice(o, o + l) }),
+    }),
+  );
+  style.glyphs = "localmap://fonts/{fontstack}/{range}.pbf";
+  style.sprite = "localmap://sprites/light";
+  // Kill the external S3 terrain source — offline render only.
+  style.layers = style.layers.filter((l) => l.source !== "hillshade");
+  delete style.sources.hillshade;
+  const q = new URLSearchParams(location.search);
+  const cam = (q.get("cam") || "114.14,22.355").split(",").map(Number);
+  const zoom = Number(q.get("zoom") || 11);
+  window.__map = new maplibregl.Map({
+    container: "m",
+    style,
+    center: [cam[0], cam[1]],
+    zoom,
+    attributionControl: false,
+    interactive: false,
+    fadeDuration: 0,
+  });
+  window.__map.on("idle", () => {
+    document.title = "ready";
+  });
+})();
+</script>

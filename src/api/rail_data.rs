@@ -261,8 +261,8 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "EAL",
         name_en: "East Rail Line",
-        name_zh: "東鐵綫",
-        colour: "#5EB6E4",
+        name_zh: "東鐵線",
+        colour: "#5EB7E8",
         stations: &[
             "LOW", "SHS", "FAN", "TWO", "TAP", "UNI", "FOT", "SHT", "TAW", "KOT", "MKK", "HUH",
             "EXC", "ADM",
@@ -270,7 +270,7 @@ pub static MTR_LINES: &[MtrLine] = &[
         branches: &[Branch {
             code: "LMC",
             name_en: "Lok Ma Chau Spur Line",
-            name_zh: "落馬洲支綫",
+            name_zh: "落馬洲支線",
             stations: &[
                 "LMC", "SHS", "FAN", "TWO", "TAP", "UNI", "FOT", "SHT", "TAW", "KOT", "MKK", "HUH",
                 "EXC", "ADM",
@@ -282,8 +282,8 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "ISL",
         name_en: "Island Line",
-        name_zh: "港島綫",
-        colour: "#0075C2",
+        name_zh: "港島線",
+        colour: "#007DC5",
         stations: &[
             "CHW", "HFC", "SKW", "SWH", "TAK", "QUB", "NOP", "FOH", "TIH", "CAB", "WAC", "ADM",
             "CEN", "SHW", "SYP", "HKU", "KET",
@@ -295,7 +295,7 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "KTL",
         name_en: "Kwun Tong Line",
-        name_zh: "觀塘綫",
+        name_zh: "觀塘線",
         colour: "#00AB4E",
         stations: &[
             "TIK", "YAT", "LAT", "KWT", "NTK", "KOB", "CHH", "DIH", "WTS", "LOF", "KOT", "SKM",
@@ -308,7 +308,7 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "SIL",
         name_en: "South Island Line",
-        name_zh: "南港島綫",
+        name_zh: "南港島線",
         colour: "#BAC429",
         stations: &["SOH", "LET", "WCH", "OCP", "ADM"],
         branches: &[],
@@ -318,7 +318,7 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "TCL",
         name_en: "Tung Chung Line",
-        name_zh: "東涌綫",
+        name_zh: "東涌線",
         colour: "#F7943E",
         stations: &["TUC", "SUN", "TSY", "LAK", "NAC", "OLY", "KOW", "HOK"],
         branches: &[],
@@ -328,13 +328,13 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "TKL",
         name_en: "Tseung Kwan O Line",
-        name_zh: "將軍澳綫",
+        name_zh: "將軍澳線",
         colour: "#7D499D",
         stations: &["POA", "HAH", "TKO", "TIK", "YAT", "QUB", "NOP"],
         branches: &[Branch {
             code: "TKS",
             name_en: "LOHAS Park Branch",
-            name_zh: "康城支綫",
+            name_zh: "康城支線",
             stations: &["LHP", "TKO", "TIK"],
         }],
         interchanges: &["TIK", "YAT", "QUB", "NOP"],
@@ -343,7 +343,7 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "TML",
         name_en: "Tuen Ma Line",
-        name_zh: "屯馬綫",
+        name_zh: "屯馬線",
         colour: "#923011",
         stations: &[
             "TUM", "SIH", "TIS", "LOP", "YUL", "KSR", "TWW", "MEF", "NAC", "AUS", "ETS", "HUH",
@@ -357,7 +357,7 @@ pub static MTR_LINES: &[MtrLine] = &[
     MtrLine {
         code: "TWL",
         name_en: "Tsuen Wan Line",
-        name_zh: "荃灣綫",
+        name_zh: "荃灣線",
         colour: "#ED1D24",
         stations: &[
             "TSW", "TWH", "KWH", "KWF", "LAK", "MEF", "LCK", "CSW", "SSP", "PRE", "MOK", "YMT",

@@ -156,24 +156,26 @@ pub async fn schedule(line: &str, station: &str) -> Result<Schedule, String> {
 pub fn line_name(code: &str) -> &str {
     match code {
         "AEL" => "機場快綫",
-        "TCL" => "東涌綫",
-        "TML" => "屯馬綫",
-        "TKL" => "將軍澳綫",
-        "TWL" => "荃灣綫",
-        "ISL" => "港島綫",
-        "KTL" => "觀塘綫",
-        "EAL" => "東鐵綫",
-        "SIL" => "南港島綫",
+        "TCL" => "東涌線",
+        "TML" => "屯馬線",
+        "TKL" => "將軍澳線",
+        "TWL" => "荃灣線",
+        "ISL" => "港島線",
+        "KTL" => "觀塘線",
+        "EAL" => "東鐵線",
+        "SIL" => "南港島線",
         "DRL" => "迪士尼綫",
         _ => code,
     }
 }
 
 pub fn line_colour(code: &str) -> &'static str {
-    let name = code.trim().replace('線', "綫");
+    let name = code.trim().replace('綫', "線");
     super::rail_data::MTR_LINES
         .iter()
-        .find(|line| line.code.eq_ignore_ascii_case(&name) || line.name_zh == name)
+        .find(|line| {
+            line.code.eq_ignore_ascii_case(&name) || line.name_zh.replace('綫', "線") == name
+        })
         .map_or("#64748b", |line| line.colour)
 }
 
@@ -184,16 +186,16 @@ mod tests {
     #[test]
     fn official_line_colours_support_codes_and_chinese_variants() {
         for (code, name, colour) in [
-            ("KTL", "觀塘綫", "#00AB4E"),
-            ("TWL", "荃灣綫", "#ED1D24"),
-            ("ISL", "港島綫", "#0075C2"),
-            ("TKL", "將軍澳綫", "#7D499D"),
-            ("TCL", "東涌綫", "#F7943E"),
+            ("KTL", "觀塘線", "#00AB4E"),
+            ("TWL", "荃灣線", "#ED1D24"),
+            ("ISL", "港島線", "#007DC5"),
+            ("TKL", "將軍澳線", "#7D499D"),
+            ("TCL", "東涌線", "#F7943E"),
             ("AEL", "機場快綫", "#00888A"),
             ("DRL", "迪士尼綫", "#F173AC"),
-            ("EAL", "東鐵綫", "#5EB6E4"),
-            ("TML", "屯馬綫", "#923011"),
-            ("SIL", "南港島綫", "#BAC429"),
+            ("EAL", "東鐵線", "#5EB7E8"),
+            ("TML", "屯馬線", "#923011"),
+            ("SIL", "南港島線", "#BAC429"),
         ] {
             for alias in [
                 code.to_owned(),

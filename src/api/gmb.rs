@@ -98,6 +98,26 @@ pub struct Direction {
     pub orig_en: String,
     #[serde(default)]
     pub dest_en: String,
+    /// Published service windows — the fallback for routes the bundled
+    /// timetable pack does not cover.
+    #[serde(default)]
+    pub headways: Vec<Headway>,
+}
+
+/// One published GMB service window: `start_time`–`end_time` (`HH:MM:SS`)
+/// with a departure every `frequency` minutes on the enabled weekdays.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Headway {
+    #[serde(default)]
+    pub weekdays: Vec<bool>,
+    #[serde(default)]
+    pub public_holiday: bool,
+    #[serde(default)]
+    pub start_time: String,
+    #[serde(default)]
+    pub end_time: String,
+    #[serde(default)]
+    pub frequency: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -147,8 +167,29 @@ pub struct EstimatedVehicle {
     pub last_seen_timestamp: i64,
 }
 
-pub fn infer_vehicles(stops: &[(String, Vec<Eta>)], now: i64) -> Vec<EstimatedVehicle> {
-    let arrivals = stops
+/// Travel-time estimate for a segment where only the next stop reports an ETA.
+const FALLBACK_SEGMENT_SECONDS: f64 = 120.0;
+
+/// An earliest ETA further out than this is a timetable artifact rather than a
+/// live prediction when a neighbouring stop still reports a near-term arrival.
+const MAX_RELIABLE_ETA_SECONDS: i64 = 45 * 60;
+
+/// How many segments upstream an ETA may be back-projected through before
+/// the extrapolation is too stale to trust.
+const MAX_BACKTRACK_SEGMENTS: usize = 6;
+
+/// Two back-projected positions closer than this describe the same vehicle —
+/// per-stop ETAs can't resolve vehicles bunched tighter than a segment.
+const MIN_VEHICLE_SEPARATION_SEGMENTS: f64 = 1.0;
+
+pub fn infer_vehicles(
+    stops: &[(String, Vec<Eta>)],
+    now: i64,
+    previous: &[EstimatedVehicle],
+    segment_metres: &[Option<f64>],
+    segment_secs: &[Option<u32>],
+) -> Vec<EstimatedVehicle> {
+    let mut arrivals = stops
         .iter()
         .map(|(_, etas)| {
             etas.iter()
@@ -178,30 +219,199 @@ pub fn infer_vehicles(stops: &[(String, Vec<Eta>)], now: i64) -> Vec<EstimatedVe
                 .min()
         })
         .collect::<Vec<_>>();
-    arrivals
-        .windows(2)
-        .enumerate()
-        .filter_map(|(index, pair)| {
-            let next = pair[1]?;
-            if pair[0].is_some_and(|previous| next >= previous) {
-                return None;
+    drop_unreliable_arrivals(&mut arrivals, now);
+    let mut claimed_ids = std::collections::HashSet::new();
+    let mut vehicles = Vec::new();
+    // One vehicle leaves a chain of ETAs at consecutive stops: its earliest
+    // arrival at each downstream stop is that same vehicle's own schedule,
+    // so consecutive earliest ETAs spaced by about a segment's travel time
+    // are a single vehicle — not one vehicle per stop. Emit only at run
+    // boundaries: a drop (a closer vehicle's arrival) or a gap far wider
+    // than the travel time (the vehicle ahead isn't reported here, so this
+    // earliest belongs to a following one). The boundary vehicle is then
+    // back-projected through scheduled segment times to where it is now.
+    let mut last_position = f64::NEG_INFINITY;
+    let mut last_eta_stop: Option<usize> = None;
+    for (j, arrival) in arrivals.iter().enumerate() {
+        let Some(next) = *arrival else {
+            continue;
+        };
+        let continues_previous = last_eta_stop.is_some_and(|previous| {
+            let expected_gap = (previous..j)
+                .map(|k| segment_seconds(&arrivals, segment_metres, segment_secs, k))
+                .sum::<f64>();
+            let tolerance = (expected_gap * 0.4).max(60.0);
+            ((next - arrivals[previous].unwrap()) as f64 - expected_gap).abs() <= tolerance
+        });
+        last_eta_stop = Some(j);
+        if j == 0 || continues_previous {
+            continue;
+        }
+        let mut remaining = (next - now) as f64;
+        let mut k = j;
+        let mut backtracked = 0;
+        while k > 0 && backtracked < MAX_BACKTRACK_SEGMENTS {
+            let segment = segment_seconds(&arrivals, segment_metres, segment_secs, k - 1);
+            if remaining < segment {
+                break;
             }
-            let segment_time = pair[0]
-                .map(|previous| (previous - next) as f64)
-                .filter(|seconds| *seconds > 0.0)
-                .unwrap_or(120.0)
-                .max((next - now) as f64);
-            Some(EstimatedVehicle {
-                id: format!("gmb-segment-{index}"),
-                last_stop_id: stops[index].0.clone(),
-                next_stop_id: stops[index + 1].0.clone(),
-                progress: (1.0 - (next - now) as f64 / segment_time).clamp(0.0, 1.0),
-                departure_time_from_last_stop: next - segment_time as i64,
-                predicted_arrival_at_next_stop: next,
-                last_seen_timestamp: now,
+            remaining -= segment;
+            k -= 1;
+            backtracked += 1;
+        }
+        let (progress, departure, arrival_at_next, position) = if k == 0 {
+            // Still `remaining` seconds short of the terminus stop — render
+            // it waiting there, easing in once its departure falls due.
+            let segment = segment_seconds(&arrivals, segment_metres, segment_secs, 0);
+            (0.0, now, now + remaining as i64 + segment as i64, -1.0)
+        } else {
+            let segment = segment_seconds(&arrivals, segment_metres, segment_secs, k - 1);
+            let fraction = (1.0 - remaining / segment).clamp(0.0, 1.0);
+            (
+                eased_progress(segment - remaining, segment),
+                now + remaining as i64 - segment as i64,
+                now + remaining as i64,
+                (k - 1) as f64 + fraction,
+            )
+        };
+        // Per-stop ETAs can't resolve vehicles bunched tighter than a
+        // segment: projections landing within a segment of the last kept
+        // vehicle are the same vehicle seen through noisier data.
+        if position < last_position + MIN_VEHICLE_SEPARATION_SEGMENTS {
+            continue;
+        }
+        last_position = position;
+        let (last_stop_id, next_stop_id) = if k == 0 {
+            (stops[0].0.clone(), stops[1].0.clone())
+        } else {
+            (stops[k - 1].0.clone(), stops[k].0.clone())
+        };
+        // A vehicle still reporting the same stop pair with a near arrival is
+        // the same bus seen again; one that was approaching this segment's
+        // first stop and has since consumed that ETA has hopped a segment.
+        // Keeping its id across polls lets markers follow the bus instead of
+        // despawning and respawning one stop down the road.
+        let id = previous
+            .iter()
+            .find(|vehicle| {
+                !claimed_ids.contains(&vehicle.id)
+                    && vehicle.last_stop_id == last_stop_id
+                    && vehicle.next_stop_id == next_stop_id
+                    && (vehicle.predicted_arrival_at_next_stop - arrival_at_next).abs() <= 90
             })
-        })
-        .collect()
+            .or_else(|| {
+                previous.iter().find(|vehicle| {
+                    !claimed_ids.contains(&vehicle.id)
+                        && vehicle.next_stop_id == last_stop_id
+                        && vehicle.predicted_arrival_at_next_stop <= now
+                })
+            })
+            .map(|vehicle| vehicle.id.clone())
+            .unwrap_or_else(|| format!("gmb-{}-{}", k.saturating_sub(1), arrival_at_next));
+        claimed_ids.insert(id.clone());
+        vehicles.push(EstimatedVehicle {
+            id,
+            last_stop_id,
+            next_stop_id,
+            progress,
+            departure_time_from_last_stop: departure,
+            predicted_arrival_at_next_stop: arrival_at_next,
+            last_seen_timestamp: now,
+        });
+    }
+    vehicles
+}
+
+/// A vehicle whose arrival is still pending is rendered approaching the
+/// stop, never parked on it — the map-side advance (`advancedProgress`)
+/// caps at the same value until the segment actually turns over.
+const APPROACH_PROGRESS: f64 = 0.97;
+
+/// Segment fraction covered `elapsed` seconds into a `segment_time`-second
+/// trip, on the same accelerate–cruise–brake curve the tracker feed uses
+/// (sine ease-in-out — within ~0.05 RMSE of its live `progress` stream,
+/// versus ~0.1 for a constant-speed drift).
+fn eased_progress(elapsed: f64, segment_time: f64) -> f64 {
+    let fraction = (elapsed / segment_time).clamp(0.0, 1.0);
+    ((1.0 - (std::f64::consts::PI * fraction).cos()) / 2.0).min(APPROACH_PROGRESS)
+}
+
+/// Travel-time estimate for a segment missing the previous stop's ETA. A
+/// bundled GTFS scheduled runtime for this exact segment wins — the
+/// timetable knows this stretch's speed better than a route-wide median.
+/// Otherwise, when stop coordinates are known, explicit gaps elsewhere on
+/// the route become a median pace (seconds per metre) scaled by this
+/// segment's length — a long segment deserves a longer estimate than the
+/// route median. Without coordinates, falls back to the flat median gap.
+fn segment_seconds(
+    arrivals: &[Option<i64>],
+    segment_metres: &[Option<f64>],
+    segment_secs: &[Option<u32>],
+    index: usize,
+) -> f64 {
+    if let Some(seconds) = segment_secs.get(index).copied().flatten() {
+        return f64::from(seconds);
+    }
+    let explicit_gap = |pair: &[Option<i64>]| match (pair[0], pair[1]) {
+        (Some(previous), Some(next)) if previous > next => Some(previous - next),
+        _ => None,
+    };
+    if let Some(metres) = segment_metres.get(index).copied().flatten() {
+        let mut paces = arrivals
+            .windows(2)
+            .enumerate()
+            .filter_map(|(gap, pair)| {
+                let seconds = explicit_gap(pair)?;
+                let metres = segment_metres.get(gap).copied().flatten()?;
+                (metres > 0.0).then(|| seconds as f64 / metres)
+            })
+            .collect::<Vec<_>>();
+        if !paces.is_empty() {
+            paces.sort_unstable_by(f64::total_cmp);
+            let middle = paces.len() / 2;
+            let pace = if paces.len() % 2 == 0 {
+                (paces[middle - 1] + paces[middle]) / 2.0
+            } else {
+                paces[middle]
+            };
+            return pace * metres;
+        }
+    }
+    let mut gaps = arrivals
+        .windows(2)
+        .filter_map(explicit_gap)
+        .collect::<Vec<_>>();
+    if gaps.is_empty() {
+        return FALLBACK_SEGMENT_SECONDS;
+    }
+    gaps.sort_unstable();
+    let middle = gaps.len() / 2;
+    if gaps.len() % 2 == 0 {
+        (gaps[middle - 1] + gaps[middle]) as f64 / 2.0
+    } else {
+        gaps[middle] as f64
+    }
+}
+
+/// Drops a stop's earliest ETA when it is implausibly far in the future while
+/// an adjacent stop still reports a near-term arrival: such lone spikes are
+/// timetable artifacts rather than evidence of a vehicle.
+fn drop_unreliable_arrivals(arrivals: &mut [Option<i64>], now: i64) {
+    let near_term =
+        |arrival: Option<i64>| arrival.is_some_and(|time| time - now <= MAX_RELIABLE_ETA_SECONDS);
+    for index in 0..arrivals.len() {
+        let Some(arrival) = arrivals[index] else {
+            continue;
+        };
+        if arrival - now <= MAX_RELIABLE_ETA_SECONDS {
+            continue;
+        }
+        let has_near_term_neighbour = (index > 0 && near_term(arrivals[index - 1]))
+            || (index + 1 < arrivals.len() && near_term(arrivals[index + 1]));
+        if has_near_term_neighbour {
+            arrivals[index] = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -223,13 +433,14 @@ mod vehicle_tests {
             ("b".into(), vec![eta(160, ""), eta(200, "")]),
             ("c".into(), vec![eta(220, "")]),
         ];
-        let vehicles = infer_vehicles(&stops, 100);
+        let vehicles = infer_vehicles(&stops, 100, &[], &[], &[]);
         assert_eq!(vehicles.len(), 1);
         assert_eq!(vehicles[0].last_stop_id, "a");
         assert_eq!(vehicles[0].next_stop_id, "b");
-        assert_eq!(vehicles[0].progress, 0.75);
+        // elapsed=180 of a 240s segment → sine(0.75) = (1-cos(135°))/2 ≈ 0.854
+        assert!((vehicles[0].progress - 0.8535534).abs() < 1e-6);
         assert_eq!(vehicles[0].predicted_arrival_at_next_stop, 160);
-        assert!(infer_vehicles(&stops, 120)[0].progress > vehicles[0].progress);
+        assert!(infer_vehicles(&stops, 120, &[], &[], &[])[0].progress > vehicles[0].progress);
     }
 
     #[test]
@@ -250,17 +461,20 @@ mod vehicle_tests {
                 ],
             ),
         ];
-        assert!(infer_vehicles(&stops, 100).is_empty());
-        assert!(infer_vehicles(&[], 100).is_empty());
-        assert!(infer_vehicles(&stops[..1], 100).is_empty());
+        assert!(infer_vehicles(&stops, 100, &[], &[], &[]).is_empty());
+        assert!(infer_vehicles(&[], 100, &[], &[], &[]).is_empty());
+        assert!(infer_vehicles(&stops[..1], 100, &[], &[], &[]).is_empty());
     }
 
     #[test]
     fn uses_default_after_missing_eta_and_clamps_progress() {
         let stops = vec![("a".into(), vec![]), ("b".into(), vec![eta(160, "")])];
-        assert_eq!(infer_vehicles(&stops, 100)[0].progress, 0.5);
-        assert_eq!(infer_vehicles(&stops, 0)[0].progress, 0.0);
-        assert_eq!(infer_vehicles(&stops, 160)[0].progress, 1.0);
+        assert!((infer_vehicles(&stops, 100, &[], &[], &[])[0].progress - 0.5).abs() < 1e-9);
+        assert_eq!(infer_vehicles(&stops, 0, &[], &[], &[])[0].progress, 0.0);
+        assert_eq!(
+            infer_vehicles(&stops, 160, &[], &[], &[])[0].progress,
+            APPROACH_PROGRESS
+        );
     }
 
     #[test]
@@ -269,12 +483,159 @@ mod vehicle_tests {
             ("a".into(), vec![eta(150, "")]),
             ("b".into(), vec![eta(100, "")]),
         ];
-        let vehicle = &infer_vehicles(&stops, 0)[0];
+        let vehicle = &infer_vehicles(&stops, 0, &[], &[], &[])[0];
         assert_eq!(vehicle.departure_time_from_last_stop, 0);
         assert_eq!(vehicle.progress, 0.0);
         let span = vehicle.predicted_arrival_at_next_stop - vehicle.departure_time_from_last_stop;
         assert_eq!(span, 100);
-        assert_eq!(vehicle.progress, 1.0 - 100.0 / span as f64);
+        assert_eq!(vehicle.progress, eased_progress(0.0, span as f64));
+    }
+
+    #[test]
+    fn defaults_segment_time_to_median_of_explicit_gaps() {
+        // Explicit 300s (a->b) and 400s (c->d) gaps yield a 350s median, used
+        // for e->f where only the next stop reports an ETA.
+        let stops = vec![
+            ("a".into(), vec![eta(500, "")]),
+            ("b".into(), vec![eta(200, "")]),
+            ("c".into(), vec![eta(700, "")]),
+            ("d".into(), vec![eta(300, "")]),
+            ("e".into(), vec![]),
+            ("f".into(), vec![eta(100, "")]),
+        ];
+        let vehicles = infer_vehicles(&stops, 0, &[], &[], &[]);
+        assert_eq!(vehicles.len(), 3);
+        let vehicle = vehicles
+            .iter()
+            .find(|vehicle| vehicle.next_stop_id == "f")
+            .unwrap();
+        assert_eq!(vehicle.progress, eased_progress(250.0, 350.0));
+        assert_eq!(vehicle.departure_time_from_last_stop, -250);
+    }
+
+    #[test]
+    fn fallback_scales_median_pace_by_segment_length() {
+        // Explicit gaps: a->b covers 300s over 1500m, c->d 400s over 4000m —
+        // paces 0.2 and 0.1 s/m, median 0.15. The e->f fallback for a 2000m
+        // gap is therefore 300s rather than the flat 350s median.
+        let stops = vec![
+            ("a".into(), vec![eta(500, "")]),
+            ("b".into(), vec![eta(200, "")]),
+            ("c".into(), vec![eta(700, "")]),
+            ("d".into(), vec![eta(300, "")]),
+            ("e".into(), vec![]),
+            ("f".into(), vec![eta(100, "")]),
+        ];
+        let metres = vec![
+            Some(1500.0),
+            Some(2500.0),
+            Some(4000.0),
+            Some(1800.0),
+            Some(2000.0),
+        ];
+        let vehicles = infer_vehicles(&stops, 0, &[], &metres, &[]);
+        let vehicle = vehicles
+            .iter()
+            .find(|vehicle| vehicle.next_stop_id == "f")
+            .unwrap();
+        assert_eq!(vehicle.departure_time_from_last_stop, -200);
+        assert!((vehicle.progress - eased_progress(200.0, 300.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn keeps_vehicle_identity_across_polls_and_segment_hops() {
+        let first = infer_vehicles(
+            &[
+                ("a".into(), vec![eta(400, "")]),
+                ("b".into(), vec![eta(160, "")]),
+                ("c".into(), vec![eta(240, "")]),
+            ],
+            100,
+            &[],
+            &[],
+            &[],
+        );
+        // Same segment, same arrival — the same bus reporting again.
+        let still = infer_vehicles(
+            &[
+                ("a".into(), vec![eta(400, "")]),
+                ("b".into(), vec![eta(165, "")]),
+                ("c".into(), vec![eta(240, "")]),
+            ],
+            130,
+            &first,
+            &[],
+            &[],
+        );
+        assert_eq!(still[0].id, first[0].id);
+        // The bus passed b: b's earliest ETA moved to a later trip and a
+        // vehicle now approaches c — it is the same physical bus, so the id
+        // must follow it over the boundary. (a->b now holds the NEXT bus,
+        // whose arrival b at t=260 no longer matches the old bus's 160.)
+        let hopped = infer_vehicles(
+            &[
+                ("a".into(), vec![eta(400, "")]),
+                ("b".into(), vec![eta(260, "")]),
+                ("c".into(), vec![eta(240, "")]),
+            ],
+            200,
+            &first,
+            &[],
+            &[],
+        );
+        assert_eq!(hopped.len(), 2);
+        assert_ne!(hopped[0].id, first[0].id);
+        assert_eq!(hopped[1].last_stop_id, "b");
+        assert_eq!(hopped[1].next_stop_id, "c");
+        assert_eq!(hopped[1].id, first[0].id);
+        // A brand-new vehicle with no predecessor gets its own id. With a
+        // spare segment the c->d vehicle back-projects onto c->d itself —
+        // and its hop candidate was already claimed by the b->c match above.
+        let fresh = infer_vehicles(
+            &[
+                ("a".into(), vec![eta(400, "")]),
+                ("b".into(), vec![eta(260, "")]),
+                ("c".into(), vec![eta(240, "")]),
+                ("d".into(), vec![eta(240, "")]),
+            ],
+            200,
+            &hopped,
+            &[],
+            &[],
+        );
+        let new_bus = fresh.iter().find(|v| v.next_stop_id == "d").unwrap();
+        assert_ne!(new_bus.id, first[0].id);
+        assert!(new_bus.id.starts_with("gmb-"));
+    }
+
+    #[test]
+    fn ignores_lone_far_future_eta_when_neighbour_is_near_term() {
+        // b's ETA is past the 45-minute reliability window while a reports a
+        // near-term one, so b is treated as missing instead of producing a
+        // huge bogus segment gap.
+        let stops = vec![
+            ("a".into(), vec![eta(100, "")]),
+            ("b".into(), vec![eta(4000, "")]),
+            ("c".into(), vec![eta(200, "")]),
+        ];
+        let vehicles = infer_vehicles(&stops, 0, &[], &[], &[]);
+        assert_eq!(vehicles.len(), 1);
+        // The c-bound vehicle reaches b in 80s at the median 120s pace, so
+        // back-projection places it a third of the way through a->b rather
+        // than waiting at b.
+        assert_eq!(vehicles[0].last_stop_id, "a");
+        assert_eq!(vehicles[0].next_stop_id, "b");
+        assert_eq!(vehicles[0].progress, eased_progress(40.0, 120.0));
+        assert_eq!(vehicles[0].departure_time_from_last_stop, -40);
+    }
+
+    #[test]
+    fn keeps_far_future_eta_without_near_term_neighbour() {
+        // With no near-term neighbour there is no evidence the ETA is wrong.
+        let stops = vec![("a".into(), vec![]), ("b".into(), vec![eta(4000, "")])];
+        let vehicles = infer_vehicles(&stops, 0, &[], &[], &[]);
+        assert_eq!(vehicles.len(), 1);
+        assert_eq!(vehicles[0].next_stop_id, "b");
     }
 
     #[test]
@@ -285,7 +646,8 @@ mod vehicle_tests {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         println!(
             "{}",
-            serde_json::to_string_pretty(&infer_vehicles(&snapshot.1, snapshot.0)).unwrap()
+            serde_json::to_string_pretty(&infer_vehicles(&snapshot.1, snapshot.0, &[], &[], &[]))
+                .unwrap()
         );
     }
 }
@@ -346,6 +708,24 @@ pub async fn route(region: &str, route_code: &str) -> Result<Vec<RouteVariant>, 
     ))
     .await?;
     route_detail(response)
+}
+
+/// Direction service windows for a route, as `(route_seq, headways)`.
+pub async fn headways(
+    region: &str,
+    route_code: &str,
+) -> Result<Vec<(String, Vec<Headway>)>, String> {
+    Ok(route(region, route_code)
+        .await?
+        .into_iter()
+        .flat_map(|variant| {
+            variant
+                .directions
+                .into_iter()
+                .map(|direction| (direction.route_seq, direction.headways))
+        })
+        .filter(|(_, headways)| !headways.is_empty())
+        .collect())
 }
 
 pub async fn route_stops(route_id: &str, route_seq: &str) -> Result<Vec<Stop>, String> {

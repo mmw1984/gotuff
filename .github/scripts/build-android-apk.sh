@@ -12,13 +12,13 @@ build_tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-37.0.0}"
 # dx 0.7.10 reads its signing config alongside Cargo.toml. Add it to a
 # build copy so the project's Dioxus.toml and sources stay untouched.
 mkdir -p "$build_root" "$repo_root/dist"
-rm -rf "$build_root"/{assets,data,src,dist,android,planner,pack-builder}
+rm -rf "$build_root"/{assets-src,assets,data,src,dist,android,planner,pack-builder}
 rm -f "$output"
-cp -R "$repo_root"/{Cargo.toml,Cargo.lock,Dioxus.toml,assets,data,src,android,planner,pack-builder} "$build_root"
+cp -R "$repo_root"/{Cargo.toml,Cargo.lock,Dioxus.toml,build.rs,assets-src,assets,data,src,android,planner,pack-builder} "$build_root"
 cd "$build_root"
 
-if [[ ! -f debug.keystore ]]; then
-  keytool -genkeypair -keystore debug.keystore -storetype JKS -storepass android \
+if [[ ! -f android/debug.keystore ]]; then
+  keytool -genkeypair -keystore android/debug.keystore -storetype JKS -storepass android \
     -keypass android -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
     -keyalg RSA -keysize 2048 -validity 10000
 fi
@@ -30,7 +30,7 @@ compile_sdk = ${ANDROID_API_LEVEL:-37}
 target_sdk = ${ANDROID_API_LEVEL:-37}
 
 [bundle.android]
-jks_file = "debug.keystore"
+jks_file = "android/debug.keystore"
 jks_password = "android"
 key_alias = "androiddebugkey"
 key_password = "android"

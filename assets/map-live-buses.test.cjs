@@ -14,20 +14,25 @@ function runMap(source, sandbox) {
   runInNewContext(source, sandbox);
 }
 
-function renderLiveMarker(routeNumber, agency = 'ctb') {
+const createMockElement = (tagName) => ({
+  tagName,
+  children: [],
+  style: { setProperty(name, value) { this[name] = value; } },
+  appendChild(child) { this.children.push(child); },
+  append(...children) { this.children.push(...children); },
+  querySelector(selector) {
+    const className = selector.replace(/^\./, '');
+    return this.children.find((child) => child.className === className) || null;
+  },
+});
+
+function renderLiveMarker(routeNumber, agency = 'ctb', progress) {
   const source = readFileSync(`${__dirname}/map.js`, 'utf8');
   const start = source.indexOf('  function addLiveMarker(');
   const end = source.indexOf('  function updateLiveBusPositions(', start);
   const markers = new Map();
-  const createElement = (tagName) => ({
-    tagName,
-    children: [],
-    style: { setProperty() {} },
-    appendChild(child) { this.children.push(child); },
-    append(...children) { this.children.push(...children); },
-  });
   const sandbox = {
-    document: { createElement },
+    document: { createElement: createMockElement },
     markerIcons: { liveBus: 'bus.svg' },
     map: {},
     liveMarkers: markers,
@@ -37,26 +42,35 @@ function renderLiveMarker(routeNumber, agency = 'ctb') {
     } },
   };
   runInNewContext(`${source.slice(start, end)}; this.render = addLiveMarker;`, sandbox);
-  sandbox.render('bus', agency, [114.1, 22.3], routeNumber);
-  return markers.get('bus').element.children[1];
+  sandbox.render('bus', agency, [114.1, 22.3], routeNumber, progress);
+  return markers.get('bus').element;
 }
 
 test('live marker displays route number safely in operator colour', () => {
   for (const route of ['1A', 'A123', '<img src=x>']) {
-    const badge = renderLiveMarker(route);
+    const element = renderLiveMarker(route);
+    const badge = element.children.find((child) => child.className === 'live-bus-badge');
     assert.equal(badge.textContent, route);
     assert.equal(badge.children.length, 0);
-    assert.equal(badge.style.backgroundColor, '#0053B9');
+    assert.equal(element.style['--live-bus-color'], '#0053B9');
   }
-  assert.equal(renderLiveMarker('1A', 'kmb').style.backgroundColor, '#EF4444');
+  assert.equal(renderLiveMarker('1A', 'kmb').style['--live-bus-color'], '#EE171F');
 });
 
 test('live marker falls back to bus icon for missing or empty route numbers', () => {
   for (const route of [undefined, null, '']) {
-    const badge = renderLiveMarker(route);
+    const element = renderLiveMarker(route);
+    const badge = element.children.find((child) => child.className === 'live-bus-badge');
     assert.equal(badge.children[0].tagName, 'img');
     assert.equal(badge.children[0].src, 'bus.svg');
   }
+});
+
+test('live marker progress arc reflects segment progress', () => {
+  const moving = renderLiveMarker('1A', 'ctb', 0.5).querySelector('.live-bus-progress');
+  assert.match(moving.style.background, /conic-gradient\(#0053B9 0deg 180deg/);
+  const idle = renderLiveMarker('1A', 'ctb', 0).querySelector('.live-bus-progress');
+  assert.equal(idle.style.display, 'none');
 });
 
 const sampleBus = {
@@ -136,8 +150,27 @@ test('advances bus progress smoothly between tracker updates', () => {
     predicted_arrival_at_next_stop: 200,
     _received_at: 100,
   };
-  assert.equal(advancedProgress(bus, 130), 0.55);
-  assert.equal(advancedProgress(bus, 300), 1);
+  // Anchored on the sine ease-in-out curve through p=0.25: x0=1/3, and the
+  // remaining curve is warped over the 100s left to the predicted arrival —
+  // 30s in lands at x=1/3+2/3·0.3 ≈ 0.5523. Past the arrival the marker
+  // keeps moving at the implied speed (x>1 → progress beyond 1, up to the
+  // overshoot bound) rather than snapping to the next stop or freezing.
+  assert.ok(Math.abs(advancedProgress(bus, 130) - 0.5522642) < 1e-6);
+  assert.ok(Math.abs(advancedProgress(bus, 210) - 1.0666667) < 1e-6);
+  assert.equal(advancedProgress(bus, 300), 1.15);
+});
+
+test('anchored advance reproduces the reported progress at receipt', () => {
+  for (const progress of [0, 0.1, 0.5, 0.87, 1]) {
+    const bus = {
+      ...sampleBus,
+      progress,
+      departure_time_from_last_stop: 100,
+      predicted_arrival_at_next_stop: 200,
+      _received_at: 100,
+    };
+    assert.ok(Math.abs(advancedProgress(bus, 100) - progress) < 1e-9);
+  }
 });
 
 test('external GMB vehicles replace snapshots and leave WebSocket tracking usable', () => {
@@ -157,14 +190,19 @@ test('external GMB vehicles replace snapshots and leave WebSocket tracking usabl
   const map = sandbox.window.hkMap;
   map.setLiveBuses({ route: '1A', direction: 'I', agencies: ['kmb'], stops: sampleStops });
   assert.match(sockets[0].url, /\/kmb\/1A$/);
-  map.setGmbVehicles({ stops: sampleStops, vehicles: [{ ...sampleBus, last_seen_timestamp: Date.now() / 1000 }] });
-  assert.equal(sockets[0].closed, true);
+  map.setGmbVehicles({ route: '1A', stops: sampleStops, vehicles: [{ ...sampleBus, last_seen_timestamp: Date.now() / 1000 }] });
+  // Inferred vehicles share the session with the live tracker socket.
+  assert.notEqual(sockets[0].closed, true);
   assert.equal(sandbox.window.liveState().buses.length, 1);
-  assert.equal(sandbox.window.liveState().buses[0]._agency, 'gmb');
+  assert.equal(sandbox.window.liveState().buses[0]._agency, 'eta');
   assert.ok(interpolatePosition(sandbox.window.liveState().buses[0], sampleStops, sampleRoute));
-  map.setGmbVehicles({ stops: sampleStops, vehicles: [] });
+  // A stale/mismatched inferred push is rejected — it must never resurrect
+  // a session or paint markers against another route's geometry.
+  map.setGmbVehicles({ route: 'OTHER', stops: sampleStops, vehicles: [{ ...sampleBus, last_seen_timestamp: Date.now() / 1000 }] });
+  assert.equal(sandbox.window.liveState().buses.length, 1);
+  map.setGmbVehicles({ route: '1A', stops: sampleStops, vehicles: [] });
   assert.equal(sandbox.window.liveState().buses.length, 0);
-  map.setGmbVehicles({ stops: sampleStops, vehicles: [{ ...sampleBus, last_seen_timestamp: 1 }] });
+  map.setGmbVehicles({ route: '1A', stops: sampleStops, vehicles: [{ ...sampleBus, last_seen_timestamp: 1 }] });
   assert.equal(sandbox.window.liveState().buses.length, 0);
   map.setLiveBuses({ route: 'A31', direction: 'O', agencies: ['kmb'], stops: sampleStops });
   assert.match(sockets[1].url, /\/kmb\/A31$/);
@@ -177,24 +215,16 @@ test('external GMB vehicles replace snapshots and leave WebSocket tracking usabl
   assert.equal(sandbox.window.liveState().buses.length, 0);
 });
 
-test('GMB markers are faded and labelled estimated without changing KMB or CTB', () => {
+test('ETA-inferred and tracked markers share identical Wheels styling', () => {
   const elements = [];
   const sandbox = {
     window: {},
-    document: {
-      createElement() {
-        return {
-          children: [],
-          style: { setProperty() {} },
-          appendChild(child) { this.children.push(child); },
-        };
-      },
-    },
+    document: { createElement: createMockElement },
     maplibregl: {
       Marker: class {
         constructor({ element }) { this.element = element; elements.push(element); }
         setLngLat() { return this; }
-        addTo() { this.element.style.opacity = '1'; return this; }
+        addTo() { return this; }
       },
     },
   };
@@ -202,22 +232,19 @@ test('GMB markers are faded and labelled estimated without changing KMB or CTB',
     '  if (Array.isArray(window.__hkMapCommandQueue))',
     '  window.addLiveMarker = addLiveMarker;\n  if (Array.isArray(window.__hkMapCommandQueue))',
   ), sandbox);
-  for (const agency of ['gmb', 'kmb', 'ctb']) {
-    sandbox.window.addLiveMarker(agency, agency, [114.1, 22.3]);
+  for (const agency of ['eta', 'kmb', 'ctb']) {
+    sandbox.window.addLiveMarker(agency, agency, [114.1, 22.3], '1A', 0.5);
   }
-  assert.match(elements[0].className, /live-bus-estimated/);
-  assert.equal(elements[0].style.opacity, '1');
-  assert.equal(elements[0].children.find(child => child.className === 'live-bus-badge').style.opacity, '0.6');
-  assert.equal(elements[0].children.find(child => child.className === 'live-bus-estimated-label').style.opacity, '0.6');
-  assert.equal(elements[0].children.some(child => child.className === 'live-bus-pulse'), false);
-  assert.equal(elements[0].children.find(child => child.className === 'live-bus-estimated-label').textContent, '預計');
-  for (const element of elements.slice(1)) {
+  for (const element of elements) {
     assert.equal(element.className, 'live-bus-marker');
-    assert.equal(element.style.opacity, '1');
-    assert.equal(element.children.find(child => child.className === 'live-bus-badge').style.opacity, undefined);
-    assert.equal(element.children.some(child => child.className === 'live-bus-pulse'), true);
-    assert.equal(element.children.some(child => child.className === 'live-bus-estimated-label'), false);
+    assert.equal(element.children.some((child) => child.className === 'live-bus-pulse'), true);
+    assert.equal(element.children.some((child) => child.className === 'live-bus-badge'), true);
+    assert.equal(element.children.some((child) => child.className === 'live-bus-progress'), true);
+    assert.equal(element.children.some((child) => child.className === 'live-bus-estimated-label'), false);
   }
+  assert.equal(elements[0].style['--live-bus-color'], '#34C759');
+  assert.equal(elements[1].style['--live-bus-color'], '#EE171F');
+  assert.equal(elements[2].style['--live-bus-color'], '#0053B9');
 });
 
 test('GMB refresh preserves advanced progress only for the same vehicle and segment', () => {
@@ -225,7 +252,15 @@ test('GMB refresh preserves advanced progress only for the same vehicle and segm
   const sockets = [];
   const sandbox = {
     Date: { now: () => now * 1000 },
-    window: { hkMapLiveBuses: context.window.hkMapLiveBuses, cancelAnimationFrame() {}, clearTimeout() {} },
+    window: {
+      hkMapLiveBuses: context.window.hkMapLiveBuses,
+      cancelAnimationFrame() {},
+      clearTimeout() {},
+      dispatchEvent() {},
+    },
+    CustomEvent: class {
+      constructor(type, init) { this.type = type; Object.assign(this, init); }
+    },
     WebSocket: class {
       constructor() { sockets.push(this); }
       close() {}
@@ -239,14 +274,19 @@ test('GMB refresh preserves advanced progress only for the same vehicle and segm
     ...sampleBus, progress: 0.1, departure_time_from_last_stop: 100,
     predicted_arrival_at_next_stop: 200, last_seen_timestamp: now, ...overrides,
   });
-  const send = (bus) => sandbox.window.hkMap.setGmbVehicles({ stops: sampleStops, vehicles: [bus] });
+  // An inferred feed only feeds an existing live session — GMB routes open
+  // one with no socket agencies.
+  sandbox.window.hkMap.setLiveBuses({ route: '1A', direction: 'I', agencies: [], stops: sampleStops });
+  const send = (bus) => sandbox.window.hkMap.setGmbVehicles({ route: '1A', stops: sampleStops, vehicles: [bus] });
   send(snapshot());
   now = 130;
   send(snapshot({ progress: 0 }));
-  assert.equal(sandbox.window.buses()[0].progress, 0.4);
+  // x0 = acos(0.8)/π ≈ 0.2048, warped 30/100 through the remaining window →
+  // eased ≈ 0.4115 — preserved, not the stale 0 the new snapshot reported.
+  assert.ok(Math.abs(sandbox.window.buses()[0].progress - 0.4115343) < 1e-6);
   now = 160;
   send(snapshot({ progress: 0.2 }));
-  assert.equal(sandbox.window.buses()[0].progress, 0.7);
+  assert.ok(Math.abs(sandbox.window.buses()[0].progress - 0.7704723) < 1e-6);
   send(snapshot({ next_stop_id: 'different', progress: 0.05 }));
   assert.equal(sandbox.window.buses()[0].progress, 0.05);
   send(snapshot({ id: 'new-vehicle', progress: 0.02 }));
@@ -254,14 +294,16 @@ test('GMB refresh preserves advanced progress only for the same vehicle and segm
   send(snapshot({ progress: 0.8 }));
   now = 200;
   send(snapshot({ progress: 0.03, predicted_arrival_at_next_stop: 270 }));
-  assert.equal(sandbox.window.buses()[0].progress, 0.03);
+  // The previous snapshot reached its arrival moment — the preserved
+  // position wins so the marker never snaps backwards on a refresh.
+  assert.equal(sandbox.window.buses()[0].progress, 1);
   send(snapshot({ progress: 1, predicted_arrival_at_next_stop: 270 }));
   send(snapshot({ progress: 0.04, predicted_arrival_at_next_stop: 280 }));
   assert.equal(sandbox.window.buses()[0].progress, 0.04);
   send(snapshot({ progress: 0.8, predicted_arrival_at_next_stop: 280 }));
   send(snapshot({ progress: 0.05, predicted_arrival_at_next_stop: 400 }));
   assert.equal(sandbox.window.buses()[0].progress, 0.05);
-  sandbox.window.hkMap.setGmbVehicles({ vehicles: [] });
+  sandbox.window.hkMap.setGmbVehicles({ route: '1A', vehicles: [] });
   send(snapshot({ progress: 0.01 }));
   assert.equal(sandbox.window.buses()[0].progress, 0.01);
   for (const agency of ['kmb', 'ctb']) {
@@ -270,7 +312,8 @@ test('GMB refresh preserves advanced progress only for the same vehicle and segm
     sendTracker(0.8);
     now += 30;
     sendTracker(0.1);
-    assert.equal(sandbox.window.buses()[0].progress, 0.1);
+    const tracked = sandbox.window.buses().find((bus) => bus._agency === agency);
+    assert.equal(tracked.progress, 0.1);
   }
 });
 
