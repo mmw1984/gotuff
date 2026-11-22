@@ -1,3 +1,4 @@
+mod amenities;
 mod app;
 pub mod map;
 mod onboarding;

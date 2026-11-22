@@ -466,6 +466,32 @@
     element.dataset.morphSrc = properties.kind === "mtr" ? "route" : "station";
     element.dataset.morphKey =
       "pin:" + String(properties.kind) + ":" + String(properties.id);
+    if (properties.kind === "toilet" || properties.kind === "water") {
+      element.style.width = "26px";
+      element.style.height = "26px";
+      element.style.borderRadius = "50%";
+      element.style.backgroundColor = properties.colour;
+      element.style.boxShadow = "0 1px 4px rgba(0,0,0,0.35)";
+      const icon = document.createElement("div");
+      icon.style.width = "14px";
+      icon.style.height = "14px";
+      icon.style.margin = "6px";
+      icon.style.backgroundColor = "#fff";
+      const iconUrl =
+        properties.kind === "toilet" ? markerIcons.toilet : markerIcons.droplet;
+      icon.style.webkitMask =
+        `url("${iconUrl}") center / contain no-repeat`;
+      icon.style.mask = `url("${iconUrl}") center / contain no-repeat`;
+      element.appendChild(icon);
+      element.addEventListener("click", (event) => {
+        event.stopPropagation();
+        element.classList.remove("map-pin-pop");
+        void element.offsetWidth;
+        element.classList.add("map-pin-pop");
+        emit({ properties }, properties.kind);
+      });
+      return element;
+    }
     if (properties.kind === "mtr") {
       // MTR stations are drawn by the canvas overlay layers and the canvas
       // hit-test owns their taps — this div only keeps a morph anchor. Left
@@ -1506,7 +1532,8 @@
   function routeBottomPadding() {
     const sheet =
       document.querySelector(".journey-sheet") ||
-      document.querySelector(".route-sheet");
+      document.querySelector(".route-sheet") ||
+      document.querySelector(".amenity-sheet");
     const rect = sheet?.getBoundingClientRect();
     if (!rect || rect.height <= 0) return 180;
     const mapRect = map.getContainer().getBoundingClientRect();

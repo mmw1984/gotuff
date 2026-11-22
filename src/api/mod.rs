@@ -2,6 +2,7 @@ use chrono::TimeZone;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
+pub mod amenities;
 pub mod catalog;
 pub mod ctb;
 pub mod ferry;

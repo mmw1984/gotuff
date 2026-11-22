@@ -78,6 +78,8 @@ pub fn MapView(on_event: EventHandler<MapEvent>) -> Element {
             "kmbLogo": asset!("/assets/logos/kmb.svg").to_string(),
             "ctbLogo": asset!("/assets/logos/ctb.svg").to_string(),
             "lrt": asset!("/assets/icons/chip-lightrail.svg").to_string(),
+            "toilet": asset!("/assets/icons/toilet.svg").to_string(),
+            "droplet": asset!("/assets/icons/droplet.svg").to_string(),
             "userLocation": asset!("/assets/icons/user-location.svg").to_string(),
             "styleUrl": asset!("/assets/mapstyles.json").to_string(),
             "pmtilesUrl": asset!("/assets/hong-kong.pmtiles").to_string(),

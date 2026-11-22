@@ -17,6 +17,7 @@ use crate::{
     store::{self, Favourite},
 };
 
+use super::amenities::{self, AmenityKind, AmenityScreen};
 use super::map::{self, MapEvent, MapPin, MapView};
 use super::tram::TramStopSheet;
 use crate::api::tram;
@@ -130,6 +131,8 @@ enum Screen {
         code: String,
     },
     Favourites,
+    Toilets,
+    Water,
 }
 
 /// Everything walking navigation needs from the latest device fix. One signal
@@ -174,6 +177,10 @@ fn camera_owned_by_screen(screen: &Screen) -> bool {
             | Screen::Journey { .. }
             | Screen::JourneyDetail { .. }
             | Screen::WalkNavigation(_)
+            // The amenity screens let the user pan the map to browse pins —
+            // a location fix must not yank the camera back to the user.
+            | Screen::Toilets
+            | Screen::Water
     )
 }
 
@@ -1351,12 +1358,16 @@ pub fn App() -> Element {
     use_effect(move || {
         if screen() != Screen::Home {
             // Route detail draws its own geometry — the home-only MTR/tram
-            // overlays must not bleed into it.
+            // overlays must not bleed into it. Amenity finders overlay Home
+            // too: leftover tram stops stay tappable and a tap would open
+            // TramStopSheet over the finder, discarding its state.
             map::set_mtr_overlay(
                 serde_json::json!({ "type": "FeatureCollection", "features": [] }),
                 serde_json::json!({ "type": "FeatureCollection", "features": [] }),
                 false,
             );
+            map::set_track(&[], TRAM_LINE_COLOUR);
+            map::set_stops(&[]);
             return;
         }
         let modes = home_modes();
@@ -1412,6 +1423,9 @@ pub fn App() -> Element {
                     lines: Vec::new(),
                 })
             }));
+        }
+        if let Some(pin) = amenities::amenity_map_pin() {
+            pins.push(pin);
         }
         map::set_pins(&pins);
         {
@@ -1906,6 +1920,28 @@ if (window.__hkMeasurePill !== measurePill) {
                                     },
                                     span { class: "mode-icon tram-mode", TramIcon {} }
                                     span { "電車" }
+                                }
+                                button {
+                                    class: "mode-chip",
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        push_navigation(screen, navigation_stack, Screen::Toilets);
+                                    },
+                                    span { class: "mode-icon toilet-mode",
+                                        AssetMaskIcon { src: asset!("/assets/icons/toilet.svg").to_string() }
+                                    }
+                                    span { "廁所" }
+                                }
+                                button {
+                                    class: "mode-chip",
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        push_navigation(screen, navigation_stack, Screen::Water);
+                                    },
+                                    span { class: "mode-icon water-mode",
+                                        AssetMaskIcon { src: asset!("/assets/icons/droplet.svg").to_string() }
+                                    }
+                                    span { "水機" }
                                 }
                             }
                             section {
@@ -2501,6 +2537,22 @@ if (window.__hkMeasurePill !== measurePill) {
                 // Search renders below the match so the same instance survives
                 // the close morph — the real page shrinks into the pill
                 // instead of a second copy being drawn.
+                Screen::Toilets => rsx! {
+                    AmenityScreen {
+                        kind: AmenityKind::Toilet,
+                        lang: language(),
+                        location: device_location_available().then_some(device_location()),
+                        on_close: move |_| request_navigation_back(),
+                    }
+                },
+                Screen::Water => rsx! {
+                    AmenityScreen {
+                        kind: AmenityKind::Water,
+                        lang: language(),
+                        location: device_location_available().then_some(device_location()),
+                        on_close: move |_| request_navigation_back(),
+                    }
+                },
                 Screen::Search(_) => rsx! {},
                 Screen::Route(route) => rsx! {
                     RouteDetail {
@@ -2993,6 +3045,7 @@ fn handle_navigation_back(
             | Screen::LrtStation { .. }
             | Screen::TramStop { .. }
             | Screen::Favourites => Some((".sheet-backdrop", "data-closing")),
+            Screen::Toilets | Screen::Water => Some((".amenity-screen", "data-closing")),
             Screen::Home | Screen::Search(_) => None,
         };
         if let Some((selector, attr)) = exit {
@@ -7665,7 +7718,7 @@ fn BookmarkIcon() -> Element {
 }
 
 #[component]
-fn SearchIcon() -> Element {
+pub(crate) fn SearchIcon() -> Element {
     let src = asset!("/assets/icons/search.svg").to_string();
     rsx! {
         AssetMaskIcon { src }
@@ -7708,7 +7761,7 @@ fn SearchWord(#[props(default = false)] live: bool) -> Element {
 }
 
 #[component]
-fn BackIcon() -> Element {
+pub(crate) fn BackIcon() -> Element {
     let src = asset!("/assets/icons/back.svg").to_string();
     rsx! {
         AssetMaskIcon { src }
@@ -7724,7 +7777,7 @@ fn CloseIcon() -> Element {
 }
 
 #[component]
-fn AssetMaskIcon(src: String) -> Element {
+pub(crate) fn AssetMaskIcon(src: String) -> Element {
     let style = format!("--icon-mask: url(\"{src}\")");
     rsx! {
         span { class: "asset-mask-icon", style, aria_hidden: "true" }
@@ -7788,7 +7841,7 @@ fn LocateIcon() -> Element {
 }
 
 #[component]
-fn ChevronRightIcon() -> Element {
+pub(crate) fn ChevronRightIcon() -> Element {
     let src = asset!("/assets/icons/chevron-right.svg").to_string();
     rsx! {
         AssetMaskIcon { src }

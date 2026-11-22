@@ -2221,6 +2221,10 @@ body.nav-return .walk-nav {
   animation: sheet-drop-out 220ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
 }
 
+.amenity-screen[data-closing] {
+  animation: backdrop-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
 @keyframes screen-push-in {
   from {
     transform: translateY(112%);
@@ -4761,5 +4765,487 @@ body.morph-closing .journey-header:not(.nav-under) {
   body.morph-closing .sheet-backdrop[data-closing] > *,
   body.morph-closing .journey-header {
     animation: none;
+  }
+}
+
+/* ===== Amenity screens (廁所 / 水機) ===== */
+
+/* Mode-chip mask icons share the search-pill dark instead of the white
+   `.mode-icon` colour used by the coloured category images. */
+.mode-icon.toilet-mode .asset-mask-icon,
+.mode-icon.water-mode .asset-mask-icon {
+  color: #253436;
+}
+
+/* The amenity screens reuse the home layout: the shared map stays visible
+   with amenity pins, a card-style sheet slides over it, and a floating
+   search pill + round back button sit at the top. Home's own chrome is
+   hidden while either screen is up. */
+.app-shell:has(> .amenity-screen) .home-overlay,
+.app-shell:has(> .amenity-screen) .home-actions,
+.app-shell:has(> .amenity-screen) .home-bottom-glass {
+  display: none;
+}
+
+.amenity-screen {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior-y: none;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+
+.amenity-screen::-webkit-scrollbar {
+  display: none;
+}
+
+.amenity-topbar {
+  position: fixed;
+  z-index: 6;
+  top: calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 10px);
+  right: calc(16px + var(--sar, 0px));
+  left: calc(16px + var(--sal, 0px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  animation: search-enter 240ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+}
+
+.amenity-topbar > * {
+  pointer-events: auto;
+}
+
+.amenity-back {
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+}
+
+.amenity-pill {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 11px;
+  height: 52px;
+  margin: 0;
+  padding: 0 16px;
+  border-radius: 1000px;
+  background: var(--search-pill-fill);
+  color: #1c292b;
+  box-shadow:
+    0 4px 30px rgba(0, 0, 0, 0.3),
+    var(--search-pill-edge);
+}
+
+.amenity-title-icon {
+  display: flex;
+  align-items: center;
+  color: #253436;
+  opacity: 0.6;
+}
+
+.amenity-title-icon .asset-mask-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.amenity-pill input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #1c292b;
+  font-family: inherit;
+  font-size: 16px;
+}
+
+.amenity-pill input::placeholder {
+  color: #9aa4a5;
+}
+
+.amenity-sheet {
+  position: absolute;
+  top: 52vh;
+  right: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding-top: 24px;
+  padding-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 20px);
+  border-radius: 24px 24px 0 0;
+  background: #fff;
+  box-shadow: 0 -3px 18px rgba(19, 33, 35, 0.1);
+  pointer-events: auto;
+  animation: amenity-sheet-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+}
+
+@keyframes amenity-sheet-enter {
+  from {
+    transform: translateY(8vh);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.amenity-meta {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 29.7px 12px;
+  color: #8a9496;
+  font-size: 12px;
+}
+
+.amenity-count {
+  font-weight: 600;
+  color: #4a5557;
+}
+
+.amenity-item {
+  position: relative;
+  background: #fff;
+}
+
+.amenity-item::after {
+  position: absolute;
+  right: 29.7px;
+  bottom: 0;
+  left: 29.7px;
+  height: 1px;
+  background: #e5e5e5;
+  content: "";
+  pointer-events: none;
+}
+
+.amenity-item:last-child::after {
+  display: none;
+}
+
+.amenity-row {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 120px;
+  align-items: center;
+  gap: 14px;
+  margin: 0;
+  padding: 8px 29.7px 12px;
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+  color: #101112;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms ease-out;
+}
+
+.amenity-row:active {
+  background: #f6f6f6;
+}
+
+.amenity-thumb {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: #f0f1f2;
+}
+.amenity-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.amenity-name-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.amenity-name-line strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: #172426;
+}
+
+.amenity-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: #697475;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.amenity-type {
+  flex: 0 0 auto;
+  color: #9aa4a5;
+  font-size: 11.5px;
+}
+
+.amenity-chip {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 100px;
+  background: #eef1f1;
+  color: #4a5557;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.amenity-chip.district {
+  background: #e8f0fe;
+  color: #1a56c4;
+}
+
+.amenity-chip.rating {
+  background: #fdf3d8;
+  color: #a06d00;
+}
+
+.amenity-chip.ok {
+  background: #e6f4ea;
+  color: #1e7e34;
+}
+
+.amenity-chip.warn {
+  background: #fdecea;
+  color: #b3261e;
+}
+
+.amenity-chip.featured {
+  background: #f3e8fd;
+  color: #7627bb;
+}
+
+.amenity-right {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.amenity-dist {
+  color: #172426;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.amenity-chev {
+  display: flex;
+  align-items: center;
+  color: #9aa4a5;
+  transition: transform 240ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+.amenity-chev .asset-mask-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.amenity-chev.open {
+  transform: rotate(180deg);
+}
+
+/* Seamless expand: grid-rows animates 0fr → 1fr like the route sheets. */
+.amenity-detail {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 280ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+.amenity-detail.open {
+  grid-template-rows: 1fr;
+}
+
+.amenity-detail-in {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 20px;
+}
+
+.amenity-detail.open .amenity-detail-in {
+  padding-bottom: 16px;
+}
+
+.amenity-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.amenity-field {
+  display: flex;
+  gap: 10px;
+}
+
+.amenity-field dt {
+  flex: 0 0 118px;
+  color: #8a9496;
+  font-size: 12px;
+}
+
+.amenity-field dd {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: #172426;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+.amenity-alt {
+  display: block;
+  margin-top: 2px;
+  color: #8a9496;
+  font-size: 11.5px;
+}
+
+.amenity-toilet {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-left: 3px solid #0f9d58;
+  border-radius: 8px;
+  background: #f7faf8;
+}
+
+.amenity-toilet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+
+.amenity-toilet-head strong {
+  font-size: 13.5px;
+  color: #172426;
+}
+
+.amenity-facilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.amenity-fac {
+  padding: 3px 9px;
+  border-radius: 100px;
+  background: #e6f4ea;
+  color: #1e7e34;
+  font-size: 11.5px;
+}
+
+.amenity-hours {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.amenity-hour {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #f5f7f7;
+  font-size: 11.5px;
+  color: #172426;
+}
+
+.amenity-hour-day {
+  color: #8a9496;
+  font-size: 11px;
+}
+
+.amenity-photos {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.amenity-photos::-webkit-scrollbar {
+  display: none;
+}
+
+.amenity-photos img {
+  height: 120px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  object-fit: cover;
+  background: #eee;
+}
+
+.amenity-map-btn {
+  margin-top: 10px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 100px;
+  background: #1c292b;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.amenity-map-btn:active {
+  transform: scale(0.95);
+}
+
+.amenity-updated {
+  margin-top: 8px;
+  color: #9aa4a5;
+  font-size: 11px;
+}
+
+.amenity-retry-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 24px;
+}
+
+.amenity-retry,
+.amenity-more {
+  padding: 9px 20px;
+  border: 0;
+  border-radius: 100px;
+  background: #1c292b;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.amenity-more {
+  display: block;
+  margin: 14px auto 26px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amenity-screen,
+  .amenity-detail,
+  .amenity-chev {
+    animation: none;
+    transition: none;
   }
 }
