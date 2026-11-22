@@ -49,6 +49,10 @@
   let navPosition = null;
   let navDone = EMPTY;
   let navTodo = EMPTY;
+  let navDestMarker = null;
+  // 3D buildings fade with pitch and zoom — tracked so redundant paint
+  // writes (every camera frame) are skipped.
+  let threeDOpacity = -1;
   // A start request that beat the style load — the nav sources do not exist
   // yet, so the load handler replays it.
   let pendingNav = null;
@@ -1019,6 +1023,63 @@
     // throws, and navigation can start before the style reports loaded.
     map.addSource("hk-nav-done", { type: "geojson", data: navDone });
     map.addSource("hk-nav-todo", { type: "geojson", data: navTodo });
+    map.addSource("hk-nav-accuracy", { type: "geojson", data: EMPTY });
+
+    // 3D buildings: the protomaps tiles carry OSM `height`/`min_height`, so
+    // extrusions come free. Drawn under the label layers like Google Maps;
+    // sync3d() fades them in once the camera tilts.
+    const firstSymbol = map
+      .getStyle?.()
+      .layers?.find((layer) => layer.type === "symbol")?.id;
+    if (!map.getLayer?.("hk-buildings-3d")) {
+      map.addLayer(
+        {
+          id: "hk-buildings-3d",
+          type: "fill-extrusion",
+          source: "protomaps",
+          "source-layer": "buildings",
+          filter: ["in", "kind", "building", "building_part"],
+          paint: {
+            "fill-extrusion-color": "#eee7e2",
+            // Buildings rise out of the flat footprint between z15 and
+            // z15.05 — the same grow-in Google plays on tilt.
+            "fill-extrusion-height": [
+              "interpolate",
+              ["linear"],
+              ["zoom"],
+              15,
+              0,
+              15.05,
+              ["coalesce", ["get", "height"], 10],
+            ],
+            "fill-extrusion-base": ["coalesce", ["get", "min_height"], 0],
+            "fill-extrusion-opacity": 0,
+            "fill-extrusion-vertical-gradient": true,
+          },
+        },
+        firstSymbol,
+      );
+    }
+    // White direction chevrons repeated along the remaining walk — the
+    // Google/Amap treatment for a navigated polyline. Drawn once onto a
+    // canvas so no sprite file is needed.
+    if (typeof map.addImage === "function" && !map.hasImage?.("hk-nav-chevron")) {
+      const size = 28;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 5.5;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(6.5, 20);
+      ctx.lineTo(14, 8);
+      ctx.lineTo(21.5, 20);
+      ctx.stroke();
+      map.addImage("hk-nav-chevron", ctx.getImageData(0, 0, size, size));
+    }
 
     map.addLayer({
       id: "hk-route-outline",
@@ -1162,7 +1223,19 @@
       });
     }
     // Navigation geometry sits above everything: walked stretch in grey, the
-    // road still to walk in Google-blue over a white casing.
+    // road still to walk in Google-blue over a white casing. The accuracy
+    // disc stays under the lines, like Google's uncertainty halo.
+    map.addLayer({
+      id: "hk-nav-accuracy",
+      type: "fill",
+      source: "hk-nav-accuracy",
+      paint: {
+        "fill-color": "#1a73e8",
+        "fill-opacity": 0.14,
+        "fill-outline-color": "#1a73e8",
+        "fill-outline-opacity": 0.3,
+      },
+    });
     map.addLayer({
       id: "hk-nav-done-line",
       type: "line",
@@ -1196,6 +1269,94 @@
         "line-opacity": 0.98,
       },
     });
+    // Direction chevrons ride the remaining line itself: line placement
+    // rotates each arrow along the walking direction.
+    if (map.hasImage?.("hk-nav-chevron")) {
+    map.addLayer({
+      id: "hk-nav-todo-arrows",
+      type: "symbol",
+      source: "hk-nav-todo",
+      layout: {
+        "symbol-placement": "line",
+        "symbol-spacing": 85,
+        "icon-image": "hk-nav-chevron",
+        "icon-size": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          14,
+          0.35,
+          18.5,
+          0.55,
+          22,
+          0.75,
+        ],
+        "icon-rotation-alignment": "map",
+        "icon-pitch-alignment": "map",
+        "icon-keep-upright": false,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+      },
+      paint: { "icon-opacity": 0.9 },
+    });
+    }
+  }
+
+  // Google/Amap behaviour: once the camera tilts, flat footprints swap for
+  // extrusions (with a little hysteresis so a gentle pitch wobble does not
+  // flicker). Called on every camera move; writes only on change.
+  function sync3d() {
+    if (
+      !loaded ||
+      !map.getLayer?.("hk-buildings-3d") ||
+      typeof map.getPitch !== "function"
+    ) {
+      return;
+    }
+    const pitch = map.getPitch();
+    const zoom = map.getZoom();
+    const tilt = Math.max(0, Math.min(1, (pitch - 6) / 26));
+    const zoomFade = Math.max(0, Math.min(1, (zoom - 14.2) / 1.4));
+    const opacity = Math.round(tilt * zoomFade * 95) / 100;
+    if (opacity === threeDOpacity) return;
+    threeDOpacity = opacity;
+    map.setPaintProperty("hk-buildings-3d", "fill-extrusion-opacity", opacity);
+    if (map.getLayer("buildings")) {
+      map.setLayoutProperty(
+        "buildings",
+        "visibility",
+        opacity > 0.4 ? "none" : "visible",
+      );
+    }
+  }
+
+  // Google-style accuracy halo: a geodesic disc of `metres` radius around
+  // the walker, drawn under the route lines.
+  function accuracyCircle(center, metres) {
+    if (!Array.isArray(center) || !Number.isFinite(metres) || metres <= 0) {
+      return EMPTY;
+    }
+    const steps = 48;
+    const rad = Math.PI / 180;
+    const metresPerLon = 111320 * Math.cos(center[1] * rad);
+    const ring = [];
+    for (let i = 0; i <= steps; i++) {
+      const angle = (i / steps) * Math.PI * 2;
+      ring.push([
+        center[0] + (Math.cos(angle) * metres) / metresPerLon,
+        center[1] + (Math.sin(angle) * metres) / 111320,
+      ]);
+    }
+    return {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [ring] },
+          properties: {},
+        },
+      ],
+    };
   }
 
   function applyPendingFit() {
@@ -1323,6 +1484,12 @@
     renderUserMarker();
     const element = document.createElement("div");
     element.className = "walk-nav-arrow";
+    const beam = document.createElement("div");
+    beam.className = "walk-nav-beam";
+    const disc = document.createElement("div");
+    disc.className = "walk-nav-disc";
+    element.appendChild(beam);
+    element.appendChild(disc);
     navMarker = new maplibregl.Marker({
       element,
       anchor: "center",
@@ -1331,6 +1498,18 @@
       pitchAlignment: "map",
     })
       .setLngLat(navPosition)
+      .addTo(map);
+    // Amap/Google mark the destination with an upright flag pin so it stays
+    // readable against the tilted skyline.
+    const destElement = document.createElement("div");
+    destElement.className = "walk-nav-dest";
+    navDestMarker = new maplibregl.Marker({
+      element: destElement,
+      anchor: "bottom",
+      pitchAlignment: "viewport",
+      rotationAlignment: "viewport",
+    })
+      .setLngLat(path[path.length - 1])
       .addTo(map);
     navDone = EMPTY;
     navTodo = lineCollection(path);
@@ -1351,7 +1530,7 @@
     });
   }
 
-  function updateNavigation(lat, lon, heading) {
+  function updateNavigation(lat, lon, heading, accuracy) {
     if (!navActive || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
     navPosition = [Number(lon), Number(lat)];
     if (Number.isFinite(heading)) {
@@ -1359,6 +1538,11 @@
       // arrow, so only 35% of the error is applied per fix.
       const delta = (((heading - navBearing) % 360) + 540) % 360 - 180;
       navBearing = (navBearing + delta * 0.35 + 360) % 360;
+    }
+    if (Number.isFinite(accuracy) && loaded) {
+      map
+        .getSource("hk-nav-accuracy")
+        ?.setData(accuracyCircle(navPosition, Math.min(accuracy, 400)));
     }
     // The arrow always tracks the fix — panning ahead to look at the route
     // must never freeze the user's own position on screen.
@@ -1408,9 +1592,14 @@
     }
     navDone = EMPTY;
     navTodo = EMPTY;
+    if (navDestMarker) {
+      navDestMarker.remove();
+      navDestMarker = null;
+    }
     if (loaded) {
       map.getSource("hk-nav-done")?.setData(navDone);
       map.getSource("hk-nav-todo")?.setData(navTodo);
+      map.getSource("hk-nav-accuracy")?.setData(EMPTY);
       map.dragRotate?.enable();
       map.touchZoomRotate?.enableRotation?.();
       // Reset synchronously: the detail screen's route fit lands on the next
@@ -1622,6 +1811,9 @@
         });
         __mark("map-created");
         window.__map = map;
+        // 3D buildings are navigation-only: the nav camera pitches to 55°
+        // itself, so the two-finger tilt gesture stays off everywhere else.
+        map.touchPitch?.disable();
         map.on("load", () => __mark("load"));
         map.on("idle", () => __mark("idle"));
         let sawTile = false;
@@ -1688,6 +1880,9 @@
           userCameraGesture = false;
           applyPendingFit();
         });
+        // Pitch/zoom moves drive the 3D building fade — including the nav
+        // camera's tilt animation, which is itself a move.
+        map.on("move", sync3d);
         map.on("dragend", () => {
           const center = map.project(map.getCenter());
           const location = map.project(userLocation);
@@ -1728,6 +1923,7 @@
           const hadFit = Boolean(pendingFit);
           applyPendingFit();
           if (selectedStop !== null) window.hkMap.selectStop(selectedStop, !hadFit);
+          sync3d();
           // Navigation can be requested before the style is ready; its
           // sources only exist now.
           if (pendingNav) {
@@ -2000,8 +2196,8 @@
     startNavigation(coordinates, heading) {
       startNavigation(coordinates, heading);
     },
-    updateNavigation(lat, lon, heading) {
-      updateNavigation(lat, lon, heading);
+    updateNavigation(lat, lon, heading, accuracy) {
+      updateNavigation(lat, lon, heading, accuracy);
     },
     setNavigationProgress(done, todo) {
       setNavigationProgress(done, todo);

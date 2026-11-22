@@ -361,10 +361,14 @@ pub fn start_navigation(coordinates: &[[f64; 2]], heading: Option<f64>) {
 }
 
 /// Move (and rotate) the navigation arrow; the camera only follows while the
-/// user has not panned away.
-pub fn update_navigation(lat: f64, lon: f64, heading: Option<f64>) {
+/// user has not panned away. `accuracy` draws the Google-style uncertainty
+/// halo under the arrow.
+pub fn update_navigation(lat: f64, lon: f64, heading: Option<f64>, accuracy: Option<f64>) {
     let heading = json_number(heading);
-    invoke(&format!("updateNavigation({lat}, {lon}, {heading})"));
+    let accuracy = json_number(accuracy);
+    invoke(&format!(
+        "updateNavigation({lat}, {lon}, {heading}, {accuracy})"
+    ));
 }
 
 /// Repaint the walked and remaining halves of the walk polyline.

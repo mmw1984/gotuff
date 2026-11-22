@@ -6537,7 +6537,7 @@ fn WalkNavigationScreen(
             .heading
             .filter(|_| fix.speed.is_some_and(|speed| speed >= 0.6))
             .or_else(|| progress.as_ref().map(|progress| progress.bearing_deg));
-        map::update_navigation(fix.lat, fix.lon, heading);
+        map::update_navigation(fix.lat, fix.lon, heading, fix.accuracy);
         // A 50m+ fix inside a building or a street canyon would drag the
         // progress line metres off the route — move the arrow, nothing else.
         if fix.accuracy.is_some_and(|accuracy| accuracy > 50.0) {
@@ -6708,6 +6708,9 @@ fn WalkNavigationScreen(
                             "{nav_distance_text(next_step_metres())}"
                         }
                         span { class: "walk-nav-text", "{instruction}" }
+                        span { class: "walk-nav-steps",
+                            "步驟 {step_index() + 1} · 共 {plan.steps.len()} 步"
+                        }
                         if let Some(next) = next_text {
                             span { class: "walk-nav-next", "然後 {next}" }
                         }
@@ -6720,12 +6723,13 @@ fn WalkNavigationScreen(
             if !following() && !arrived() {
                 button {
                     class: "walk-nav-recenter",
+                    aria_label: "回到路線",
                     onclick: move |_| {
                         haptic(Haptic::Light);
                         following.set(true);
                         map::resume_navigation();
                     },
-                    "回到路線"
+                    LocateIcon {}
                 }
             }
             div { class: "walk-nav-eta",
