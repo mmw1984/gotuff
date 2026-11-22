@@ -755,16 +755,18 @@ fn parse_pedroute(value: serde_json::Value) -> Option<PedResult> {
                 .filter_map(|feature| serde_json::from_value::<DirFeature>(feature.clone()).ok())
                 .filter_map(|feature| {
                     let attributes = feature.attributes;
-                    (attributes.length.is_finite() && attributes.time.is_finite()).then(|| PedStep {
-                        // PedRoute's placeholder stop names would otherwise
-                        // leak into the instruction text.
-                        text: attributes
-                            .text
-                            .replace("Location 1", "起點")
-                            .replace("Location 2", "目的地"),
-                        maneuver: attributes.maneuver_type,
-                        metres: attributes.length,
-                        minutes: attributes.time,
+                    (attributes.length.is_finite() && attributes.time.is_finite()).then(|| {
+                        PedStep {
+                            // PedRoute's placeholder stop names would otherwise
+                            // leak into the instruction text.
+                            text: attributes
+                                .text
+                                .replace("Location 1", "起點")
+                                .replace("Location 2", "目的地"),
+                            maneuver: attributes.maneuver_type,
+                            metres: attributes.length,
+                            minutes: attributes.time,
+                        }
                     })
                 })
                 .collect::<Vec<_>>()
@@ -851,18 +853,14 @@ pub fn walk_progress(path: &[Coordinates], at: Coordinates) -> Option<WalkProgre
             let offset_east = start_east + span_east * t;
             let offset_north = start_north + span_north * t;
             let offset = offset_east.hypot(offset_north);
-            if best
-                .as_ref()
-                .is_none_or(|best| offset < best.offset_metres)
-            {
+            if best.as_ref().is_none_or(|best| offset < best.offset_metres) {
                 best = Some(WalkProgress {
                     along_metres: along + span * t,
                     offset_metres: offset,
                     bearing_deg: segment_bearing(path, segment_index),
                     projected: Coordinates {
                         lat: at.lat + offset_north / METRES_PER_DEGREE,
-                        lon: at.lon
-                            + offset_east / (at.lat.to_radians().cos() * METRES_PER_DEGREE),
+                        lon: at.lon + offset_east / (at.lat.to_radians().cos() * METRES_PER_DEGREE),
                     },
                     segment_index,
                 });

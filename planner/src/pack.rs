@@ -188,7 +188,8 @@ impl TransitPack {
     ) -> Vec<u16> {
         let mut departures = Vec::new();
         for row in &self.headways {
-            if row.pattern as usize != pattern || !self.calendar.active(row.service as usize, date) {
+            if row.pattern as usize != pattern || !self.calendar.active(row.service as usize, date)
+            {
                 continue;
             }
             if row.headway_seconds == 0 {

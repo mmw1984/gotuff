@@ -1255,8 +1255,12 @@ pub fn App() -> Element {
                         nav_telemetry.set(NavTelemetry {
                             lat,
                             lon,
-                            heading: event.heading.filter(|value| value.is_finite() && *value >= 0.0),
-                            speed: event.speed.filter(|value| value.is_finite() && *value >= 0.0),
+                            heading: event
+                                .heading
+                                .filter(|value| value.is_finite() && *value >= 0.0),
+                            speed: event
+                                .speed
+                                .filter(|value| value.is_finite() && *value >= 0.0),
                             accuracy: event.accuracy,
                             fresh,
                             updated_at: Some(Instant::now()),

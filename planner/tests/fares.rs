@@ -362,12 +362,15 @@ fn fare_signature_valid_tampered_and_sha256() {
 
 #[test]
 fn fare_journey_options_fastest_and_cheapest_differ() {
+    // The KMB stops are offset just enough that its ride corridor differs
+    // from the MTR pair while staying inside the 800 m access radius, so both
+    // services survive corridor de-duplication.
     let network = Network {
         stops: vec![
             stop(Operator::Mtr, "A", 22.30),
             stop(Operator::Mtr, "B", 22.32),
-            stop(Operator::Kmb, "A", 22.30),
-            stop(Operator::Kmb, "B", 22.32),
+            stop(Operator::Kmb, "A", 22.301),
+            stop(Operator::Kmb, "B", 22.321),
         ],
         routes: [Operator::Mtr, Operator::Kmb]
             .into_iter()

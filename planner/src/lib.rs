@@ -1,8 +1,9 @@
 //! Time-independent journey planning over static Hong Kong transit data.
 //!
-//! Walking uses straight-line distances up to 400 m per edge at 1.25 m/s.
+//! Walking uses straight-line distances up to 400 m per transfer edge and
+//! 800 m at the journey ends, at 1.25 m/s with a 1.5x detour factor.
 //! Ride estimates use straight-line distance, an operator-specific speed and
-//! dwell time, two minutes to board, and three extra minutes per transfer.
+//! dwell time, ninety seconds to board, and two extra minutes per transfer.
 //! Walking links represent proximity. The estimates assume all listed
 //! services are available and use fixed speeds and boarding times.
 //!
@@ -210,8 +211,6 @@ impl Point {
         2.0 * EARTH_RADIUS_METRES * half_chord.min(1.0).asin()
     }
 
-
-
     fn walking_seconds_within(self, other: Self, radius: f64) -> Option<u32> {
         if self.chord_squared(other) > radius.powi(2) {
             return None;
@@ -353,10 +352,11 @@ impl JourneyGraph {
         })
     }
 
-    /// Return up to three itineraries in increasing estimated time. The first
-    /// is the shortest path. Alternatives use Dijkstra with individual
-    /// services excluded to find different ride choices, so walking to a
-    /// different stop for the same set of rides does not count as an option.
+    /// Return up to twelve itineraries in increasing estimated time,
+    /// deduplicated by ride corridor. The first is the shortest path.
+    /// Alternatives use Dijkstra with individual services excluded to find
+    /// different ride choices, so walking to a different stop for the same
+    /// set of rides does not count as an option.
     /// Invalid coordinates or unreachable destinations return an empty list.
     pub fn plan(&self, origin: Coordinates, destination: Coordinates) -> Vec<Itinerary> {
         if !origin.is_valid() || !destination.is_valid() {
@@ -367,8 +367,7 @@ impl JourneyGraph {
         let query = Query {
             origin,
             destination,
-            access: nearby_within(&self.grid, &self.points, start, ACCESS_RADIUS_METRES)
-                .collect(),
+            access: nearby_within(&self.grid, &self.points, start, ACCESS_RADIUS_METRES).collect(),
             egress: nearby_within(&self.grid, &self.points, end, ACCESS_RADIUS_METRES)
                 .map(|edge| (edge.to, edge.seconds))
                 .collect(),
@@ -432,8 +431,7 @@ impl JourneyGraph {
                 break;
             }
         }
-        itineraries
-            .sort_by(|a, b| a.estimated_minutes.total_cmp(&b.estimated_minutes));
+        itineraries.sort_by(|a, b| a.estimated_minutes.total_cmp(&b.estimated_minutes));
         itineraries
     }
 
@@ -568,9 +566,7 @@ impl JourneyGraph {
                         (
                             Link {
                                 from: self.visits[visits[i]].stop,
-                                seconds: self.visits[visits[i]]
-                                    .next
-                                    .map_or(0, |edge| edge.seconds)
+                                seconds: self.visits[visits[i]].next.map_or(0, |edge| edge.seconds)
                                     + BOARDING_SECONDS,
                                 step: Step::Board,
                             },
@@ -581,9 +577,7 @@ impl JourneyGraph {
                         links.push((
                             Link {
                                 from: node(k),
-                                seconds: self.visits[visits[k]]
-                                    .next
-                                    .map_or(0, |edge| edge.seconds),
+                                seconds: self.visits[visits[k]].next.map_or(0, |edge| edge.seconds),
                                 step: Step::ContinueRide,
                             },
                             node(k + 1),
@@ -938,7 +932,9 @@ mod tests {
         assert_eq!((*from, *to), (point(22.31), point(22.311)));
         assert!(*walk_minutes > 0.0);
         let independent_ride = &graph.plan(point(22.311), point(22.32))[0];
-        assert!((mtr_minutes - independent_ride.estimated_minutes - 3.0).abs() < 0.001);
+        // Reboarding after a ridden leg adds TRANSFER_SECONDS (120 s = 2 min)
+        // on top of the same ride's standalone estimate.
+        assert!((mtr_minutes - independent_ride.estimated_minutes - 2.0).abs() < 0.001);
     }
 
     #[test]
@@ -965,16 +961,23 @@ mod tests {
 
     #[test]
     fn returns_three_distinct_services_in_estimated_time_order() {
-        let operators = [
-            Operator::Kmb,
-            Operator::Citybus,
-            Operator::Gmb,
-            Operator::Mtr,
-        ];
+        // Each operator serves its own stop pair so the ride corridors do not
+        // collapse under corridor() de-duplication. Every boarding stop stays
+        // within the 800 m access radius of the origin and every alighting
+        // stop within 800 m of the destination, while no boarding stop is
+        // reachable on foot from an alighting stop, so only single-ride
+        // itineraries exist.
+        let operators = [Operator::Kmb, Operator::Mtr, Operator::Citybus];
+        let stop_lats =
+            |index: usize| (22.299 + 0.001 * index as f64, 22.318 + 0.001 * index as f64);
         let graph = JourneyGraph::build(Network {
             stops: operators
                 .into_iter()
-                .flat_map(|op| [stop(op, "A", 22.30), stop(op, "B", 22.32)])
+                .enumerate()
+                .flat_map(|(index, op)| {
+                    let (a, b) = stop_lats(index);
+                    [stop(op, "A", a), stop(op, "B", b)]
+                })
                 .collect(),
             routes: operators
                 .into_iter()
@@ -995,8 +998,16 @@ mod tests {
         let choices: HashSet<_> = paths
             .iter()
             .map(|path| {
-                let [Leg::Ride { operator, .. }] = path.legs.as_slice() else {
-                    panic!("expected one direct ride");
+                let rides: Vec<_> = path
+                    .legs
+                    .iter()
+                    .filter_map(|leg| match leg {
+                        Leg::Ride { operator, .. } => Some(*operator),
+                        _ => None,
+                    })
+                    .collect();
+                let [operator] = rides.as_slice() else {
+                    panic!("expected exactly one ride per itinerary");
                 };
                 *operator
             })
@@ -1016,9 +1027,10 @@ mod tests {
         let graph = JourneyGraph::build(Network::default()).unwrap();
         let origin = point(22.30);
         let north = |metres: f64| point(origin.lat + (metres / EARTH_RADIUS_METRES).to_degrees());
-        let close = graph.plan(origin, north(399.0));
+        // Direct walks are allowed up to ACCESS_RADIUS_METRES (800 m).
+        let close = graph.plan(origin, north(799.0));
         assert!(matches!(close[0].legs.as_slice(), [Leg::Walk { .. }]));
-        assert!(graph.plan(origin, north(401.0)).is_empty());
+        assert!(graph.plan(origin, north(801.0)).is_empty());
         assert!(graph.plan(origin, point(f64::NAN)).is_empty());
         assert_eq!(graph.plan(origin, origin)[0].estimated_minutes, 0.0);
         assert!(JourneyGraph::build(Network {

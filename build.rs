@@ -50,9 +50,7 @@ fn main() {
         }
         first = false;
         // Keep the logical "fonts/<range>.pbf" keys the JS index lookup uses.
-        let logical = rel
-            .strip_prefix("assets-src/")
-            .unwrap_or(rel);
+        let logical = rel.strip_prefix("assets-src/").unwrap_or(rel);
         idx.push_str(&format!("{logical:?}:[{off},{}]", bytes.len()));
     }
     idx.push('}');
