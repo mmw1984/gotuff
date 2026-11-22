@@ -573,16 +573,16 @@ impl JourneyGraph {
                             node(i + 1),
                         ),
                     ];
-                    for k in (i + 1)..j {
-                        links.push((
+                    links.extend(((i + 1)..j).map(|k| {
+                        (
                             Link {
                                 from: node(k),
                                 seconds: self.visits[visits[k]].next.map_or(0, |edge| edge.seconds),
                                 step: Step::ContinueRide,
                             },
                             node(k + 1),
-                        ));
-                    }
+                        )
+                    }));
                     links.push((
                         Link {
                             from: node(j),

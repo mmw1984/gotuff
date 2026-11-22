@@ -983,6 +983,45 @@ button:disabled {
   animation: search-enter 240ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
+/* Inert under a page Search opened: kept mounted (query, scroll and list
+   state preserved) but never painted, so closing that page reveals the
+   same list instead of a remount. The entrance animation is finished
+   instantly — not removed — so revealing the page cannot replay it. */
+.search-screen.search-under {
+  z-index: 0;
+  visibility: hidden;
+  pointer-events: none;
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+}
+
+/* Same keep-alive hide for the journey chain: a Journey under its detail
+   or a detail under walk navigation stays mounted and invisible until
+   the covering page leaves. */
+.nav-under {
+  visibility: hidden !important;
+  pointer-events: none !important;
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+}
+
+/* The hidden parent's header must also sit below the covering sheet
+   (headers outrank screens in z). */
+.journey-header.nav-under {
+  z-index: 4;
+}
+
+/* Progressive reveal: while the leaving page plays its exit, only the
+   page directly underneath is revealed behind it — deeper keep-alive
+   pages stay hidden. handle_navigation_back arms the matching class. */
+body.nav-exiting-journey .nav-under {
+  visibility: visible !important;
+}
+
+body.nav-exiting-search .search-screen.search-under {
+  visibility: visible !important;
+}
+
 .search-morph-pill {
   display: none;
 }
@@ -1711,6 +1750,11 @@ button:disabled {
   position: absolute;
   z-index: 4;
   inset: 0;
+  /* The sheet pushes up over the live map — same element the
+     [data-dismissed] slide-down moves, so open and close read as one
+     continuous motion. No fill mode: the pull/dismiss machinery drives
+     transform inline afterwards. */
+  animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
   overflow-y: auto;
   overscroll-behavior: none;
   scrollbar-width: none;
@@ -1841,6 +1885,7 @@ button:disabled {
   flex-direction: column;
   color: #172325;
   text-shadow: 0 1px 4px rgba(255, 255, 255, 0.9);
+  animation: route-label-in 360ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms backwards;
   pointer-events: none;
 }
 
@@ -2138,6 +2183,115 @@ body:not(.entrance-done) .home-bottom-glass {
 }
 
 .route-sheet.timeline-expanded {
+}
+
+/* Returning under a slide-out: the page below was never gone, so it must
+   not replay its own push-in while the closing page leaves on top of it.
+   handle_navigation_back sets body.nav-return for the flip window. The
+   animations finish instantly rather than being removed — taking the
+   class off 400ms later must not retrigger them. */
+body.nav-return .route-detail,
+body.nav-return .journey-screen,
+body.nav-return .journey-header .journey-back,
+body.nav-return .journey-card,
+body.nav-return .sheet-backdrop,
+body.nav-return .pick-reticle,
+body.nav-return .route-map-label,
+body.nav-return .walk-nav {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+}
+
+/* Back-nav exits for pages without a drag-dismiss surface: the marker is
+   armed while the page is still mounted, then the screen flips once the
+   motion has landed. */
+.destination-picker[data-closing] {
+  animation: picker-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.walk-nav[data-closing] {
+  animation: backdrop-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.sheet-backdrop[data-closing] {
+  animation: backdrop-out 220ms ease-in both;
+}
+
+.sheet-backdrop[data-closing] > * {
+  animation: sheet-drop-out 220ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
+}
+
+@keyframes screen-push-in {
+  from {
+    transform: translateY(112%);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes backdrop-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes backdrop-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sheet-drop-out {
+  to {
+    transform: translateY(108%);
+  }
+}
+
+@keyframes picker-out {
+  to {
+    opacity: 0;
+    transform: translateY(36px);
+  }
+}
+
+@keyframes reticle-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -132%);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate(-50%, -100%);
+  }
+}
+
+@keyframes route-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes walk-nav-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
 }
 
 .sheet-handle {
@@ -2654,6 +2808,7 @@ body:not(.entrance-done) .home-bottom-glass {
   justify-content: center;
   padding-top: max(env(safe-area-inset-top, 0px), var(--sat, 0px));
   background: rgba(255, 255, 255, 0.06);
+  animation: backdrop-fade 240ms ease-out;
   pointer-events: none;
 }
 
@@ -3452,6 +3607,9 @@ body:not(.entrance-done) .home-bottom-glass {
   width: 32px;
   height: 42px;
   transform: translate(-50%, -100%);
+  /* Drop-in keeps the resting translate in the keyframe itself — no fill,
+     so .moving's lift transition keeps working afterwards. */
+  animation: reticle-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
   transition: transform 180ms ease-out;
   filter: drop-shadow(0 3px 3px #243c4050);
 }
@@ -3552,6 +3710,7 @@ body:not(.entrance-done) .home-bottom-glass {
   bottom: 0;
   left: 0;
   border-radius: 24px 24px 0 0;
+  animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
   overflow-y: auto;
   overscroll-behavior: none;
   scrollbar-width: none;
@@ -3583,6 +3742,7 @@ body:not(.entrance-done) .home-bottom-glass {
 .journey-header .journey-back {
   flex: 0 0 40px;
   pointer-events: auto;
+  animation: route-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
 .journey-od {
@@ -3710,6 +3870,7 @@ body:not(.entrance-done) .home-bottom-glass {
 }
 
 .journey-card {
+  animation: eta-enter 240ms ease-out backwards;
   display: flex;
   flex-direction: column;
   border: 0;
@@ -3717,6 +3878,19 @@ body:not(.entrance-done) .home-bottom-glass {
   border-radius: 0;
   box-shadow: none;
   transition: background-color 180ms ease;
+}
+
+/* The options arrive as a list — each card rises a beat after the last. */
+.journey-card:nth-child(2) {
+  animation-delay: 45ms;
+}
+
+.journey-card:nth-child(3) {
+  animation-delay: 90ms;
+}
+
+.journey-card:nth-child(n + 4) {
+  animation-delay: 135ms;
 }
 
 .journey-card.selected {
@@ -4008,7 +4182,9 @@ body:not(.entrance-done) .home-bottom-glass {
   .journey-sheet-heading,
   .journey-sibling,
   .journey-od,
-  .pick-bar {
+  .pick-bar,
+  .journey-card,
+  .journey-back {
     animation: none;
   }
 
@@ -4027,6 +4203,7 @@ body:not(.entrance-done) .home-bottom-glass {
   z-index: 60;
   inset: 0;
   pointer-events: none;
+  animation: walk-nav-in 260ms ease-out;
 }
 
 .walk-nav-instruction {
@@ -4373,5 +4550,110 @@ body:not(.entrance-done) .home-bottom-glass {
 
   .walk-nav-progress::before {
     transition: none;
+  }
+}
+
+/* Element-anchored push morphs — the search pill's "from where / to where"
+   contract generalized: every [data-morph-src] tap records its rect, the
+   pushed page grows out of it (clip-path from the source rect), and Back
+   shrinks the page into the rect the element occupies in the revealed
+   layer. Targets: route list rows, journey option cards, station pins, the
+   pick bar and the walk-nav start button. */
+html[data-morph-active="route"] .route-detail,
+html[data-morph-active="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
+html[data-morph-active="detail"] .journey-screen.detail-screen,
+html[data-morph-active="picker"] .destination-picker,
+html[data-morph-active="walknav"] .walk-nav,
+html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
+  animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
+}
+
+/* The floating header beside a morphing journey screen just fades — a
+   clipped header would regrow its back button from the tapped card. */
+html[data-morph-active="journey"] .journey-header:not(.nav-under),
+html[data-morph-active="detail"] .journey-header:not(.nav-under) {
+  animation: backdrop-fade 260ms ease-out;
+}
+
+/* Closing morphs replace the slide/drop exits only when the stack kept a
+   matching source record (body.morph-closing set by the back handler). */
+body.morph-closing .route-detail[data-dismissed],
+body.morph-closing .journey-screen[data-dismissed] {
+  transform: none;
+  transition: none;
+  animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
+}
+
+body.morph-closing .destination-picker[data-closing],
+body.morph-closing .walk-nav[data-closing],
+body.morph-closing .sheet-backdrop[data-closing] > * {
+  animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
+}
+
+body.morph-closing .journey-header:not(.nav-under) {
+  animation: backdrop-out 200ms ease-in both;
+}
+
+@keyframes morph-open {
+  from {
+    clip-path: inset(
+      var(--morph-from-top, 40vh) var(--morph-from-right, 0px)
+      var(--morph-from-bottom, 40vh) var(--morph-from-left, 0px)
+      round var(--morph-from-radius, 14px)
+    );
+  }
+
+  to {
+    clip-path: inset(0px 0px 0px 0px round 0px);
+  }
+}
+
+@keyframes morph-close {
+  from {
+    clip-path: inset(0px 0px 0px 0px round 0px);
+    opacity: 1;
+  }
+
+  78% {
+    opacity: 1;
+  }
+
+  to {
+    clip-path: inset(
+      var(--morph-to-top, 40vh) var(--morph-to-right, 0px)
+      var(--morph-to-bottom, 40vh) var(--morph-to-left, 0px)
+      round var(--morph-to-radius, 14px)
+    );
+    opacity: 0.2;
+  }
+}
+
+/* Page-transition animations added with the seamless-navigation pass: no
+   motion under reduced-motion — pages simply appear/dismiss. */
+@media (prefers-reduced-motion: reduce) {
+  .route-detail,
+  .journey-screen,
+  .sheet-backdrop,
+  .pick-reticle,
+  .route-map-label,
+  .journey-back,
+  .walk-nav {
+    animation: none;
+  }
+
+  .destination-picker[data-closing],
+  .walk-nav[data-closing],
+  .sheet-backdrop[data-closing],
+  .sheet-backdrop[data-closing] > * {
+    animation: none;
+  }
+
+  body.morph-closing .route-detail[data-dismissed],
+  body.morph-closing .journey-screen[data-dismissed],
+  body.morph-closing .destination-picker[data-closing],
+  body.morph-closing .walk-nav[data-closing],
+  body.morph-closing .sheet-backdrop[data-closing] > *,
+  body.morph-closing .journey-header {
+    animation: none;
   }
 }

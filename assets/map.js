@@ -436,14 +436,42 @@
     );
   }
 
+  // Overlay rings are snapped onto track geometry, so they sit up to ~300m
+  // from the pin's raw coordinates — match the closest mtr pin within reach.
+  function nearestMtrPin([lon, lat]) {
+    const metresX = 111320 * Math.cos((lat * Math.PI) / 180);
+    let best = null;
+    let bestDist = 400;
+    for (const feature of pins.features) {
+      if (feature.properties?.kind !== "mtr") continue;
+      const [px, py] = feature.geometry.coordinates;
+      const dist = Math.hypot((px - lon) * metresX, (py - lat) * 111320);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = feature;
+      }
+    }
+    return best;
+  }
+
   function pinElement(properties) {
     const element = document.createElement("div");
-    element.style.width = properties.kind === "lrt" ? "30px" : "28px";
-    element.style.height = properties.kind === "lrt" ? "30px" : "28px";
+    // The invisible MTR tap target is wider than the drawn ring it sits on.
+    const pinSize = properties.kind === "mtr" ? "44px" : properties.kind === "lrt" ? "30px" : "28px";
+    element.style.width = pinSize;
+    element.style.height = pinSize;
     element.style.cursor = "pointer";
+    // The pushed page grows out of this pin on open and shrinks back into it
+    // on Back — the same morph anchor list rows carry.
+    element.dataset.morphSrc = properties.kind === "mtr" ? "route" : "station";
+    element.dataset.morphKey =
+      "pin:" + String(properties.kind) + ":" + String(properties.id);
     if (properties.kind === "mtr") {
-      // MTR stations are drawn by the canvas overlay layers — the pin only
-      // exists as an invisible tap target, snapped onto the track.
+      // MTR stations are drawn by the canvas overlay layers and the canvas
+      // hit-test owns their taps — this div only keeps a morph anchor. Left
+      // tappable, adjacent stations' boxes overlap and steal each other's
+      // rings before the canvas test can run.
+      element.style.pointerEvents = "none";
     } else if (properties.kind === "lrt") {
       const image = document.createElement("img");
       image.src = markerIcons.lrt;
@@ -1211,17 +1239,84 @@
         "circle-opacity": 1,
       },
     });
-    for (const layerId of ["hk-stops-past-outer", "hk-stops-future-outer"]) {
-      map.on("click", layerId, (event) =>
-        emit(event.features && event.features[0], "stop"),
-      );
-      map.on("mouseenter", layerId, () => {
-        map.getCanvas().style.cursor = "pointer";
-      });
-      map.on("mouseleave", layerId, () => {
-        map.getCanvas().style.cursor = "";
-      });
-    }
+    // Canvas-drawn stops and MTR rings are only a few px painted — hit-test
+    // them against a padded box so taps land, and anchor each sheet morph to
+    // the projected feature point (canvas features have no DOM element).
+    const TAP_PAD = 12;
+    const tapLayerIds = [
+      "hk-stops-past-outer",
+      "hk-stops-future-outer",
+      "mtr-stations-outer",
+      "mtr-interchange-stations-outer",
+    ];
+    const activeTapLayers = () => tapLayerIds.filter((id) => map.getLayer(id));
+    const tapFeatures = (point) => {
+      const layers = activeTapLayers();
+      if (!layers.length || !point) return [];
+      return map
+        .queryRenderedFeatures(
+          [
+            [point.x - TAP_PAD, point.y - TAP_PAD],
+            [point.x + TAP_PAD, point.y + TAP_PAD],
+          ],
+          { layers },
+        )
+        .map((feature) => ({
+          feature,
+          dist: (() => {
+            const p = map.project(feature.geometry.coordinates);
+            return Math.hypot(p.x - point.x, p.y - point.y);
+          })(),
+        }))
+        .sort((a, b) => a.dist - b.dist);
+    };
+    // An overlay ring only opens when its DOM pin exists (MTR mode); the
+    // overlay is drawn in every mode, so in tram/bus modes a ring inside the
+    // tap box must fall through to whatever else was hit.
+    const resolveTap = (feature) => {
+      if (!String(feature.layer?.id || "").startsWith("mtr-")) return feature;
+      const pin = nearestMtrPin(feature.geometry.coordinates);
+      return pin ? { feature, pin } : null;
+    };
+    map.on("click", (event) => {
+      for (const { feature } of tapFeatures(event.point)) {
+        const resolved = resolveTap(feature);
+        if (!resolved) continue;
+        const point = map.project(feature.geometry.coordinates);
+        const cr = map.getCanvas().getBoundingClientRect();
+        const rect = {
+          top: cr.top + point.y - 14,
+          left: cr.left + point.x - 14,
+          width: 28,
+          height: 28,
+        };
+        if (resolved.pin) {
+          const key =
+            "pin:" +
+            String(resolved.pin.properties.kind) +
+            ":" +
+            String(resolved.pin.properties.id);
+          window.__hkMorphRecord?.(rect, key, "route");
+          const el = document.querySelector(
+            '[data-morph-key="' + CSS.escape(key) + '"]',
+          );
+          if (el) {
+            el.classList.remove("map-pin-pop");
+            void el.offsetWidth;
+            el.classList.add("map-pin-pop");
+          }
+          emit({ properties: resolved.pin.properties }, resolved.pin.properties.kind);
+          return;
+        }
+        window.__hkMorphRecord?.(rect, "", "station");
+        emit(feature, "stop");
+        return;
+      }
+    });
+    map.on("mousemove", (event) => {
+      const hit = tapFeatures(event.point).some(({ feature }) => resolveTap(feature));
+      map.getCanvas().style.cursor = hit ? "pointer" : "";
+    });
     // Navigation geometry sits above everything: walked stretch in grey, the
     // road still to walk in Google-blue over a white casing. The accuracy
     // disc stays under the lines, like Google's uncertainty halo.

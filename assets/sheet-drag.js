@@ -6,6 +6,63 @@
     let drag;
     let closing;
 
+    // --- "From-where to-where" morph anchors -------------------------------
+    // Same contract as the search pill morph, generalized: the tap's element
+    // rect is captured before Dioxus re-renders, the pushed page grows out of
+    // that rect, and Back shrinks the page into the rect the element occupies
+    // in the layer it returns to. `__hkMorphPending` is consumed by the next
+    // push; `__hkMorphStack[depth]` is consumed by the matching Back.
+    const morphRadius = (rect) => (rect.height <= 44 ? rect.height / 2 : 14);
+    window.__hkMorphVars = (prefix, rect, radius) => {
+        const shell =
+            document.querySelector(".app-shell") || document.documentElement;
+        const sr = shell.getBoundingClientRect();
+        const s = document.documentElement.style;
+        s.setProperty(prefix + "-top", rect.top - sr.top + "px");
+        s.setProperty(
+            prefix + "-right",
+            sr.right - rect.left - rect.width + "px",
+        );
+        s.setProperty(
+            prefix + "-bottom",
+            sr.bottom - rect.top - rect.height + "px",
+        );
+        s.setProperty(prefix + "-left", rect.left - sr.left + "px");
+        s.setProperty(prefix + "-radius", radius + "px");
+    };
+    window.__hkMorphRecord = (rect, key, target) => {
+        window.__hkMorphPending = {
+            top: rect.top,
+            left: rect.left,
+            width: rect.width,
+            height: rect.height,
+            key: key || "",
+            target: target || "",
+            when: Date.now(),
+        };
+        window.__hkMorphVars("--morph-from", rect, morphRadius(rect));
+        // No auto-clear timer: `data-morph-active` gates the morph-open
+        // animation — clearing it mid-mount lets the page's base entry
+        // animation replay from the start (a visible "open again"). It is
+        // cleared instead by promote_morph on an unanchored push and by the
+        // back-flip cleanup.
+        document.documentElement.dataset.morphActive = target || "";
+    };
+    // Optional-call: the JS unit tests mock `document` without listeners.
+    document.addEventListener?.(
+        "click",
+        (event) => {
+            const src = event.target.closest?.("[data-morph-src]");
+            if (!src) return;
+            window.__hkMorphRecord(
+                src.getBoundingClientRect(),
+                src.getAttribute("data-morph-key"),
+                src.getAttribute("data-morph-src"),
+            );
+        },
+        true,
+    );
+
     // --- Route sheet: Wheels-style scroll-driven sheet ---------------------
     // `.route-detail` and `.journey-screen` are full-viewport scroll
     // containers; `.route-sheet`/`.journey-sheet` sit `100vh - compact` below
@@ -118,7 +175,9 @@
                     scroller.parentElement?.insertBefore(pullDim, scroller);
                     pullClose =
                         scroller.parentElement?.querySelector(".map-tool.close") ||
-                        scroller.parentElement?.querySelector(".map-tool.journey-back");
+                        scroller.parentElement?.querySelector(
+                            ".journey-header:not(.nav-under) .map-tool.journey-back",
+                        );
                     scroller.classList.add("back-dragging");
                 }
                 if (pullDim) {
@@ -155,6 +214,9 @@
         true,
     );
     window.addEventListener("hk-back", springBack);
+    // Rust-driven back flips (button/Android Back) fire this once the page
+    // below remounts — same reveal bounce as a pull-dismiss.
+    window.addEventListener("hk-spring-back", springBack);
     // Entrance: the first time the home screen is *visible* play the same
     // staggered spring-in used on route dismiss. Needs BOTH the overlay
     // mounted AND the first real frame drawn — on Android the window splash
@@ -217,7 +279,9 @@
         window.setTimeout(() => {
             (
                 document.querySelector(".map-tool.close") ||
-                document.querySelector(".map-tool.journey-back")
+                document.querySelector(
+                    ".journey-header:not(.nav-under) .map-tool.journey-back",
+                )
             )?.click();
         }, 210);
     };

@@ -76,7 +76,15 @@ static SEARCH_JUST_OPENED: GlobalSignal<bool> = Signal::global(|| false);
 
 static SEARCH_CLOSING: GlobalSignal<bool> = Signal::global(|| false);
 
+/// A page exit animation is in flight — a second Back press must not queue
+/// another delayed flip on top of it.
+static NAV_EXITING: GlobalSignal<bool> = Signal::global(|| false);
+
 static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
+
+/// Bumped each time Back reveals the kept-alive Search page — its recents
+/// resource restarts so the list reflects routes viewed while it sat under.
+static SEARCH_REVEALED: GlobalSignal<u32> = Signal::global(|| 0);
 
 fn live_source_label() -> &'static str {
     match LIVE_PREF() {
@@ -1674,8 +1682,30 @@ pub fn App() -> Element {
     };
     let displayed = under_search.unwrap_or_else(|| current_screen.clone());
     let favourites_open = matches!(displayed, Screen::Favourites);
-    let is_home = matches!(displayed, Screen::Home | Screen::Favourites);
-    let search_key = match search_mode {
+    // Station sheets float over Home the way Favourites does — the home
+    // content stays mounted underneath instead of popping out and back.
+    let is_home = matches!(
+        displayed,
+        Screen::Home
+            | Screen::Favourites
+            | Screen::MtrStation { .. }
+            | Screen::LrtStation { .. }
+            | Screen::TramStop { .. }
+    );
+    // Search stays mounted while a page it opened sits on top, so coming
+    // back lands on the same list instead of a remount flash — the
+    // Home-under-Search contract, one level deeper.
+    let under_search_page = if search_mode.is_none() {
+        let stack = navigation_stack.read();
+        stack.iter().rev().skip(1).find_map(|prev| match prev {
+            Screen::Search(mode) => Some(*mode),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let effective_search_mode = search_mode.or(under_search_page);
+    let search_key = match effective_search_mode {
         Some(SearchMode::Bus) => "search-bus",
         Some(SearchMode::Minibus) => "search-gmb",
         _ => "search-all",
@@ -1722,6 +1752,56 @@ if (window.__hkMeasurePill !== measurePill) {
             );
         }
     });
+    // Kept for the overlay ifs after the match — several arms move the
+    // screen payload, so they must not leave `displayed` behind.
+    let displayed_station = displayed.clone();
+    // The journey chain keeps its parents mounted (hidden) under the page
+    // it pushed, so going back reveals the same options/detail instead of
+    // a remount — the search keep-alive contract, one level deeper.
+    let (under_journey, under_detail) = if matches!(
+        displayed,
+        Screen::JourneyDetail { .. } | Screen::WalkNavigation(_)
+    ) {
+        let stack = navigation_stack.read();
+        (
+            stack
+                .iter()
+                .rev()
+                .skip(1)
+                .find(|entry| matches!(entry, Screen::Journey { .. }))
+                .cloned(),
+            stack
+                .iter()
+                .rev()
+                .skip(1)
+                .find(|entry| matches!(entry, Screen::JourneyDetail { .. }))
+                .cloned(),
+        )
+    } else {
+        (None, None)
+    };
+    let journey_render = match displayed_station.clone() {
+        Screen::Journey {
+            origin,
+            destination,
+            dest_label,
+        } => Some((origin, destination, dest_label, false)),
+        _ => match under_journey {
+            Some(Screen::Journey {
+                origin,
+                destination,
+                dest_label,
+            }) => Some((origin, destination, dest_label, true)),
+            _ => None,
+        },
+    };
+    let detail_render = match displayed_station.clone() {
+        Screen::JourneyDetail { option, dest_label } => Some((option, dest_label, false)),
+        _ => match under_detail {
+            Some(Screen::JourneyDetail { option, dest_label }) => Some((option, dest_label, true)),
+            _ => None,
+        },
+    };
     rsx! {
         style { "{critical_css}{main_css}" }
         main {
@@ -1729,7 +1809,11 @@ if (window.__hkMeasurePill !== measurePill) {
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
             MapView { on_event: on_map_event }
             match displayed {
-                Screen::Home | Screen::Favourites => {
+                Screen::Home
+                | Screen::Favourites
+                | Screen::MtrStation { .. }
+                | Screen::LrtStation { .. }
+                | Screen::TramStop { .. } => {
                     let enabled_modes = home_modes();
                     let mut departures =
                         api::nearby::into_rows(nearby_for_modes(&nearby_rows.read(), enabled_modes));
@@ -1750,7 +1834,15 @@ if (window.__hkMeasurePill !== measurePill) {
                     rsx! {
                         div {
                             class: if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
-                            "inert": (favourites_open || search_mode.is_some()).then_some(""),
+                            "inert": (favourites_open
+                                || search_mode.is_some()
+                                || matches!(
+                                    displayed,
+                                    Screen::MtrStation { .. }
+                                        | Screen::LrtStation { .. }
+                                        | Screen::TramStop { .. }
+                                ))
+                            .then_some(""),
                             div { class: "home-map-watermark",
                                 span { class: "osm-attrib", "© OpenStreetMap" }
                                 div { class: "home-wm-brand",
@@ -1867,6 +1959,8 @@ if (window.__hkMeasurePill !== measurePill) {
                                                 div {
                                                     key: "{row_key}",
                                                     class: "nearby-row",
+                                                    "data-morph-src": "route",
+                                                    "data-morph-key": "nearby-{row_key}",
                                                     role: "button",
                                                     tabindex: "0",
                                                     onclick: move |_| {
@@ -2464,6 +2558,8 @@ if (window.__hkMeasurePill !== measurePill) {
                                 }
                                 button {
                                     class: "pick-bar-go",
+                                    "data-morph-src": "journey",
+                                    "data-morph-key": "pick-go",
                                     disabled: !ready,
                                     onclick: move |_| {
                                         let Some((lat, lon)) = map_center() else {
@@ -2492,48 +2588,10 @@ if (window.__hkMeasurePill !== measurePill) {
                     }
                 }
 
-                Screen::Journey {
-                    origin,
-                    destination,
-                    dest_label,
-                } => rsx! {
-                    JourneyScreen {
-                        origin,
-                        destination,
-                        dest_label,
-                        on_close: move |_| {
-                            map::clear();
-                            request_navigation_back();
-                        },
-                        on_detail: move |(option, dest_label)| {
-                            push_navigation(
-                                screen,
-                                navigation_stack,
-                                Screen::JourneyDetail {
-                                    option,
-                                    dest_label: Some(dest_label),
-                                },
-                            );
-                        },
-                    }
-                },
-
-                Screen::JourneyDetail { option, dest_label } => rsx! {
-                    JourneyDetailScreen {
-                        key: "journey-detail-{option.itinerary.estimated_minutes}",
-                        option: option.clone(),
-                        dest_label,
-                        on_close: move |_| request_navigation_back(),
-                        on_start_walk: move |request| {
-                            walk_nav_following.set(true);
-                            push_navigation(
-                                screen,
-                                navigation_stack,
-                                Screen::WalkNavigation(request),
-                            );
-                        },
-                    }
-                },
+                // Journey screens render in the stable `if`s below the
+                // match so the parent stays mounted (hidden) under the
+                // page it pushed instead of unmounting on each drill-in.
+                Screen::Journey { .. } | Screen::JourneyDetail { .. } => rsx! {},
                 Screen::WalkNavigation(request) => rsx! {
                     WalkNavigationScreen {
                         initial: request.clone(),
@@ -2546,46 +2604,92 @@ if (window.__hkMeasurePill !== measurePill) {
                         },
                     }
                 },
-                Screen::MtrStation { line, station } => rsx! {
-                    MtrStationSheet {
-                        key: "mtr-{line}-{station}",
-                        line,
-                        station,
-                        lines: mtr_lines(),
-                        favourites,
-                        on_close: move |_| request_navigation_back(),
-                    }
-                },
-                Screen::LrtStation { station } => rsx! {
-                    LrtStationSheet {
-                        key: "lrt-{station}",
-                        station,
-                        stations: lrt_stations(),
-                        favourites,
-                        on_close: move |_| request_navigation_back(),
-                    }
-                },
-                Screen::TramStop { code } => rsx! {
-                    TramStopSheet {
-                        key: "tram-{code}",
-                        code,
-                        on_close: move |_| request_navigation_back(),
-                    }
-                },
+            }
+            // Journey chain: one instance per level, active or hidden under
+            // the page it pushed — going back flips `under` off and the same
+            // options list/detail is already there.
+            if let Some((origin, destination, dest_label, under)) = journey_render.clone() {
+                JourneyScreen {
+                    origin,
+                    destination,
+                    dest_label,
+                    under,
+                    on_close: move |_| {
+                        map::clear();
+                        request_navigation_back();
+                    },
+                    on_detail: move |(option, dest_label)| {
+                        push_navigation(
+                            screen,
+                            navigation_stack,
+                            Screen::JourneyDetail {
+                                option,
+                                dest_label: Some(dest_label),
+                            },
+                        );
+                    },
+                }
+            }
+            if let Some((option, dest_label, under)) = detail_render.clone() {
+                JourneyDetailScreen {
+                    key: "journey-detail-{option.itinerary.estimated_minutes}",
+                    option,
+                    dest_label,
+                    under,
+                    on_close: move |_| request_navigation_back(),
+                    on_start_walk: move |request| {
+                        walk_nav_following.set(true);
+                        push_navigation(
+                            screen,
+                            navigation_stack,
+                            Screen::WalkNavigation(request),
+                        );
+                    },
+                }
+            }
+            // Station sheets float over the still-mounted home content — the
+            // same under-page contract Favourites has, so opening and closing
+            // them never pops the page below.
+            if let Screen::MtrStation { line, station } = displayed_station.clone() {
+                MtrStationSheet {
+                    key: "mtr-{line}-{station}",
+                    line,
+                    station,
+                    lines: mtr_lines(),
+                    favourites,
+                    on_close: move |_| request_navigation_back(),
+                }
+            }
+            if let Screen::LrtStation { station } = displayed_station.clone() {
+                LrtStationSheet {
+                    key: "lrt-{station}",
+                    station,
+                    stations: lrt_stations(),
+                    favourites,
+                    on_close: move |_| request_navigation_back(),
+                }
+            }
+            if let Screen::TramStop { code } = displayed_station.clone() {
+                TramStopSheet {
+                    key: "tram-{code}",
+                    code,
+                    on_close: move |_| request_navigation_back(),
+                }
             }
             // One SearchScreen instance for both states: while open it fills
             // the screen, and for ~300ms after popping to Home it stays
             // mounted (closing) so the real page shrinks back into the pill
             // over the remounted Home — no second copy is drawn.
-            if search_mode.is_some() || SEARCH_CLOSING() {
+            if search_mode.is_some() || SEARCH_CLOSING() || under_search_page.is_some() {
                 SearchScreen {
                     key: "{search_key}",
-                    mode: search_mode.unwrap_or(SearchMode::All),
+                    mode: effective_search_mode.unwrap_or(SearchMode::All),
                     route_index: search_routes(),
                     gmb_detail_cache,
                     gmb_loading,
                     fresh: SEARCH_JUST_OPENED() && search_mode.is_some(),
-                    closing: SEARCH_CLOSING() && search_mode.is_none(),
+                    closing: SEARCH_CLOSING() && search_mode.is_none() && under_search_page.is_none(),
+                    under: under_search_page.is_some(),
                     on_close: move |_| request_navigation_back(),
                     on_open: move |route| {
                         selected_stop.set(None);
@@ -2685,7 +2789,30 @@ fn push_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, n
     }
     stack.write().push(next.clone());
     screen.set(next);
+    promote_morph(stack.peek().len().saturating_sub(1));
     push_browser_history();
+}
+
+/// Bind the rect the tap started on (captured synchronously by the
+/// sheet-drag.js click listener or a map canvas handler) to this stack slot:
+/// the freshly mounted page grows out of `--morph-from-*`, and Back later
+/// measures the same element in the revealed layer to shrink into. A tap
+/// that leads nowhere leaves a stale record, so only records fresher than
+/// 800ms promote.
+fn promote_morph(depth: usize) {
+    document::eval(&format!(
+        r#"(() => {{
+    const m = window.__hkMorphPending;
+    window.__hkMorphPending = null;
+    if (m && Date.now() - m.when < 800) {{
+        (window.__hkMorphStack = window.__hkMorphStack || {{}})[{depth}] = m;
+    }} else {{
+        // A push the last tap didn't anchor: clear any stale morph target so
+        // the new page plays its own entry animation, not a replayed morph.
+        document.documentElement.dataset.morphActive = "";
+    }}
+}})()"#
+    ));
 }
 
 fn replace_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
@@ -2698,6 +2825,7 @@ fn replace_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>
         }
     }
     screen.set(next);
+    promote_morph(stack.peek().len().saturating_sub(1));
     document::eval(
         r##"window.history.replaceState({ hkTransit: true }, "", "#hk-" + Date.now());"##,
     );
@@ -2763,6 +2891,32 @@ fn select_route_stop(
     // steps through the stop history instead of leaving the route.
 }
 
+/// Kept-alive pages never remount when revealed, so their one-shot mount
+/// effects never re-ran — the map would stay framed on the leaving page's
+/// geometry (walk nav keeps the leg's zoom/centre). Re-fit it to the page
+/// that lands on top.
+fn refit_revealed_page(final_next: &Screen, leaving: &Screen) {
+    let fit = |option: &api::journey::JourneyOption, redraw: bool| {
+        let segments = journey_segments(option);
+        let points: Vec<_> = segments
+            .iter()
+            .flat_map(|segment| segment.coordinates.iter().copied())
+            .collect();
+        if redraw {
+            map::set_journey(&segments);
+        }
+        map::fit_route(&points, None);
+    };
+    match (final_next, leaving) {
+        (Screen::JourneyDetail { option, .. }, Screen::WalkNavigation(_)) => fit(option, true),
+        (Screen::Journey { .. }, Screen::JourneyDetail { option, .. }) => fit(option, false),
+        _ => {}
+    }
+    if matches!(final_next, Screen::Search(_)) {
+        *SEARCH_REVEALED.write() += 1;
+    }
+}
+
 fn handle_navigation_back(
     mut screen: Signal<Screen>,
     mut stack: Signal<Vec<Screen>>,
@@ -2792,25 +2946,147 @@ fn handle_navigation_back(
     let leaving_route = matches!(screen(), Screen::Route(_));
     let leaving_journey = matches!(screen(), Screen::Journey { .. });
     let leaving_search = matches!(screen(), Screen::Search(_));
-    let next = {
-        let mut entries = stack.write();
-        if entries.len() > 1 {
-            entries.pop();
-        }
-        entries.last().cloned().unwrap_or(Screen::Home)
+    // Peek below the top instead of popping: the stack stays intact through
+    // the whole exit animation so the keep-alive lookups (under_search_page,
+    // under_journey, under_detail) keep their anchor. The pop happens
+    // together with the screen flip.
+    let peek_next = {
+        let entries = stack.read();
+        let idx = entries.len().saturating_sub(2);
+        entries.get(idx).cloned().unwrap_or(Screen::Home)
     };
     // Arm the closing morph *before* the screen flips so the SearchScreen
     // instance survives the same render and shrinks instead of unmounting.
-    if leaving_search && matches!(next, Screen::Home | Screen::Favourites) {
+    if leaving_search && matches!(peek_next, Screen::Home | Screen::Favourites) {
         *SEARCH_CLOSING.write() = true;
         spawn(async move {
             Delay::new(Duration::from_millis(475)).await;
             *SEARCH_CLOSING.write() = false;
         });
     }
-    screen.set(next.clone());
-    if (leaving_route && !matches!(next, Screen::Route(_)))
-        || (leaving_journey && !matches!(next, Screen::Journey { .. }))
+    // Seamless exit: mark the leaving page while it is still mounted, then
+    // flip the screen once the motion has landed — the same keep-alive
+    // contract as the search morph. Route/journey reuse the pull-dismiss
+    // slide-down; the rest get a data-closing fade/drop. A press while an
+    // exit is already playing flips immediately instead of queueing.
+    if !leaving_search && !NAV_EXITING() {
+        let exit = match screen() {
+            Screen::Route(_) => Some((".route-detail", "data-dismissed")),
+            Screen::Journey { .. } | Screen::JourneyDetail { .. } => {
+                Some((".journey-screen:not(.nav-under)", "data-dismissed"))
+            }
+            Screen::WalkNavigation(_) => Some((".walk-nav", "data-closing")),
+            Screen::PickDestination => Some((".destination-picker", "data-closing")),
+            Screen::MtrStation { .. }
+            | Screen::LrtStation { .. }
+            | Screen::TramStop { .. }
+            | Screen::Favourites => Some((".sheet-backdrop", "data-closing")),
+            Screen::Home | Screen::Search(_) => None,
+        };
+        if let Some((selector, attr)) = exit {
+            *NAV_EXITING.write() = true;
+            let leaving_screen = screen().clone();
+            // Reveal only the page directly underneath while the exit
+            // plays — deeper keep-alive pages stay hidden.
+            let reveal = match peek_next {
+                Screen::Search(_) => "nav-exiting-search",
+                Screen::Journey { .. } | Screen::JourneyDetail { .. } => "nav-exiting-journey",
+                _ => "nav-exiting",
+            };
+            // The morph source recorded at push: when it matches the leaving
+            // screen, the exit shrinks into the element's rect in the layer
+            // underneath instead of sliding/dropping — same element that
+            // opened it, "to where it came from".
+            let morph_target = match leaving_screen {
+                Screen::Route(_) => "route",
+                Screen::Journey { .. } => "journey",
+                Screen::JourneyDetail { .. } => "detail",
+                Screen::WalkNavigation(_) => "walknav",
+                Screen::PickDestination => "picker",
+                Screen::MtrStation { .. } | Screen::LrtStation { .. } | Screen::TramStop { .. } => {
+                    "station"
+                }
+                _ => "",
+            };
+            let leaving_depth = stack.peek().len().saturating_sub(1);
+            let mut evaluation = document::eval(&format!(
+                r#"const el = document.querySelector("{selector}");
+const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
+if (m) delete window.__hkMorphStack[{leaving_depth}];
+if (m && m.target === "{morph_target}") {{
+    const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
+    const rect = src ? src.getBoundingClientRect() : m;
+    window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, m.height <= 44 ? m.height / 2 : 14);
+    document.body.classList.add("morph-closing");
+}}
+if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
+    el.setAttribute("{attr}", "");
+    document.body.classList.add("{reveal}");
+    dioxus.send({{ id: "", kind: "wait" }});
+}} else {{
+    dioxus.send({{ id: "", kind: "now" }});
+}}"#
+            ));
+            spawn(async move {
+                let wait = evaluation
+                    .recv::<MapEvent>()
+                    .await
+                    .map(|event| event.kind == "wait")
+                    .unwrap_or(false);
+                if wait {
+                    Delay::new(Duration::from_millis(210)).await;
+                }
+                // Pop and flip together — recomputing the landing page so a
+                // second back press during the exit can't strand the stack,
+                // and only when the leaving page is still the top (a new
+                // push during the exit cancels the pop).
+                let final_next = {
+                    let mut entries = stack.write();
+                    if entries.len() > 1 && entries.last() == Some(&leaving_screen) {
+                        entries.pop();
+                    }
+                    entries.last().cloned().unwrap_or(Screen::Home)
+                };
+                // The page below was never gone — suppress its push-in while
+                // the closing page leaves on top of it, and give Home the
+                // same reveal bounce a pull-dismiss produces.
+                document::eval(
+                    r#"document.body.classList.remove("nav-exiting", "nav-exiting-search", "nav-exiting-journey", "morph-closing");
+document.documentElement.dataset.morphActive = "";
+document.body.classList.add("nav-return");
+setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
+                );
+                if matches!(final_next, Screen::Home | Screen::Favourites) {
+                    document::eval("window.dispatchEvent(new Event('hk-spring-back'));");
+                }
+                screen.set(final_next.clone());
+                refit_revealed_page(&final_next, &leaving_screen);
+                if (leaving_route && !matches!(final_next, Screen::Route(_)))
+                    || (leaving_journey && !matches!(final_next, Screen::Journey { .. }))
+                {
+                    selected_stop.set(None);
+                    stop_history.set(Vec::new());
+                    map::clear();
+                }
+                *NAV_EXITING.write() = false;
+            });
+            return;
+        }
+    }
+    // Immediate flip — no animated exit surface, or a second press while
+    // one is already playing.
+    let leaving_screen = screen().clone();
+    let final_next = {
+        let mut entries = stack.write();
+        if entries.len() > 1 {
+            entries.pop();
+        }
+        entries.last().cloned().unwrap_or(Screen::Home)
+    };
+    screen.set(final_next.clone());
+    refit_revealed_page(&final_next, &leaving_screen);
+    if (leaving_route && !matches!(final_next, Screen::Route(_)))
+        || (leaving_journey && !matches!(final_next, Screen::Journey { .. }))
     {
         selected_stop.set(None);
         stop_history.set(Vec::new());
@@ -2902,6 +3178,10 @@ fn SearchScreen(
     gmb_loading: Signal<HashSet<GmbKey>>,
     fresh: bool,
     closing: bool,
+    /// Mounted beneath a page it opened: rendered inert and below the
+    /// active page's stacking layer so coming back is a reveal, not a
+    /// remount.
+    under: bool,
     on_close: EventHandler<()>,
     on_open: EventHandler<RouteSelection>,
     on_rail_open: EventHandler<(String, bool)>,
@@ -2921,8 +3201,14 @@ fn SearchScreen(
     // Pack stop search runs alongside route search so a place name can jump
     // straight to journey planning.
     let stop_results = use_memo(move || api::journey::search_stops(&query.read(), 6));
-    let recent_routes =
+    let mut recent_routes =
         use_resource(|| async { store::STORE.recent_routes().await.unwrap_or_default() });
+    // Kept alive under pushed pages, this instance never remounts — refetch
+    // recents whenever Back reveals it again.
+    use_effect(move || {
+        SEARCH_REVEALED();
+        recent_routes.restart();
+    });
     let default_index = Arc::clone(&route_index);
     let default_entries = use_memo(move || {
         let recent = recent_routes.read().clone().unwrap_or_default();
@@ -2951,6 +3237,8 @@ fn SearchScreen(
                 "search-screen search-closing"
             } else if fresh {
                 "search-screen search-fresh"
+            } else if under {
+                "search-screen search-under"
             } else {
                 "search-screen"
             },
@@ -2997,6 +3285,8 @@ fn SearchScreen(
                 if current.is_empty() {
                     button {
                         class: "map-destination-row",
+                        "data-morph-src": "picker",
+                        "data-morph-key": "pick-destination",
                         onclick: move |_| {
                             haptic(Haptic::Light);
                             on_map_pick.call(());
@@ -3056,6 +3346,8 @@ fn SearchScreen(
                                             button {
                                                 key: "{key}",
                                                 class: "route-result",
+                                                "data-morph-src": "route",
+                                                "data-morph-key": "search-{key}",
                                                 style: "background: {background};",
                                                 onclick: move |_| {
                                                     haptic(Haptic::Light);
@@ -3091,6 +3383,8 @@ fn SearchScreen(
                                         button {
                                             key: "{key}",
                                             class: "route-result",
+                                            "data-morph-src": "route",
+                                            "data-morph-key": "search-{key}",
                                             style: "background: {background};",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
@@ -3115,6 +3409,8 @@ fn SearchScreen(
                                         button {
                                             key: "tram-{key}",
                                             class: "route-result",
+                                            "data-morph-src": "route",
+                                            "data-morph-key": "search-tram-{key}",
                                             style: "background: linear-gradient(180deg, #00693E, #005E37);",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
@@ -3184,6 +3480,8 @@ fn SearchScreen(
                                 button {
                                     key: "place-{stop.id}",
                                     class: "map-destination-row",
+                                    "data-morph-src": "journey",
+                                    "data-morph-key": "place-{stop.id}",
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         on_place.call((lat, lon, label.clone()));
@@ -3401,6 +3699,8 @@ fn GmbSearchRow(
             id: visible_id,
             class: "route-result gmb-route-result",
             "data-gmb-key": "{summary.region}|{summary.route_code}",
+            "data-morph-src": "route",
+            "data-morph-key": "search-gmb-{summary.region}-{summary.route_code}",
             style: "background: linear-gradient(180deg, #34C759, #2EB350);",
             onclick: move |_| {
                 haptic(Haptic::Light);
@@ -5914,6 +6214,9 @@ fn JourneyScreen(
     origin: api::journey::Coordinates,
     destination: api::journey::Coordinates,
     dest_label: Option<String>,
+    /// Mounted beneath the page it pushed (detail/walk nav): hidden but
+    /// kept alive so coming back is a reveal, not a remount.
+    under: bool,
     on_close: EventHandler<()>,
     on_detail: EventHandler<(api::journey::JourneyOption, String)>,
 ) -> Element {
@@ -5977,7 +6280,8 @@ fn JourneyScreen(
         // The screen is the scroll container, so the back button and OD
         // bubble are siblings outside it — scrolling or pulling the sheet
         // down must never drag them off screen.
-        header { class: "journey-header",
+        header {
+            class: if under { "journey-header nav-under" } else { "journey-header" },
             button {
                 class: "map-tool journey-back",
                 aria_label: "返回",
@@ -5996,7 +6300,7 @@ fn JourneyScreen(
             }
         }
         section {
-            class: "journey-screen",
+            class: if under { "journey-screen nav-under" } else { "journey-screen" },
             "data-draggable-sheet": "route",
             section {
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
@@ -6027,6 +6331,8 @@ fn JourneyScreen(
                                     div {
                                         key: "family-{family_index}",
                                         class: if family_selected { "journey-card selected" } else { "journey-card" },
+                                        "data-morph-src": "detail",
+                                        "data-morph-key": "family-{family_index}",
                                         button {
                                             class: "journey-card-main",
                                             onclick: move |_| {
@@ -6252,6 +6558,9 @@ fn walk_leg_label(
 fn JourneyDetailScreen(
     option: api::journey::JourneyOption,
     dest_label: Option<String>,
+    /// Mounted beneath walk navigation: hidden but kept alive so coming
+    /// back is a reveal, not a remount.
+    under: bool,
     on_close: EventHandler<()>,
     on_start_walk: EventHandler<WalkNavRequest>,
 ) -> Element {
@@ -6268,7 +6577,8 @@ fn JourneyDetailScreen(
     rsx! {
         // Same structure as the results screen: the back button stays
         // outside the scroller so the sheet can scroll under it.
-        header { class: "journey-header",
+        header {
+            class: if under { "journey-header nav-under" } else { "journey-header" },
             button {
                 class: "map-tool journey-back",
                 aria_label: "返回",
@@ -6277,7 +6587,11 @@ fn JourneyDetailScreen(
             }
         }
         section {
-            class: "journey-screen detail-screen",
+            class: if under {
+                "journey-screen detail-screen nav-under"
+            } else {
+                "journey-screen detail-screen"
+            },
             "data-draggable-sheet": "route",
             section {
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
@@ -6347,6 +6661,8 @@ fn JourneyDetailScreen(
                                             if let Some(request) = request {
                                                 button {
                                                     class: "walk-nav-start",
+                                                    "data-morph-src": "walknav",
+                                                    "data-morph-key": "walk-{leg_index}",
                                                     onclick: move |_| {
                                                         haptic(Haptic::Medium);
                                                         on_start_walk.call(request.clone());
