@@ -5864,7 +5864,32 @@ fn FavouritesSheet(
         }
     };
     rsx! {
-        div { class: "sheet-backdrop favourites-backdrop",
+        div {
+            class: "sheet-backdrop favourites-backdrop",
+            onpointermove: move |event| {
+                let Some(state) = drag() else {
+                    return;
+                };
+                if event.pointer_id() != state.pointer_id {
+                    return;
+                }
+                let travelled = event.client_coordinates().y - state.start_y;
+                let steps = (travelled / state.row_height).round() as isize;
+                let last = item_count.saturating_sub(1) as isize;
+                let target = (state.from as isize + steps).clamp(0, last) as usize;
+                if target != state.current {
+                    store::reorder(&mut favourites.write(), state.current, target);
+                    if let Some(state) = drag.write().as_mut() {
+                        state.current = target;
+                    }
+                }
+            },
+            onpointerup: move |event| {
+                if drag().is_some_and(|state| state.pointer_id == event.pointer_id()) {
+                    finish_drag();
+                }
+            },
+            onpointercancel: move |_| finish_drag(),
             section {
                 class: "favourites-sheet",
                 "data-editing": editing().then_some(""),
@@ -5872,30 +5897,6 @@ fn FavouritesSheet(
                 aria_modal: true,
                 aria_label: text(lang, Text::Favourites),
                 "data-draggable-sheet": "favourites",
-                onpointermove: move |event| {
-                    let Some(state) = drag() else {
-                        return;
-                    };
-                    if event.pointer_id() != state.pointer_id {
-                        return;
-                    }
-                    let travelled = event.client_coordinates().y - state.start_y;
-                    let steps = (travelled / state.row_height).round() as isize;
-                    let last = item_count.saturating_sub(1) as isize;
-                    let target = (state.from as isize + steps).clamp(0, last) as usize;
-                    if target != state.current {
-                        store::reorder(&mut favourites.write(), state.current, target);
-                        if let Some(state) = drag.write().as_mut() {
-                            state.current = target;
-                        }
-                    }
-                },
-                onpointerup: move |event| {
-                    if drag().is_some_and(|state| state.pointer_id == event.pointer_id()) {
-                        finish_drag();
-                    }
-                },
-                onpointercancel: move |_| finish_drag(),
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
                 header { class: "favourites-header", "data-sheet-grip": "",
                     div { class: "favourites-header-side",
@@ -6066,21 +6067,22 @@ fn FavouriteCard(
                             return;
                         }
                         let start_y = event.client_coordinates().y;
+                        let pointer_id = event.pointer_id();
                         haptic(Haptic::Light);
                         spawn(async move {
-                            let evaluation = document::eval(
-                                r#"(() => {
-                                    const card = document.querySelector(".favourites-list .favourite-card");
-                                    return card ? card.getBoundingClientRect().height + 9 : 0;
-                                })()"#,
-                            );
+                            let evaluation = document::eval(&format!(
+                                "try {{ document.querySelectorAll(\".favourite-grip\")[{index}].setPointerCapture({pointer_id}); }} catch (_) {{}}\
+                                 const card = document.querySelector(\".favourites-list .favourite-card\");\
+                                 return card ? card.getBoundingClientRect().height + 9 : 0;"
+                            ));
                             let row_height = evaluation
                                 .join::<f64>()
                                 .await
-                                .unwrap_or(0.0)
-                                .max(1.0);
+                                .ok()
+                                .filter(|height| *height >= 8.0)
+                                .unwrap_or(64.0);
                             drag.set(Some(FavouriteDrag {
-                                pointer_id: event.pointer_id(),
+                                pointer_id,
                                 start_y,
                                 row_height,
                                 from: index,
@@ -6231,15 +6233,31 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 }
             })
             .unwrap_or_else(fallback),
-        // Station-level bookmark: the two labels are the next train on each
-        // platform, not the next two on the same one.
-        Favourite::Mtr { line, station, .. } => mtr::schedule(line, station)
+        // Route-page saves keep their bound: the card shows the next trains
+        // in that direction only. Older station-level saves keep one label
+        // per platform.
+        Favourite::Mtr {
+            line,
+            station,
+            direction,
+            ..
+        } => mtr::schedule(line, station)
             .await
             .ok()
             .map(|schedule| {
-                let labels = [schedule.up.first(), schedule.down.first()]
+                // `up` lists the direction-2 bound, `down` direction-1 — the
+                // same mapping the route timetable uses. Station-sheet and
+                // older saves keep one row per direction.
+                let trains = match *direction {
+                    Some(2) => schedule.up.iter().take(2).collect::<Vec<_>>(),
+                    Some(_) => schedule.down.iter().take(2).collect::<Vec<_>>(),
+                    None => [schedule.up.first(), schedule.down.first()]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                };
+                let labels = trains
                     .into_iter()
-                    .flatten()
                     .map(|train| api::minutes_label(train.minutes()))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
@@ -6249,17 +6267,51 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 }
             })
             .unwrap_or_else(|| vec![api::minutes_label(None)]),
-        Favourite::Lrt { station_id, .. } => lrt::schedule(station_id)
+        Favourite::Lrt {
+            station_id,
+            route,
+            direction,
+            ..
+        } => lrt::schedule(station_id)
             .await
             .ok()
             .map(|schedule| {
-                let labels = schedule
+                // Route-page saves keep their route and bound: match the
+                // timetable's route + destination filter so the card only
+                // advertises trains it opens.
+                let terminus = match (route.as_deref(), *direction) {
+                    (Some(code), Some(bound)) => api::rail_data::light_rail_route(code)
+                        .and_then(|route| {
+                            route
+                                .directions
+                                .iter()
+                                .find(|candidate| candidate.direction == bound)
+                        })
+                        .and_then(|bound| bound.stops.last())
+                        .and_then(|stop| api::rail_data::light_rail_stop(*stop))
+                        .map(|stop| stop.name_zh),
+                    _ => None,
+                };
+                let mut minutes = schedule
                     .platform_list
+                    .iter()
+                    .flat_map(|platform| platform.route_list.iter())
+                    .filter(|lrt_route| {
+                        route
+                            .as_deref()
+                            .is_none_or(|code| lrt_route.route_no == code)
+                    })
+                    .filter(|lrt_route| {
+                        terminus.is_none_or(|name| lrt_route.dest_ch.contains(name))
+                    })
+                    .filter_map(|lrt_route| lrt::arrival_minutes(&lrt_route.time_ch))
+                    .collect::<Vec<_>>();
+                minutes.sort_unstable();
+                minutes.dedup();
+                let labels = minutes
                     .into_iter()
-                    .flat_map(|platform| platform.route_list)
-                    .map(|route| route.time_ch)
-                    .filter(|time| !time.is_empty())
                     .take(2)
+                    .map(|minutes| api::minutes_label(Some(minutes)))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -6399,11 +6451,31 @@ fn open_favourite(
             direction,
             ..
         } => {
+            let direction = direction.unwrap_or_else(|| {
+                // Direction-1 (down-track) sequences end at their termini, so a
+                // bookmark there would open an arrival-only bound. Branch
+                // sequences count too: on TKL the LOHAS Park branch ends at
+                // Tiu Keng Leng, not LOHAS Park, which is a down-track origin.
+                let arrival_only = api::rail_data::mtr_line(&line).is_some_and(|line| {
+                    let is_terminus =
+                        |stops: &[&'static str]| stops.last().copied() == Some(station.as_str());
+                    is_terminus(line.stations)
+                        || line
+                            .branches
+                            .iter()
+                            .any(|branch| is_terminus(branch.stations))
+                });
+                if arrival_only {
+                    2
+                } else {
+                    1
+                }
+            });
             initial_stop.set((!station.is_empty()).then_some(station));
             Screen::Route(RouteSelection::Rail {
                 code: line,
                 light_rail: false,
-                direction: direction.unwrap_or(1),
+                direction,
             })
         }
         Favourite::Lrt {
@@ -6437,7 +6509,15 @@ fn open_favourite(
                             .directions
                             .iter()
                             .find(|candidate| {
-                                stop_id.is_some_and(|id| candidate.stops.contains(&id))
+                                stop_id.is_some_and(|id| {
+                                    candidate.stops.contains(&id)
+                                        && candidate.stops.last() != Some(&id)
+                                })
+                            })
+                            .or_else(|| {
+                                route.directions.iter().find(|candidate| {
+                                    stop_id.is_some_and(|id| candidate.stops.contains(&id))
+                                })
                             })
                             .or_else(|| route.directions.first())
                             .map(|candidate| candidate.direction)
