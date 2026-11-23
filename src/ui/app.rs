@@ -1143,6 +1143,8 @@ pub fn App() -> Element {
                     if (state && state.hkTransit && !state.root) {
                         window.history.back();
                     } else if (document.querySelector(".nearby-sheet.expanded")) {
+                        const nearbySheet = document.querySelector(".nearby-sheet");
+                        if (nearbySheet) nearbySheet.scrollTo({ top: 0, behavior: "smooth" });
                         dioxus.send({
                             id: "",
                             kind: "home-sheet",
