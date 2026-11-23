@@ -1094,6 +1094,13 @@ body.nav-exiting-search .search-screen.search-under {
   overflow: hidden;
   pointer-events: none;
   background: #fff;
+  /* Both this (inset) and the clip below repaint every frame; hint
+     compositing so the morph doesn't drop frames. */
+  will-change: inset;
+}
+
+.search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
+  will-change: clip-path;
 }
 
 .search-screen:is(.search-fresh, .search-closing) .search-morph-pill::before {
@@ -1326,8 +1333,15 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-header {
   animation: search-b-head 460ms ease-out both;
 }
 
+/* Closing fades only the page's white fill — the keypad bubble shrinks
+   back into the home pill inside the same window, so the screen itself
+   must stay opaque or the shrink would be invisible. */
 html[data-search-anim="b"] .search-screen.search-closing {
-  animation: search-b-fade-out 200ms ease-in both;
+  animation: search-b-shell-out 300ms ease-in both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-header {
+  animation: search-b-head-out 160ms ease-in both;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill {
@@ -1342,8 +1356,18 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-label 
   animation: search-pill-label-open 440ms ease-out both;
 }
 
+/* The bubble shrinks back into the home search pill — the reverse of
+   search-b-pill-grow — instead of vanishing with the page. */
 html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill {
-  display: none;
+  animation: search-b-pill-shrink 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill::before {
+  animation: search-b-pill-tint-in 300ms ease-in both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-label {
+  animation: search-pill-label-close 300ms ease-out both;
 }
 
 /* The home screen's own nearby-sheet rides up to the top of the screen
@@ -1381,8 +1405,10 @@ html[data-search-anim="b"] .search-screen.search-fresh .route-keypad {
   animation: search-b-kbd-morph 440ms var(--search-morph-curve, cubic-bezier(0.3, 0.8, 0.3, 1)) both;
 }
 
+/* The keys fade early; the bubble surface itself shrinks back to the
+   home pill via search-b-pill-shrink on the morph pill underneath. */
 html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
-  animation: search-b-kbd-morph-out 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
+  animation: search-b-kbd-morph-out 160ms ease-in both;
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-results {
@@ -1467,6 +1493,59 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
   }
 }
 
+/* Reverse of search-b-pill-grow: the keypad bubble shrinks back onto the
+   home search pill's rect instead of fading out. */
+@keyframes search-b-pill-shrink {
+  from {
+    inset: 56% 14px calc(14px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px))) 14px;
+    border-radius: 24px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+    opacity: 1;
+  }
+
+  80% {
+    opacity: 1;
+  }
+
+  to {
+    inset: var(--search-pill-insets);
+    border-radius: var(--search-from-radius, 36px);
+    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3);
+    opacity: 1;
+  }
+}
+
+/* The fill lifts off while the pill is a bubble; bring it back as it
+   shrinks so it lands looking like the solid home pill again. */
+@keyframes search-b-pill-tint-in {
+  from {
+    opacity: 0;
+  }
+
+  60%, to {
+    opacity: 1;
+  }
+}
+
+/* Fades the page's white fill only (not the element's opacity) so the
+   shrinking bubble stays visible on top of it. */
+@keyframes search-b-shell-out {
+  from {
+    background-color: #fff;
+    box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
+  }
+
+  to {
+    background-color: transparent;
+    box-shadow: 0 12px 40px rgba(19, 33, 35, 0);
+  }
+}
+
+@keyframes search-b-head-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
 @keyframes search-b-shell {
   0%, 45% {
     background-color: transparent;
@@ -1530,12 +1609,10 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
 
 @keyframes search-b-kbd-morph-out {
   from {
-    clip-path: inset(0px 0px 0px 0px round 24px);
     opacity: 1;
   }
 
   to {
-    clip-path: inset(76% 22% 0% 22% round 30px);
     opacity: 0;
   }
 }
