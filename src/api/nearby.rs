@@ -915,7 +915,7 @@ pub struct NearbyPage {
 
 /// A swipeable nearby row: one route/variant at one stop with a horizontal
 /// page per direction, matching the reference app's `RouteCard` pager.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NearbyRow {
     pub route: String,
     pub colour: String,
