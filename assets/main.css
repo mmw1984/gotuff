@@ -1361,6 +1361,10 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-header {
 html[data-search-anim="b"] .search-screen.search-closing {
   animation: search-b-shell-out 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
   will-change: transform;
+  /* Hidden by default so a dropped animation fill (or a stale frame at the
+     unmount boundary) renders nothing instead of the fully opaque page. The
+     keyframe re-shows the sheet for the slide itself. */
+  visibility: hidden;
 }
 
 /* Drag-to-dismiss: while the finger holds the sheet there is no tween; a
@@ -1573,12 +1577,14 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
     transform: translateY(var(--search-drag-delta, 0px));
     background-color: #fff;
     box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
+    visibility: visible;
   }
 
   to {
     transform: translateY(var(--home-sheet-top));
     background-color: #fff;
     box-shadow: 0 12px 40px rgba(19, 33, 35, 0);
+    visibility: hidden;
   }
 }
 
