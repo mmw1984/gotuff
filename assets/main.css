@@ -4986,13 +4986,12 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
   animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
 }
 
-/* Route open is a card flip: the tapped card lifts and turns edge-on
-   (sheet-drag.js flipRouteCard), then the page keeps the rotation going —
-   swinging in from the other side of the card's own axis while the clip
-   morph grows it out of the card's rect. */
+/* Route open is a card flip: the tapped card swings open in 3D while the
+   clip morph grows it out of the card's rect. On home the visible flip is
+   played by the whole-sheet ghost in sheet-drag.js; this stays as the
+   fallback (and the open used by non-sheet morph sources). */
 html[data-morph-active="route"] .route-detail {
-  animation: morph-open-flip 460ms linear(0,0.036 4%,0.127 7%,0.253 11%,0.395 15%,0.54 18%,0.676 22%,0.797 25%,0.898 29%,0.979 33%,1.039 36%,1.08 40%,1.104 44%,1.115 47%,1.115 51%,1.107 55%,1.094 58%,1.078 62%,1.061 65%,1.045 69%,1.03 73%,1.017 76%,1.007 80%,0.998 84%,0.993 87%,0.989 91%,0.987 95%,0.987 98%) both;
-  transform-origin: var(--morph-from-cx, 50vw) var(--morph-from-cy, 50vh);
+  animation: morph-open-flip 420ms cubic-bezier(0.25, 0.8, 0.3, 1) both;
 }
 
 /* The floating header beside a morphing journey screen just fades — a
@@ -5020,20 +5019,11 @@ html[data-morph-done="station"] .sheet-backdrop > .station-sheet {
 
 /* Closing morphs replace the slide/drop exits only when the stack kept a
    matching source record (body.morph-closing set by the back handler). */
+body.morph-closing .route-detail[data-dismissed],
 body.morph-closing .journey-screen[data-dismissed] {
   transform: none;
   transition: none;
   animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
-}
-
-/* Route close mirrors the open flip: the page folds back edge-on while
-   shrinking into the card rect, and the card un-flips underneath
-   (sheet-drag.js __hkMorphFlipBack). */
-body.morph-closing .route-detail[data-dismissed] {
-  transform: none;
-  transition: none;
-  animation: morph-close-flip 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
-  transform-origin: var(--morph-to-cx, 50vw) var(--morph-to-cy, 50vh);
 }
 
 body.morph-closing .destination-picker[data-closing],
@@ -5067,7 +5057,7 @@ body.morph-closing .journey-header:not(.nav-under) {
       var(--morph-from-bottom, 40vh) var(--morph-from-left, 0px)
       round var(--morph-from-radius, 14px)
     );
-    transform: perspective(1100px) rotateY(84deg) scale(0.92);
+    transform: perspective(1100px) rotateY(-38deg) scale(0.9);
   }
 
   to {
@@ -5076,26 +5066,72 @@ body.morph-closing .journey-header:not(.nav-under) {
   }
 }
 
-@keyframes morph-close-flip {
-  from {
-    clip-path: inset(0px 0px 0px 0px round 0px);
-    transform: perspective(1100px) rotateY(0deg) scale(1);
-    opacity: 1;
-  }
+/* Whole-sheet flip ghost (sheet-drag.js flipRouteCard): a clone of
+   .nearby-sheet on the front, a detail-sheet lookalike on the back. */
+.morph-flip-ghost {
+  position: absolute;
+  z-index: 60;
+  transform-style: preserve-3d;
+  pointer-events: none;
+  will-change: transform;
+}
 
-  78% {
-    opacity: 1;
-  }
+.morph-flip-ghost .front,
+.morph-flip-ghost .back {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  backface-visibility: hidden;
+  border-radius: 24px 24px 0 0;
+}
 
-  to {
-    clip-path: inset(
-      var(--morph-to-top, 40vh) var(--morph-to-right, 0px)
-      var(--morph-to-bottom, 40vh) var(--morph-to-left, 0px)
-      round var(--morph-to-radius, 14px)
-    );
-    transform: perspective(1100px) rotateY(80deg) scale(0.92);
-    opacity: 0.2;
-  }
+.morph-flip-ghost .front {
+  background: #fff;
+}
+
+.morph-flip-ghost .front > .nearby-sheet {
+  z-index: 0;
+  height: 100%;
+}
+
+.morph-flip-ghost .back {
+  transform: rotateY(180deg);
+  background: #fff;
+  box-shadow: 0 -4px 22px rgba(19, 33, 35, 0.12);
+}
+
+.morph-flip-ghost .mini {
+  display: flex;
+  min-height: 88px;
+  margin: 14px 18px 10px;
+  flex-direction: column;
+  justify-content: center;
+  padding: 12px 16px;
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(19, 33, 35, 0.2);
+  color: #fff;
+}
+
+.morph-flip-ghost .mini b {
+  font-size: 22px;
+  line-height: 1.1;
+}
+
+.morph-flip-ghost .mini small {
+  margin-top: 3px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.morph-flip-ghost .lines {
+  padding: 6px 30px;
+}
+
+.morph-flip-ghost .lines i {
+  display: block;
+  height: 1px;
+  margin: 24px 0;
+  background: #e5e5e5;
 }
 
 @keyframes morph-close {
