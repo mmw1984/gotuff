@@ -1899,7 +1899,7 @@ if (window.__hkMeasurePill !== measurePill) {
         keep_eta_rows(&mut departures);
         let boosted = nearby_boost();
         if !boosted.is_empty() {
-            departures.sort_by(|a, b| row_boosted(b, &boosted).cmp(&row_boosted(a, &boosted)));
+            departures.sort_by_key(|a| std::cmp::Reverse(row_boosted(a, &boosted)));
         }
         departures
     });
