@@ -219,25 +219,31 @@ pub fn AmenityScreen(
     let mut retry_tick = use_signal(|| 0_u32);
     let open = use_signal(HashSet::<String>::new);
     let mut shown = use_signal(|| PAGE_SIZE);
+    // Bumped once per completed fetch so the camera refits when a refetch
+    // (retry or a late GPS fix) replaces the pins.
+    let mut fetch_gen = use_signal(|| 0_u32);
 
-    // Read retry_tick's value so the effect re-runs on each bump — a
-    // use_reactive dep would compare the signal handle, which never changes.
-    use_effect(move || {
+    // use_reactive re-runs when `location` changes — e.g. the first GPS fix
+    // landing after the screen opens — so the fetch uses real coordinates.
+    // retry_tick is read inside so bumps re-run it too (a use_reactive dep
+    // would compare the signal handle, which never changes).
+    use_effect(use_reactive!(|(location,)| {
         let _ = retry_tick();
         spawn(async move {
             let fetched = match kind {
-                AmenityKind::Toilet => amenities::toilet_groups().await.map(AmenityData::Toilets),
+                AmenityKind::Toilet => amenities::toilet_groups(location).await.map(AmenityData::Toilets),
                 AmenityKind::Water => amenities::fountains().await.map(AmenityData::Water),
             };
             data.set(Some(fetched));
+            fetch_gen += 1;
         });
-    });
+    }));
 
     // Mirror the filtered list onto the shared map — the screen sits over the
     // home map, so the nearest matching amenities show up as pins. On first
     // load fit the camera to the pin cluster so the strip above the sheet
     // actually shows them.
-    let mut fitted = use_signal(|| false);
+    let mut fitted_gen = use_signal(|| 0_u32);
     use_effect(move || {
         let fetched = (*data.read()).clone();
         let needle = query().trim().to_lowercase();
@@ -277,8 +283,8 @@ pub fn AmenityScreen(
                 .collect(),
         };
         map::set_pins(&pins);
-        if !fitted() && !pins.is_empty() {
-            fitted.set(true);
+        if *fitted_gen.peek() != fetch_gen() && !pins.is_empty() {
+            fitted_gen.set(fetch_gen());
             let mut coords: Vec<[f64; 2]> = Vec::new();
             if let Some(l) = location {
                 coords.push([l.1, l.0]);

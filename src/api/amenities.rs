@@ -15,7 +15,10 @@ const TOILETS_URL: &str =
     "https://d1j9v58xka.execute-api.ap-southeast-1.amazonaws.com/prod/toiletGroups";
 const FOUNTAINS_URL: &str = "https://waterforfree.org/app-api/fountains";
 
-static TOILET_CACHE: LazyLock<Mutex<Option<Vec<ToiletGroup>>>> = LazyLock::new(|| Mutex::new(None));
+// The toiletGroups endpoint returns the 100 venue groups nearest to a
+// queried position, so the cache is keyed on a ~1 km coordinate grid.
+static TOILET_CACHE: LazyLock<Mutex<HashMap<(i64, i64), Vec<ToiletGroup>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static FOUNTAIN_CACHE: LazyLock<Mutex<Option<Vec<Fountain>>>> = LazyLock::new(|| Mutex::new(None));
 
 fn deserialize_flex_f64<'de, D>(deserializer: D) -> Result<f64, D::Error>
@@ -449,12 +452,24 @@ pub fn venue_label(code: &str) -> (&'static str, &'static str) {
     }
 }
 
-pub async fn toilet_groups() -> Result<Vec<ToiletGroup>, String> {
-    if let Some(cached) = TOILET_CACHE.lock().unwrap().clone() {
-        return Ok(cached);
+/// Fetch the 100 toilet venue groups nearest to `location` (the API caps
+/// at 100 — without coordinates it serves a fixed HK-wide slice).
+pub async fn toilet_groups(location: Option<(f64, f64)>) -> Result<Vec<ToiletGroup>, String> {
+    let (lat, lng) = location.unwrap_or((22.3193, 114.1694));
+    let key = ((lat * 100.0).round() as i64, (lng * 100.0).round() as i64);
+    if let Some(cached) = TOILET_CACHE.lock().unwrap().get(&key) {
+        return Ok(cached.clone());
     }
-    let resp: ToiletGroupsResp = super::get_json(TOILETS_URL).await?;
-    *TOILET_CACHE.lock().unwrap() = Some(resp.groups.clone());
+    // Send only ~1 km precision — enough for the API's nearest-100 results
+    // without disclosing the exact device position.
+    let lat = key.0 as f64 / 100.0;
+    let lng = key.1 as f64 / 100.0;
+    let url = format!("{TOILETS_URL}?latitude={lat}&longitude={lng}");
+    let resp: ToiletGroupsResp = super::get_json(&url).await?;
+    TOILET_CACHE
+        .lock()
+        .unwrap()
+        .insert(key, resp.groups.clone());
     Ok(resp.groups)
 }
 
