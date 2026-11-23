@@ -3509,10 +3509,10 @@ fn SearchScreen(
     });
     // The B-variant keypad floats over the results, so the list needs to
     // know the bubble's real height to pad its tail — CSS can't compute it
-    // (it depends on clamped dvh rows), measure once after mount.
+    // (it depends on clamped dvh rows) — measure after mount and on resize.
     use_effect(move || {
         document::eval(
-            r#"requestAnimationFrame(() => {
+            r#"const measureKbd = () => requestAnimationFrame(() => {
                 const k = document.querySelector('.search-screen .route-keypad');
                 if (k) {
                     k.closest('.search-morph-clip')?.style.setProperty(
@@ -3520,7 +3520,15 @@ fn SearchScreen(
                         k.offsetHeight + 'px'
                     );
                 }
-            });"#,
+            });
+            measureKbd();
+            // Rotation changes the keypad's clamped row heights; re-measure
+            // so the results' tail padding still clears the bubble.
+            if (window.__hkMeasureKbd !== measureKbd) {
+                window.removeEventListener('resize', window.__hkMeasureKbd);
+                window.__hkMeasureKbd = measureKbd;
+                window.addEventListener('resize', measureKbd);
+            }"#,
         );
     });
     let default_index = Arc::clone(&route_index);
