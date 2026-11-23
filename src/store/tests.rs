@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::*;
 use crate::api::kmb;
+use crate::i18n::Lang;
 
 #[derive(Default)]
 struct MemoryStorage {
@@ -60,7 +61,10 @@ fn migrates_legacy_favourites_and_uses_the_new_key_after_edits() {
 
         let mut items = store.load_favourites().await.unwrap();
         assert_eq!(
-            items.iter().map(Favourite::title).collect::<Vec<_>>(),
+            items
+                .iter()
+                .map(|f| f.title(Lang::ZhHk))
+                .collect::<Vec<_>>(),
             [
                 "1A · 尖沙咀",
                 "小巴 3 · 中環",
@@ -104,6 +108,7 @@ fn citybus_bookmarks_keep_their_identity_when_the_snapshot_changes() {
         service_type: service_type.into(),
         stop_id: "003155".into(),
         stop_name: stop_name.into(),
+        stop_name_en: String::new(),
     };
     let saved = [stop("OI", "", "嘉亨灣")];
     assert!(contains(&saved, &stop("O", "1", "西灣河 (嘉亨灣)")));
@@ -115,6 +120,7 @@ fn reorder_moves_items_and_clamps_the_target() {
     let fav = |stop_id: &str| Favourite::Lrt {
         station_id: stop_id.into(),
         station_name: stop_id.into(),
+        station_name_en: String::new(),
         route: None,
         direction: None,
     };

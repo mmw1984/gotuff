@@ -79,6 +79,9 @@ pub enum Favourite {
         service_type: String,
         stop_id: String,
         stop_name: String,
+        /// Filled for new saves; older entries keep the zh name only.
+        #[serde(default)]
+        stop_name_en: String,
     },
     Minibus {
         route_id: String,
@@ -87,11 +90,15 @@ pub enum Favourite {
         stop_seq: String,
         stop_id: String,
         stop_name: String,
+        #[serde(default)]
+        stop_name_en: String,
     },
     Mtr {
         line: String,
         station: String,
         station_name: String,
+        #[serde(default)]
+        station_name_en: String,
         /// Route-page bookmarks carry the bound they were saved from; station
         /// sheet bookmarks and older saves have none.
         #[serde(default)]
@@ -100,6 +107,8 @@ pub enum Favourite {
     Lrt {
         station_id: String,
         station_name: String,
+        #[serde(default)]
+        station_name_en: String,
         /// Route-page bookmarks carry the route/direction they were saved
         /// from; station sheet bookmarks and older saves have none.
         #[serde(default)]
@@ -154,22 +163,84 @@ impl Favourite {
                     ..
                 },
             ) => station_id == other_station,
+            (
+                Self::Bus {
+                    route,
+                    company,
+                    direction,
+                    service_type,
+                    stop_id,
+                    ..
+                },
+                Self::Bus {
+                    route: other_route,
+                    company: other_company,
+                    direction: other_direction,
+                    service_type: other_service_type,
+                    stop_id: other_stop,
+                    ..
+                },
+            ) => {
+                route == other_route
+                    && company == other_company
+                    && direction == other_direction
+                    && service_type == other_service_type
+                    && stop_id == other_stop
+            }
+            (
+                Self::Minibus {
+                    route_id,
+                    route_seq,
+                    stop_seq,
+                    stop_id,
+                    ..
+                },
+                Self::Minibus {
+                    route_id: other_route_id,
+                    route_seq: other_route_seq,
+                    stop_seq: other_stop_seq,
+                    stop_id: other_stop,
+                    ..
+                },
+            ) => {
+                route_id == other_route_id
+                    && route_seq == other_route_seq
+                    && stop_seq == other_stop_seq
+                    && stop_id == other_stop
+            }
             _ => self == other,
         }
     }
 
-    pub fn title(&self) -> String {
+    pub fn title(&self, lang: crate::i18n::Lang) -> String {
+        let pick = |zh: &str, en: &str| crate::i18n::display_name(lang, zh, en).into_owned();
         match self {
             Self::Bus {
-                route, stop_name, ..
-            } => format!("{route} · {stop_name}"),
+                route,
+                stop_name,
+                stop_name_en,
+                ..
+            } => format!("{route} · {}", pick(stop_name, stop_name_en)),
             Self::Minibus {
                 route_code,
                 stop_name,
+                stop_name_en,
                 ..
-            } => format!("小巴 {route_code} · {stop_name}"),
-            Self::Mtr { station_name, .. } => format!("港鐵 · {station_name}"),
-            Self::Lrt { station_name, .. } => format!("輕鐵 · {station_name}"),
+            } => crate::i18n::favourite_minibus_title(
+                lang,
+                route_code,
+                &pick(stop_name, stop_name_en),
+            ),
+            Self::Mtr {
+                station_name,
+                station_name_en,
+                ..
+            } => crate::i18n::favourite_mtr_title(lang, &pick(station_name, station_name_en)),
+            Self::Lrt {
+                station_name,
+                station_name_en,
+                ..
+            } => crate::i18n::favourite_lrt_title(lang, &pick(station_name, station_name_en)),
         }
     }
 }

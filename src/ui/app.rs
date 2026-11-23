@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
@@ -92,15 +93,15 @@ static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
 /// resource restarts so the list reflects routes viewed while it sat under.
 static SEARCH_REVEALED: GlobalSignal<u32> = Signal::global(|| 0);
 
-fn live_source_label() -> &'static str {
+fn live_source_label(lang: Lang) -> String {
     match LIVE_PREF() {
-        Some(LiveSource::Wheels) => "Wheels",
-        Some(LiveSource::Eta) => "ETA",
+        Some(LiveSource::Wheels) => "Wheels".to_owned(),
+        Some(LiveSource::Eta) => "ETA".to_owned(),
         // Auto mode still names the feed actually drawing markers so the pill
         // never describes a source that isn't on the map.
         None => match LIVE_SOURCE() {
-            LiveSource::Wheels => "自動·Wheels",
-            LiveSource::Eta => "自動·ETA",
+            LiveSource::Wheels => i18n::live_source_label(lang, "Wheels"),
+            LiveSource::Eta => i18n::live_source_label(lang, "ETA"),
         },
     }
 }
@@ -225,6 +226,8 @@ struct GmbOption {
     route_seq: String,
     origin: String,
     destination: String,
+    origin_en: String,
+    destination_en: String,
     description: String,
     show_variant: bool,
 }
@@ -266,7 +269,23 @@ impl RouteSelection {
                         .unwrap_or(code)
                 }
             }
-            Self::Tram { .. } => "電車",
+            Self::Tram { .. } => "電車", // raw label: route-code fallback, display goes through route_display()
+        }
+    }
+
+    /// Route label for display; the raw `route()` stays in the operator's own
+    /// language for ids and live-bus keys.
+    fn route_display(&self, lang: Lang) -> Cow<'_, str> {
+        match self {
+            Self::Rail {
+                code,
+                light_rail: false,
+                ..
+            } => rail_data::mtr_line(code)
+                .map(|line| i18n::display_name(lang, line.name_zh, line.name_en))
+                .unwrap_or_else(|| Cow::Borrowed(code.as_str())),
+            Self::Tram { .. } => Cow::Borrowed(text(lang, Text::Tram)),
+            _ => Cow::Borrowed(self.route()),
         }
     }
 
@@ -310,10 +329,14 @@ impl RouteSelection {
         }
     }
 
-    fn destination(&self) -> &str {
+    /// Localized terminus name for display; pick the direction-matching
+    /// `destination()` when a raw zh name is needed.
+    fn destination(&self, lang: Lang) -> Cow<'_, str> {
         match self {
-            Self::Bus(route) => &route.destination,
-            Self::Gmb { choice, .. } => &choice.destination,
+            Self::Bus(route) => i18n::display_name(lang, &route.destination, &route.destination_en),
+            Self::Gmb { choice, .. } => {
+                i18n::display_name(lang, &choice.destination, &choice.destination_en)
+            }
             Self::Rail {
                 code,
                 light_rail,
@@ -322,28 +345,29 @@ impl RouteSelection {
                 if *light_rail {
                     rail_data::light_rail_stops_on_route(code, *direction)
                         .last()
-                        .map(|stop| stop.name_zh)
+                        .map(|stop| i18n::display_name(lang, stop.name_zh, stop.name_en))
                         .unwrap_or_default()
                 } else {
                     rail_data::mtr_line(code)
-                        .map(|line| {
+                        .and_then(|line| {
                             let station = if *direction == 2 {
                                 line.stations.first()
                             } else {
                                 line.stations.last()
                             };
-                            station
-                                .and_then(|code| rail_data::mtr_station(code))
-                                .map(|station| station.name_zh)
-                                .unwrap_or_default()
+                            station.and_then(|code| rail_data::mtr_station(code))
                         })
+                        .map(|station| i18n::display_name(lang, station.name_zh, station.name_en))
                         .unwrap_or_default()
                 }
             }
-            Self::Tram { direction } => match direction {
-                tram::Direction::Eastbound => "筲箕灣",
-                tram::Direction::Westbound => "堅尼地城",
-            },
+            Self::Tram { direction } => Cow::Borrowed(text(
+                lang,
+                match direction {
+                    tram::Direction::Eastbound => Text::TramEastTerminus,
+                    tram::Direction::Westbound => Text::TramWestTerminus,
+                },
+            )),
         }
     }
 }
@@ -722,6 +746,8 @@ fn gmb_variant_options(
                     route_seq: direction.route_seq.clone(),
                     origin: direction.orig_tc.clone(),
                     destination: direction.dest_tc.clone(),
+                    origin_en: direction.orig_en.clone(),
+                    destination_en: direction.dest_en.clone(),
                     description: variant.description_tc.trim().to_owned(),
                     show_variant,
                 })
@@ -765,10 +791,10 @@ struct RouteStop {
 }
 
 impl RouteStop {
-    fn name(&self, lang: Lang) -> &str {
-        let name = i18n::name(lang, &self.name_tc, &self.name_en);
+    fn name(&self, lang: Lang) -> Cow<'_, str> {
+        let name = i18n::display_name(lang, &self.name_tc, &self.name_en);
         if name.trim().is_empty() {
-            &self.id
+            Cow::Borrowed(self.id.as_str())
         } else {
             name
         }
@@ -777,6 +803,28 @@ impl RouteStop {
 
 const STOP_DWELL_SECONDS: f64 = 60.0;
 const BUS_METRES_PER_SECOND: f64 = 4.7;
+
+/// A route opened without an explicit stop (from search) preselects the stop
+/// nearest the device — but only inside this straight-line radius, matching
+/// the journey planner's walking access range, so a faraway route still
+/// lands on its first stop.
+const NEARBY_STOP_RADIUS_METRES: f64 = 800.0;
+
+fn nearest_stop_id(stops: &[RouteStop], location: Option<(f64, f64)>) -> Option<&str> {
+    let (lat, lon) = location?;
+    // The final stop of a directional list is arrival-only — preselecting it
+    // would show a stop with no departures. Loop termini repeat the first
+    // stop, so dropping the tail never loses a boarding stop there.
+    stops
+        .iter()
+        .take(stops.len().saturating_sub(1))
+        .filter_map(|stop| {
+            let metres = api::nearby::haversine_distance(lat, lon, stop.lat?, stop.lon?);
+            (metres <= NEARBY_STOP_RADIUS_METRES).then_some((stop.id.as_str(), metres))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
 
 /// Estimated minutes from `from` to each later stop, from straight-line
 /// distance plus a fixed dwell per stop (fitted to Wheels' route timeline).
@@ -877,7 +925,7 @@ pub fn App() -> Element {
                 api::journey::nearest_stops(api::journey::Coordinates { lat, lon }, 400.0, 1)
                     .into_iter()
                     .next()
-                    .map(|(stop, _)| area_label(&stop.name_tc, &stop.name_en))
+                    .map(|(stop, _)| area_label(language(), &stop.name_tc, &stop.name_en))
             })
             .unwrap_or_default()
     });
@@ -1501,7 +1549,8 @@ pub fn App() -> Element {
                             .iter()
                             .map(|stop| super::map::MapStop {
                                 id: stop.code.clone(),
-                                name: stop.name_tc.clone(),
+                                name: i18n::display_name(language(), &stop.name_tc, &stop.name_en)
+                                    .into_owned(),
                                 lat: stop.lat,
                                 lon: stop.lon,
                                 distance_along: None,
@@ -1719,10 +1768,7 @@ pub fn App() -> Element {
     // content stays mounted underneath instead of popping out and back.
     let is_home = matches!(
         displayed,
-        Screen::Home
-            | Screen::Favourites
-            | Screen::MtrStation { .. }
-            | Screen::TramStop { .. }
+        Screen::Home | Screen::Favourites | Screen::MtrStation { .. } | Screen::TramStop { .. }
     );
     // A push leaving a Home-family screen keeps the overlay mounted under
     // the morphing page so the clip visibly grows out of the tapped element
@@ -1848,7 +1894,7 @@ if (window.__hkMeasurePill !== measurePill) {
         main {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
-            MapView { on_event: on_map_event }
+            MapView { on_event: on_map_event, lang: language() }
             match overlay_screen {
                 Screen::Home
                 | Screen::Favourites
@@ -1885,13 +1931,13 @@ if (window.__hkMeasurePill !== measurePill) {
                             div { class: "home-map-watermark",
                                 span { class: "osm-attrib", "© OpenStreetMap" }
                                 div { class: "home-wm-brand",
-                                    span { class: "home-mark", "港" }
-                                    strong { "港行" }
+                                    span { class: "home-mark", "{text(language(), Text::HomeMark)}" }
+                                    strong { "{text(language(), Text::BrandShort)}" }
                                 }
                             }
                             button {
                                 class: "home-locate",
-                                aria_label: "定位",
+                                aria_label: "{text(language(), Text::Locate)}",
                                 onclick: move |_| {
                                     haptic(Haptic::Medium);
                                     *LOCATE_RECENTER_UNTIL.write() =
@@ -1909,7 +1955,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                         toggle_home_mode(home_modes, HomeMode::Bus);
                                     },
                                     span { class: "mode-icon bus-mode", BusIcon {} }
-                                    span { "巴士" }
+                                    span { "{text(language(), Text::Bus)}" }
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Mtr) { "mode-chip selected mtr-filter" } else { "mode-chip mtr-filter" },
@@ -1918,7 +1964,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                         toggle_home_mode(home_modes, HomeMode::Mtr);
                                     },
                                     span { class: "mode-icon mtr-mode", MtrIcon {} }
-                                    span { "地鐵" }
+                                    span { "{text(language(), Text::Metro)}" }
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Minibus) { "mode-chip selected minibus-filter" } else { "mode-chip minibus-filter" },
@@ -1927,7 +1973,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                         toggle_home_mode(home_modes, HomeMode::Minibus);
                                     },
                                     span { class: "mode-icon minibus-mode", MinibusIcon {} }
-                                    span { "綠van" }
+                                    span { "{text(language(), Text::GreenVan)}" }
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Lrt) { "mode-chip selected lrt-filter" } else { "mode-chip lrt-filter" },
@@ -1936,7 +1982,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                         toggle_home_mode(home_modes, HomeMode::Lrt);
                                     },
                                     span { class: "mode-icon lrt-mode", LrtIcon {} }
-                                    span { "輕鐵" }
+                                    span { "{text(language(), Text::LightRail)}" }
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Tram) { "mode-chip selected tram-filter" } else { "mode-chip tram-filter" },
@@ -1945,7 +1991,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                         toggle_home_mode(home_modes, HomeMode::Tram);
                                     },
                                     span { class: "mode-icon tram-mode", TramIcon {} }
-                                    span { "電車" }
+                                    span { "{text(language(), Text::Tram)}" }
                                 }
                                 button {
                                     class: "mode-chip",
@@ -1956,7 +2002,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                     span { class: "mode-icon toilet-mode",
                                         AssetMaskIcon { src: asset!("/assets/icons/toilet.svg").to_string() }
                                     }
-                                    span { "廁所" }
+                                    span { "{text(language(), Text::Toilets)}" }
                                 }
                                 button {
                                     class: "mode-chip",
@@ -1967,7 +2013,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                     span { class: "mode-icon water-mode",
                                         AssetMaskIcon { src: asset!("/assets/icons/droplet.svg").to_string() }
                                     }
-                                    span { "水機" }
+                                    span { "{text(language(), Text::WaterPoints)}" }
                                 }
                             }
                             section {
@@ -1979,10 +2025,10 @@ if (window.__hkMeasurePill !== measurePill) {
                                 div { class: "nearby-list",
                                     if departures.is_empty() {
                                         div { class: "nearby-message",
-                                            span { "附近暫時未有班次" }
+                                            span { "{text(language(), Text::NoNearbyDepartures)}" }
                                             button {
                                                 onclick: move |_| nearby_retry.set(nearby_retry() + 1),
-                                                "重試"
+                                                "{text(language(), Text::Retry)}"
                                             }
                                         }
                                     }
@@ -2108,8 +2154,8 @@ if (window.__hkMeasurePill !== measurePill) {
                                                                     service_type: service_type.clone(),
                                                                     origin: page.stop_name.clone(),
                                                                     destination: page.destination.clone(),
-                                                                    origin_en: String::new(),
-                                                                    destination_en: String::new(),
+                                                                    origin_en: page.stop_name_en.clone(),
+                                                                    destination_en: page.destination_en.clone(),
                                                                     joint,
                                                                 });
                                                             selected_stop.set(None);
@@ -2162,8 +2208,8 @@ if (window.__hkMeasurePill !== measurePill) {
                                                                     service_type: String::new(),
                                                                     origin: page.stop_name.clone(),
                                                                     destination: page.destination.clone(),
-                                                                    origin_en: String::new(),
-                                                                    destination_en: String::new(),
+                                                                    origin_en: page.stop_name_en.clone(),
+                                                                    destination_en: page.destination_en.clone(),
                                                                     joint,
                                                                 });
                                                             selected_stop.set(None);
@@ -2205,6 +2251,8 @@ if (window.__hkMeasurePill !== measurePill) {
                                                                     route_seq: route_seq.clone(),
                                                                     origin: page.stop_name.clone(),
                                                                     destination: page.destination.clone(),
+                                                                    origin_en: page.stop_name_en.clone(),
+                                                                    destination_en: page.destination_en.clone(),
                                                                     description: String::new(),
                                                                     show_variant: false,
                                                                 });
@@ -2363,12 +2411,12 @@ if (window.__hkMeasurePill !== measurePill) {
                                                                 img {
                                                                     class: "nearby-mtr-mark",
                                                                     src: asset!("/assets/icons/tram.svg"),
-                                                                    alt: "電車"
+                                                                    alt: "{text(language(), Text::Tram)}"
                                                                 }
                                                                 span {
                                                                     class: "nearby-line-pill",
                                                                     style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                                                    span { "電車" }
+                                                                    span { "{text(language(), Text::Tram)}" }
                                                                 }
                                                             }
                                                         },
@@ -2377,9 +2425,9 @@ if (window.__hkMeasurePill !== measurePill) {
                                                                 div { class: "nearby-description",
                                                                     span { class: "nearby-destination",
                                                                         ArrivalArrowIcon {}
-                                                                        span { class: "nearby-destination-text", "{page.destination}" }
+                                                                        span { class: "nearby-destination-text", "{i18n::display_name(language(), &page.destination, &page.destination_en)}" }
                                                                     }
-                                                                    strong { "{page.stop_name}" }
+                                                                    strong { "{i18n::display_name(language(), &page.stop_name, &page.stop_name_en)}" }
                                                                 }
                                                                 div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
                                                                     if let Some(minutes) = page.minutes {
@@ -2414,7 +2462,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                                                             }
                                                                         }
                                                                         }
-                                                                        span { "分鐘" }
+                                                                        span { "{text(language(), Text::MinutesUnit)}" }
                                                                     } else {
                                                                         span { class: "nearby-no-eta", "—" }
                                                                     }
@@ -2440,7 +2488,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 if nearby_sheet_expanded() {
                                     button {
                                         class: "nearby-scroll-top",
-                                        aria_label: "返回頂部",
+                                        aria_label: "{text(language(), Text::BackToTop)}",
                                         onclick: move |_| {
                                             haptic(Haptic::Medium);
                                             let _ = document::eval("(() => { const sheet = document.querySelector('.nearby-sheet'); const overlay = document.querySelector('.home-overlay'); if (sheet && overlay) overlay.scrollTo({ top: Math.max(sheet.offsetTop - window.innerHeight * 0.17, 0), behavior: 'smooth' }); })()");
@@ -2455,7 +2503,7 @@ if (window.__hkMeasurePill !== measurePill) {
                             div { class: "home-actions",
                                 button {
                                     class: "round-action",
-                                    aria_label: "收藏",
+                                    aria_label: "{text(language(), Text::FavouriteAction)}",
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         push_navigation(screen, navigation_stack, Screen::Favourites);
@@ -2472,15 +2520,15 @@ if (window.__hkMeasurePill !== measurePill) {
                                     },
                                     SearchIcon {}
                                     span { class: "search-prompt",
-                                        "想"
-                                        SearchWord { live: search_mode.is_none() && !SEARCH_CLOSING() }
-                                        "？"
+                                        "{text(language(), Text::SearchPromptPrefix)}"
+                                        SearchWord { live: search_mode.is_none() && !SEARCH_CLOSING(), lang: language() }
+                                        "{text(language(), Text::SearchPromptSuffix)}"
                                     }
                                 }
                                 div { class: "quick-anchor",
                                     if quick_places_open() {
                                         div { class: "quick-places",
-                                            for (index, label) in ["屋企", "公司"].iter().enumerate() {
+                                            for (index, label) in [text(language(), Text::Home), text(language(), Text::Work)].into_iter().enumerate() {
                                                 {
                                                     let places = quick_places();
                                                     let saved = if index == 0 { places.0 } else { places.1 };
@@ -2505,13 +2553,13 @@ if (window.__hkMeasurePill !== measurePill) {
                                                                 },
                                                                 span { class: "quick-place-label", "{label}" }
                                                                 span { class: "quick-place-hint",
-                                                                    if has_saved { "撳去" } else { "以當前位置設定" }
+                                                                    if has_saved { "{text(language(), Text::QuickPlaceGo)}" } else { "{text(language(), Text::SetToCurrentLocation)}" }
                                                                 }
                                                             }
                                                             if has_saved {
                                                                 button {
                                                                     class: "quick-place-clear",
-                                                                    aria_label: "清除{label}",
+                                                                    aria_label: "{i18n::clear_place(language(), label)}",
                                                                     onclick: move |_| {
                                                                         haptic(Haptic::Soft);
                                                                         save_quick_place(quick_places, index, None);
@@ -2527,11 +2575,10 @@ if (window.__hkMeasurePill !== measurePill) {
                                     }
                                     button {
                                         class: "round-action home-add",
-                                        aria_label: "開場動畫設定",
+                                        aria_label: "{text(language(), Text::SplashAnimationSetting)}",
                                         onclick: move |_| {
                                             haptic(Haptic::Light);
-                                            document::eval(
-                                                r#"const cur = localStorage.getItem('hk-search-anim') || 'a';
+                                            let splash_script = r#"const cur = localStorage.getItem('hk-search-anim') || 'a';
 const next = cur === 'a' ? 'b' : 'a';
 localStorage.setItem('hk-search-anim', next);
 document.documentElement.dataset.searchAnim = next;
@@ -2544,12 +2591,17 @@ if (!t) {
   t.setAttribute('aria-live', 'polite');
   document.body.appendChild(t);
 }
-t.textContent = '開場動畫 ' + next.toUpperCase();
+t.textContent = '{splash_label} ' + next.toUpperCase();
 const gear = document.querySelector('.home-add');
-if (gear) gear.setAttribute('aria-label', '開場動畫設定，而家 ' + next.toUpperCase());
+if (gear) gear.setAttribute('aria-label', '{splash_aria} ' + next.toUpperCase());
 t.classList.remove('anim-toast-show');
 void t.offsetWidth;
-t.classList.add('anim-toast-show');"#,
+t.classList.add('anim-toast-show');"#;
+                                            let splash_label = text(language(), Text::SplashAnimationSetting);
+                                            document::eval(
+                                                &splash_script
+                                                    .replace("{splash_label}", splash_label)
+                                                    .replace("{splash_aria}", splash_label),
                                             );
                                         },
                                         AssetMaskIcon { src: asset!("/assets/icons/settings.svg").to_string() }
@@ -2647,11 +2699,11 @@ t.classList.add('anim-toast-show');"#,
                             header { class: "journey-header",
                                 button {
                                     class: "map-tool journey-back",
-                                    aria_label: "返回",
+                                    aria_label: "{text(language(), Text::Back)}",
                                     onclick: move |_| request_navigation_back(),
                                     BackIcon {}
                                 }
-                                div { class: "journey-od pick-title", "選擇目的地" }
+                                div { class: "journey-od pick-title", "{text(language(), Text::PickDestination)}" }
                             }
                             div { class: "pick-reticle", aria_hidden: true,
                                 svg { view_box: "0 0 24 32",
@@ -2666,17 +2718,17 @@ t.classList.add('anim-toast-show');"#,
                             }
                             div { class: "pick-bar",
                                 div { class: "pick-bar-text",
-                                    span { class: "pick-bar-label", "鄰近" }
+                                    span { class: "pick-bar-label", "{text(language(), Text::Nearby)}" }
                                     strong {
                                         if !ready {
-                                            "對準地圖中心揀位置"
+                                            "{text(language(), Text::AimMapCentre)}"
                                         } else if label.is_empty() {
-                                            "地圖所選位置"
+                                            "{text(language(), Text::MapPickedLocation)}"
                                         } else {
                                             "{label}"
                                         }
                                     }
-                                    span { class: "pick-bar-hint", "移動地圖，將圖釘對準目的地" }
+                                    span { class: "pick-bar-hint", "{text(language(), Text::MoveMapToPin)}" }
                                 }
                                 button {
                                     class: "pick-bar-go",
@@ -2703,7 +2755,7 @@ t.classList.add('anim-toast-show');"#,
                                             },
                                         );
                                     },
-                                    "規劃路線"
+                                    "{text(language(), Text::PlanRoute)}"
                                 }
                             }
                         }
@@ -2719,6 +2771,7 @@ t.classList.add('anim-toast-show');"#,
                         initial: request.clone(),
                         telemetry: nav_telemetry,
                         following: walk_nav_following,
+                        lang: language(),
                         on_close: move |_| {
                             stop_location_watch();
                             map::stop_navigation();
@@ -2735,6 +2788,7 @@ t.classList.add('anim-toast-show');"#,
                     origin,
                     destination,
                     dest_label,
+                    lang: language(),
                     under,
                     on_close: move |_| {
                         map::clear();
@@ -2757,6 +2811,7 @@ t.classList.add('anim-toast-show');"#,
                     key: "journey-detail-{option.itinerary.estimated_minutes}",
                     option,
                     dest_label,
+                    lang: language(),
                     under,
                     on_close: move |_| request_navigation_back(),
                     on_start_walk: move |request| {
@@ -2777,6 +2832,7 @@ t.classList.add('anim-toast-show');"#,
                     key: "mtr-{line}-{station}",
                     line,
                     station,
+                    lang: language(),
                     lines: mtr_lines(),
                     favourites,
                     on_close: move |_| request_navigation_back(),
@@ -2786,6 +2842,7 @@ t.classList.add('anim-toast-show');"#,
                 TramStopSheet {
                     key: "tram-{code}",
                     code,
+                    lang: language(),
                     on_close: move |_| request_navigation_back(),
                 }
             }
@@ -2797,6 +2854,7 @@ t.classList.add('anim-toast-show');"#,
                 SearchScreen {
                     key: "{search_key}",
                     mode: effective_search_mode.unwrap_or(SearchMode::All),
+                    lang: language(),
                     route_index: search_routes(),
                     gmb_detail_cache,
                     gmb_loading,
@@ -2863,7 +2921,7 @@ t.classList.add('anim-toast-show');"#,
                 }
             }
             if show_splash() {
-                Splash { fading: splash_fading() }
+                Splash { fading: splash_fading(), lang: language() }
             }
         }
     }
@@ -2882,8 +2940,9 @@ fn dismiss_splash(mut show_splash: Signal<bool>, mut splash_fading: Signal<bool>
 
 /// Short area name for the 鄰近 bar: stop names read "街道, 近地標" so the
 /// landmark tail is the friendlier label ("鳳德道, 近美德樓" -> "美德樓").
-fn area_label(name_tc: &str, name_en: &str) -> String {
-    let name = if name_tc.is_empty() { name_en } else { name_tc };
+fn area_label(lang: Lang, name_tc: &str, name_en: &str) -> String {
+    let picked = i18n::display_name(lang, name_tc, name_en);
+    let name: &str = &picked;
     let place = name
         .rsplit_once(", 近")
         .map(|(_, place)| place)
@@ -2899,10 +2958,7 @@ fn area_label(name_tc: &str, name_en: &str) -> String {
 fn is_home_family(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Home
-            | Screen::Favourites
-            | Screen::MtrStation { .. }
-            | Screen::TramStop { .. }
+        Screen::Home | Screen::Favourites | Screen::MtrStation { .. } | Screen::TramStop { .. }
     )
 }
 
@@ -3121,9 +3177,9 @@ fn handle_navigation_back(
             }
             Screen::WalkNavigation(_) => Some((".walk-nav", "data-closing")),
             Screen::PickDestination => Some((".destination-picker", "data-closing")),
-            Screen::MtrStation { .. }
-            | Screen::TramStop { .. }
-            | Screen::Favourites => Some((".sheet-backdrop", "data-closing")),
+            Screen::MtrStation { .. } | Screen::TramStop { .. } | Screen::Favourites => {
+                Some((".sheet-backdrop", "data-closing"))
+            }
             Screen::Toilets | Screen::Water => Some((".amenity-screen", "data-closing")),
             Screen::Home | Screen::Search(_) => None,
         };
@@ -3328,6 +3384,7 @@ fn row_boosted(row: &api::nearby::NearbyRow, boosted: &HashSet<store::ViewedRout
 #[component]
 fn SearchScreen(
     mode: SearchMode,
+    lang: Lang,
     route_index: Arc<[api::search::SearchRoute]>,
     gmb_detail_cache: Signal<GmbDetailCache>,
     gmb_loading: Signal<HashSet<GmbKey>>,
@@ -3406,9 +3463,9 @@ fn SearchScreen(
                 span { class: "search-morph-pill-label",
                     SearchIcon {}
                     span { class: "search-prompt",
-                        "想"
-                        SearchWord {}
-                        "？"
+                        "{text(lang, Text::SearchPromptPrefix)}"
+                        SearchWord { lang }
+                        "{text(lang, Text::SearchPromptSuffix)}"
                     }
                 }
             }
@@ -3416,7 +3473,7 @@ fn SearchScreen(
             header { class: "search-header",
                 button {
                     class: "back-button",
-                    aria_label: "返回",
+                    aria_label: "{text(lang, Text::Back)}",
                     onclick: move |_| on_close.call(()),
                     BackIcon {}
                 }
@@ -3424,7 +3481,7 @@ fn SearchScreen(
                     input {
                         id: "hk-route-query",
                         value: "{query}",
-                        placeholder: "揾路線或者地方...",
+                        placeholder: "{text(lang, Text::SearchRoutesOrPlaces)}",
                         readonly: !keyboard_enabled(),
                         onmousedown: move |event| {
                             if !keyboard_enabled() {
@@ -3461,14 +3518,14 @@ fn SearchScreen(
                             circle { cx: "12", cy: "9.5", r: "2.8", fill: "#fff" }
                         }
                         span { class: "map-destination-text",
-                            strong { "從地圖中選擇目的地" }
-                            span { "在地圖上揀選你想去嘅地方" }
+                            strong { "{text(lang, Text::PickDestinationOnMap)}" }
+                            span { "{text(lang, Text::PickDestinationOnMapHint)}" }
                         }
                         ChevronRightIcon {}
                     }
                 }
                 if !current.is_empty() && results.is_empty() && stop_results.read().is_empty() {
-                    div { class: "empty-results", "暫時未有符合路線" }
+                    div { class: "empty-results", "{text(lang, Text::NoMatchingRoutes)}" }
                 }
                 for entry in entries {
                         {
@@ -3483,12 +3540,17 @@ fn SearchScreen(
                                         route.service_type
                                     );
                                     let label = if route.joint {
-                                        "九巴 | 城巴"
+                                        format!(
+                                            "{} | {}",
+                                            text(lang, Text::Kmb),
+                                            text(lang, Text::Citybus)
+                                        )
                                     } else {
                                         match route.company {
-                                            BusCompany::Kmb => "九巴",
-                                            BusCompany::Ctb => "城巴",
+                                            BusCompany::Kmb => text(lang, Text::Kmb),
+                                            BusCompany::Ctb => text(lang, Text::Citybus),
                                         }
+                                        .to_owned()
                                     };
                                     let background = if route.joint {
                                         "linear-gradient(to bottom, rgba(255,255,255,0.16), rgba(0,0,0,0.22)), linear-gradient(to bottom right, #1E5CA8 49.5%, #EE171F 50.5%)"
@@ -3531,7 +3593,7 @@ fn SearchScreen(
                                         route.code
                                     );
                                     let (label, background) = if route.light_rail {
-                                        ("輕鐵".to_owned(), "linear-gradient(180deg, #CDA410, #B6930E)".to_owned())
+                                        (text(lang, Text::LightRail).to_owned(), "linear-gradient(180deg, #CDA410, #B6930E)".to_owned())
                                     } else {
                                         let colour = mtr::line_colour(&route.code);
                                         ("MTR".to_owned(), format!("linear-gradient(180deg, {colour}, {})", darken_hex(colour)))
@@ -3579,11 +3641,11 @@ fn SearchScreen(
                                                     direction: tram::Direction::Eastbound,
                                                 });
                                             },
-                                            span { class: "result-number", "電車" }
+                                            span { class: "result-number", "{text(lang, Text::Tram)}" }
                                             span { class: "result-detail",
-                                                strong { "電車" }
+                                                strong { "{text(lang, Text::Tram)}" }
                                                 span { class: "result-direction",
-                                                    "堅尼地城 ⇔ 筲箕灣"
+                                                    "{text(lang, Text::TramEndpoints)}"
                                                 }
                                             }
                                         }
@@ -3605,6 +3667,7 @@ fn SearchScreen(
                                         for (variant_index, options) in variant_rows.into_iter().enumerate() {
                                             GmbSearchRow {
                                                 key: "{summary.region}-{summary.route_code}-{variant_index}",
+                                                lang,
                                                 summary: summary.clone(),
                                                 options,
                                                 details: gmb_detail_cache,
@@ -3627,7 +3690,7 @@ fn SearchScreen(
                     button {
                         class: "gmb-retry",
                         onclick: move |_| shown += PAGE_SIZE,
-                        "顯示更多路線"
+                        "{text(lang, Text::ShowMoreRoutes)}"
                     }
                 }
                 if !current.is_empty() {
@@ -3635,7 +3698,7 @@ fn SearchScreen(
                         {
                             let lat = stop.coordinates.lat;
                             let lon = stop.coordinates.lon;
-                            let label = stop_label(*stop);
+                            let label = stop_label(*stop, lang);
                             rsx! {
                                 button {
                                     key: "place-{stop.id}",
@@ -3657,7 +3720,7 @@ fn SearchScreen(
                                     }
                                     span { class: "map-destination-text",
                                         strong { "{label}" }
-                                        span { "規劃去呢度嘅路線" }
+                                        span { "{text(lang, Text::PlanRouteHere)}" }
                                     }
                                     ChevronRightIcon {}
                                 }
@@ -3706,7 +3769,7 @@ fn SearchScreen(
                     }
                     button {
                         class: "keypad-special",
-                        aria_label: "使用鍵盤",
+                        aria_label: "{text(lang, Text::UseKeyboard)}",
                         onclick: move |_| {
                             keyboard_enabled.set(true);
                             document::eval(
@@ -3744,7 +3807,7 @@ if (window.visualViewport && !window.__hkImeWatch) {
                     }
                     button {
                         class: "keypad-special",
-                        aria_label: "刪除",
+                        aria_label: "{text(lang, Text::Delete)}",
                         onpointerdown: move |_| {
                             if let Some(task) = backspace_hold.write().take() {
                                 task.cancel();
@@ -3844,6 +3907,7 @@ fn invalid_key_feedback() {
 
 #[component]
 fn GmbSearchRow(
+    lang: Lang,
     summary: gmb::RouteSummary,
     options: Vec<GmbOption>,
     details: Signal<GmbDetailCache>,
@@ -3858,16 +3922,22 @@ fn GmbSearchRow(
     let direction = options.first().map_or_else(
         || {
             if detail_error {
-                "載入失敗・點擊重試".to_owned()
+                text(lang, Text::LoadFailedRetry).to_owned()
             } else {
-                "載入路線…".to_owned()
+                text(lang, Text::LoadingRoute).to_owned()
             }
         },
-        |choice| format!("{} ⇔ {}", choice.origin, choice.destination),
+        |choice| {
+            format!(
+                "{} ⇔ {}",
+                i18n::display_name(lang, &choice.origin, &choice.origin_en),
+                i18n::display_name(lang, &choice.destination, &choice.destination_en)
+            )
+        },
     );
     let selection = options.first().cloned();
     let alternatives = options.clone();
-    let region_label = region_name(&summary.region);
+    let region_label = region_name(&summary.region, lang);
     let visible_id = format!("gmb-visible-{}|{}", summary.region, summary.route_code);
 
     rsx! {
@@ -3892,7 +3962,7 @@ fn GmbSearchRow(
             span { class: "result-number", "{summary.route_code}" }
             span { class: "result-detail",
                 span { class: "result-operator",
-                    strong { "綠van" }
+                    strong { "{text(lang, Text::GreenVan)}" }
                     span { class: "result-region", "{region_label}" }
                 }
                 span {
@@ -4254,7 +4324,7 @@ fn RouteDetail(
             let result = match bundled_route_stops(&route) {
                 Some(stops) => Ok(stops),
                 None => match load_route_stops(&route).await {
-                    Ok(stops) if stops.is_empty() => Err("暫時未有路線站點".to_owned()),
+                    Ok(stops) if stops.is_empty() => Err(text(lang, Text::NoRouteStops).to_owned()),
                     result => result,
                 },
             };
@@ -4264,6 +4334,7 @@ fn RouteDetail(
                         .as_deref()
                         .filter(|id| stops.iter().any(|stop| stop.id == *id))
                         .map(str::to_owned)
+                        .or_else(|| nearest_stop_id(stops, location).map(str::to_owned))
                         .or_else(|| stops.first().map(|stop| stop.id.clone())),
                 );
             }
@@ -4294,7 +4365,7 @@ fn RouteDetail(
                     .filter_map(|stop| {
                         Some(super::map::MapStop {
                             id: stop.id.clone(),
-                            name: stop.name(lang).to_owned(),
+                            name: stop.name(lang).into_owned(),
                             lat: stop.lat?,
                             lon: stop.lon?,
                             distance_along: None,
@@ -4487,7 +4558,8 @@ fn RouteDetail(
                     {
                         stops.extend(partner.map(|(_, stop)| super::map::MapStop {
                             id: stop.id.clone(),
-                            name: stop.name_tc.clone(),
+                            name:
+                                i18n::display_name(lang, &stop.name_tc, &stop.name_en).into_owned(),
                             lat: stop.lat,
                             lon: stop.lon,
                             distance_along: None,
@@ -4621,7 +4693,7 @@ fn RouteDetail(
             let refresh_etas = async {
                 let interval = Duration::from_secs(30);
                 loop {
-                    match fetch_route_etas(&route, &stop).await {
+                    match fetch_route_etas(&route, &stop, lang).await {
                         Ok(rows) => {
                             eta_rows.set(Some(Ok(rows)));
                             Delay::new(interval).await;
@@ -4698,7 +4770,7 @@ fn RouteDetail(
     rsx! {
         button {
             class: "map-tool close",
-            aria_label: "關閉",
+            aria_label: "{text(lang, Text::Close)}",
             onclick: move |_| {
                 if let Some(task) = refresh_task.write().take() {
                     task.cancel();
@@ -4714,7 +4786,7 @@ fn RouteDetail(
         div { class: "route-map-tools",
             button {
                 class: if is_favourite { "map-tool saved" } else { "map-tool" },
-                aria_label: "收藏此站",
+                aria_label: "{text(lang, Text::SaveThisStop)}",
                 disabled: favorite_candidate.is_none(),
                 onclick: move |_| {
                     if let Some(candidate) = favorite_candidate.clone() {
@@ -4725,7 +4797,7 @@ fn RouteDetail(
             }
             button {
                 class: "map-tool locate",
-                aria_label: "重新定位",
+                aria_label: "{text(lang, Text::Relocate)}",
                 onclick: move |_| {
                     haptic(Haptic::Medium);
                     *LOCATE_RECENTER_UNTIL.write() =
@@ -4776,7 +4848,7 @@ fn RouteDetail(
                     } else {
                         format!("color: {};", route.colour())
                     },
-                    "{route.route()}"
+                    "{route.route_display(lang)}"
                 }
             }
             if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
@@ -4791,7 +4863,7 @@ fn RouteDetail(
                     if source_menu_open() {
                         div { class: "live-source-menu", role: "listbox",
                             for (value, label) in [
-                                (None, "自動"),
+                                (None, text(lang, Text::AutoSource)),
                                 (Some(LiveSource::Wheels), "Wheels"),
                                 (Some(LiveSource::Eta), "ETA"),
                             ] {
@@ -4826,7 +4898,7 @@ fn RouteDetail(
                         },
                         span {
                             class: "live-source-value",
-                            "{live_source_label()}"
+                            "{live_source_label(lang)}"
                         }
                         span { class: "live-source-caret" }
                     }
@@ -4848,10 +4920,10 @@ fn RouteDetail(
                                     div { class: "wrc-card",
                                         div { class: "wrc-head",
                                             DirectionArrowIcon { up: true }
-                                            span { {i18n::destination(lang, target.destination())} }
+                                            span { {i18n::destination(lang, target.destination(lang).as_ref())} }
                                         }
                                         div { class: "wrc-station",
-                                            "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(\"選擇上車站\")}"
+                                            "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
                                         }
                                     }
                                 }
@@ -4861,10 +4933,10 @@ fn RouteDetail(
                             div { class: "wrc-card",
                                 div { class: "wrc-head",
                                     DirectionArrowIcon { up: true }
-                                    span { {i18n::destination(lang, route.destination())} }
+                                    span { {i18n::destination(lang, route.destination(lang).as_ref())} }
                                 }
                                 div { class: "wrc-station",
-                                    "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(\"選擇上車站\")}"
+                                    "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
                                 }
                                 match eta_data {
                                     Some(Ok(ref rows)) if rows.iter().any(|eta| eta.minutes.is_some()) => rsx! {
@@ -4883,9 +4955,9 @@ fn RouteDetail(
                                                     if let Some(agency) = eta.agency {
                                                         span { class: "wrc-eta-agency",
                                                             {match agency {
-                                                                "KMB" => "九巴",
-                                                                "CTB" => "城巴",
-                                                                "LWB" => "龍運",
+                                                                "KMB" => text(lang, Text::Kmb),
+                                                                "CTB" => text(lang, Text::Citybus),
+                                                                "LWB" => text(lang, Text::LongWin),
                                                                 other => other,
                                                             }}
                                                         }
@@ -4923,9 +4995,9 @@ fn RouteDetail(
                                     div { class: "wrc-card",
                                         div { class: "wrc-head",
                                             DirectionArrowIcon { up: true }
-                                            span { {i18n::destination(lang, target.destination())} }
+                                            span { {i18n::destination(lang, target.destination(lang).as_ref())} }
                                         }
-                                        div { class: "wrc-station", "往 {target.destination()}" }
+                                        div { class: "wrc-station", "{i18n::destination(lang, target.destination(lang).as_ref())}" }
                                     }
                                 }
                             }
@@ -4947,7 +5019,7 @@ fn RouteDetail(
                                 on_swap.call(swap_target.clone());
                             },
                             DirectionSwapIcon {}
-                            span { "對頭線" }
+                            span { "{text(lang, Text::OppositeDirection)}" }
                         }
                         div { class: "route-direction-dots", aria_hidden: true,
                             span { class: if active_page_index == 0 { "active" } else { "" } }
@@ -4993,7 +5065,7 @@ fn RouteDetail(
                                                 haptic(Haptic::Light);
                                                 on_swap.call(selection.clone());
                                             },
-                                            "{alternative.description} · 往{alternative.destination}"
+                                            "{i18n::gmb_alternative(lang, &alternative.description, &alternative.destination)}"
                                         }
                                     }
                                 }
@@ -5048,10 +5120,10 @@ fn RouteDetail(
                         Some(Err(ref error)) => rsx! {
                             div { class: "empty-results",
                                 "{error}"
-                                button { class: "gmb-retry", onclick: move |_| retry_stops += 1, "重試" }
+                                button { class: "gmb-retry", onclick: move |_| retry_stops += 1, "{text(lang, Text::Retry)}" }
                             }
                         },
-                        None => rsx! { div { class: "search-loading", "載入路線…" } },
+                        None => rsx! { div { class: "search-loading", "{text(lang, Text::LoadingRoute)}" } },
                     }
                 }
             }
@@ -5386,6 +5458,7 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
 async fn fetch_route_etas(
     route: &RouteSelection,
     stop: &RouteStop,
+    lang: Lang,
 ) -> Result<Vec<EtaDisplay>, String> {
     match route {
         RouteSelection::Bus(route) if route.company == BusCompany::Kmb => {
@@ -5396,7 +5469,7 @@ async fn fetch_route_etas(
                     api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                         .into_iter()
                         .take(3)
-                        .map(|eta| eta_display(eta.eta.as_deref()))
+                        .map(|eta| eta_display(eta.eta.as_deref(), lang))
                         .collect(),
                 );
             }
@@ -5405,7 +5478,7 @@ async fn fetch_route_etas(
                     .into_iter()
                     .map(|eta| EtaDisplay {
                         agency: Some("KMB"),
-                        ..eta_display(eta.eta.as_deref())
+                        ..eta_display(eta.eta.as_deref(), lang)
                     })
                     .collect();
             if let Some(ctb_direction) = joint_ctb_direction(route) {
@@ -5439,7 +5512,7 @@ async fn fetch_route_etas(
                             .into_iter()
                             .map(|eta| EtaDisplay {
                                 agency: Some("CTB"),
-                                ..eta_display(eta.eta.as_deref())
+                                ..eta_display(eta.eta.as_deref(), lang)
                             }),
                         );
                     }
@@ -5458,7 +5531,7 @@ async fn fetch_route_etas(
                     api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                         .into_iter()
                         .take(3)
-                        .map(|eta| eta_display(eta.eta.as_deref()))
+                        .map(|eta| eta_display(eta.eta.as_deref(), lang))
                         .collect(),
                 );
             }
@@ -5467,7 +5540,7 @@ async fn fetch_route_etas(
                     .into_iter()
                     .map(|eta| EtaDisplay {
                         agency: Some("CTB"),
-                        ..eta_display(eta.eta.as_deref())
+                        ..eta_display(eta.eta.as_deref(), lang)
                     })
                     .collect();
             // Joint counterpart is KMB — resolve the matching KMB stop by
@@ -5499,7 +5572,7 @@ async fn fetch_route_etas(
                             .into_iter()
                             .map(|eta| EtaDisplay {
                                 agency: Some("KMB"),
-                                ..eta_display(eta.eta.as_deref())
+                                ..eta_display(eta.eta.as_deref(), lang)
                             }),
                         );
                     }
@@ -5515,7 +5588,7 @@ async fn fetch_route_etas(
             Ok(etas
                 .into_iter()
                 .take(3)
-                .map(|eta| eta_display(eta.eta.as_deref()))
+                .map(|eta| eta_display(eta.eta.as_deref(), lang))
                 .collect())
         }
         RouteSelection::Rail {
@@ -5625,11 +5698,11 @@ fn joint_counterpart(route: &BusRoute) -> Option<(&'static str, &'static str)> {
     Some((other, if direction == "I" { "I" } else { "O" }))
 }
 
-fn eta_display(value: Option<&str>) -> EtaDisplay {
+fn eta_display(value: Option<&str>, lang: Lang) -> EtaDisplay {
     let minutes = value.and_then(|value| api::minutes_until(Some(value)));
     let label = minutes
         .map(format_route_minutes)
-        .unwrap_or_else(|| "暫時未有資料".to_owned());
+        .unwrap_or_else(|| text(lang, Text::NoData).to_owned());
     EtaDisplay {
         label,
         clock: clock_time(value),
@@ -5665,6 +5738,7 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
             service_type: route.service_type.clone(),
             stop_id: stop.id.clone(),
             stop_name: stop.name_tc.clone(),
+            stop_name_en: stop.name_en.clone(),
         }),
         RouteSelection::Gmb { choice, .. } => Some(Favourite::Minibus {
             route_id: choice.route_id.clone(),
@@ -5673,6 +5747,7 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
             stop_seq: stop.sequence.clone(),
             stop_id: stop.id.clone(),
             stop_name: stop.name_tc.clone(),
+            stop_name_en: stop.name_en.clone(),
         }),
         RouteSelection::Rail {
             code,
@@ -5687,6 +5762,7 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
                 Some(Favourite::Lrt {
                     station_id: stop.id.clone(),
                     station_name: stop.name_tc.clone(),
+                    station_name_en: stop.name_en.clone(),
                     route: None,
                     direction: None,
                 })
@@ -5695,6 +5771,7 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
                     line: code.clone(),
                     station: stop.id.clone(),
                     station_name: stop.name_tc.clone(),
+                    station_name_en: stop.name_en.clone(),
                     direction: Some(*direction),
                 })
             }
@@ -5749,12 +5826,12 @@ fn clock_from_minutes(minutes: i64) -> String {
         .to_string()
 }
 
-fn region_name(region: &str) -> &'static str {
+fn region_name(region: &str, lang: Lang) -> &'static str {
     match region {
-        "HKI" => "港島",
-        "KLN" => "九龍",
-        "NT" => "新界",
-        _ => "香港",
+        "HKI" => text(lang, Text::HongKongIsland),
+        "KLN" => text(lang, Text::Kowloon),
+        "NT" => text(lang, Text::NewTerritories),
+        _ => text(lang, Text::HongKong),
     }
 }
 
@@ -5762,6 +5839,7 @@ fn region_name(region: &str) -> &'static str {
 fn MtrStationSheet(
     line: String,
     station: String,
+    lang: Lang,
     lines: Vec<mtr::Line>,
     favourites: Signal<Vec<Favourite>>,
     on_close: EventHandler<()>,
@@ -5795,13 +5873,18 @@ fn MtrStationSheet(
             .iter()
             .find(|station_data| station_data.code == station)
     });
-    let station_name = station_data
+    let station_name_zh = station_data
         .map(|station_data| station_data.chinese.clone())
         .unwrap_or_else(|| station.clone());
+    let station_name_en = station_data
+        .map(|station_data| station_data.english.clone())
+        .unwrap_or_else(|| station.clone());
+    let station_name = i18n::display_name(lang, &station_name_zh, &station_name_en).into_owned();
     let favourite = Favourite::Mtr {
         line: line.clone(),
         station: station.clone(),
-        station_name: station_name.clone(),
+        station_name: station_name_zh.clone(),
+        station_name_en: station_name_en.clone(),
         direction: None,
     };
     let is_favourite = store::contains(&favourites(), &favourite);
@@ -5821,7 +5904,7 @@ fn MtrStationSheet(
                                     key: "{station_line.code}",
                                     class: "line-badge",
                                     style: "background-color: {station_line.colour}; background-image: linear-gradient(180deg, {station_line.colour} 0%, {darken_hex(&station_line.colour)} 100%);",
-                                    "{station_line.name}"
+                                    "{rail_data::mtr_line(&station_line.code).map(|line| i18n::display_name(lang, line.name_zh, line.name_en)).unwrap_or_else(|| Cow::Borrowed(station_line.name.as_str()))}"
                                 }
                             }
                         }
@@ -5833,13 +5916,13 @@ fn MtrStationSheet(
                     div { class: "station-sheet-actions",
                         button {
                             class: if is_favourite { "sheet-icon saved" } else { "sheet-icon" },
-                            aria_label: "收藏車站",
+                            aria_label: "{text(lang, Text::SaveStation)}",
                             onclick: move |_| toggle_favourite(favourites, favourite.clone()),
                             BookmarkIcon {}
                         }
                         button {
                             class: "sheet-icon close",
-                            aria_label: "關閉",
+                            aria_label: "{text(lang, Text::Close)}",
                             onclick: move |_| on_close.call(()),
                             CloseIcon {}
                         }
@@ -5848,30 +5931,30 @@ fn MtrStationSheet(
                 div { class: "mtr-directions",
                     match schedule_data {
                         Some(Ok(ref current)) => rsx! {
-                            for (direction, trains) in [("上行", &current.up), ("下行", &current.down)] {
+                            for (direction, trains) in [(text(lang, Text::Upbound), &current.up), (text(lang, Text::Downbound), &current.down)] {
                                 if !trains.is_empty() {
                                     section { class: "mtr-direction",
                                         h3 {
-                                            DirectionArrowIcon { up: direction == "上行" }
+                                            DirectionArrowIcon { up: direction == text(lang, Text::Upbound) }
                                             "{direction}"
                                         }
                                         for train in trains.iter().take(3) {
                                             div {
                                                 class: "train-card",
                                                 style: "--line-color: {station_line_colour};",
-                                                div { class: "train-icon", DirectionArrowIcon { up: direction == "上行" } }
+                                                div { class: "train-icon", DirectionArrowIcon { up: direction == text(lang, Text::Upbound) } }
                                                 div { class: "train-name",
-                                                    "{mtr_station_name(&lines, &train.dest)}"
-                                                    small { "月台 {train.plat}" }
+                                                    "{mtr_station_name(&lines, &train.dest, lang)}"
+                                                    small { "{i18n::platform(lang, &train.plat)}" }
                                                 }
                                                 div { class: "train-eta",
                                                     match train.minutes() {
                                                         Some(minutes) => rsx! {
                                                             strong { "{format_route_minutes(minutes)}" }
-                                                            span { "分鐘" }
+                                                            span { "{text(lang, Text::MinutesUnit)}" }
                                                             LiveEtaIcon {}
                                                         },
-                                                        None => rsx! { span { class: "train-eta-empty", "未有資料" } },
+                                                        None => rsx! { span { class: "train-eta-empty", "{text(lang, Text::NoArrivalData)}" } },
                                                     }
                                                 }
                                             }
@@ -5881,7 +5964,7 @@ fn MtrStationSheet(
                             }
                         },
                         Some(Err(ref error)) => rsx! { div { class: "sheet-message", "{error}" } },
-                        None => rsx! { div { class: "sheet-message", "載入班次…" } },
+                        None => rsx! { div { class: "sheet-message", "{text(lang, Text::LoadingDepartures)}" } },
                     }
                 }
             }
@@ -5915,7 +5998,10 @@ async fn light_rail_open_target(station_id: &str, stop_id: u32) -> Option<(Strin
                 else {
                     continue;
                 };
-                if best.as_ref().is_none_or(|(_, _, soonest)| minutes < *soonest) {
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, _, soonest)| minutes < *soonest)
+                {
                     best = Some((entry.route_no.clone(), direction, minutes));
                 }
             }
@@ -5939,8 +6025,7 @@ fn light_rail_direction(code: &str, stop_id: u32) -> u8 {
                 .directions
                 .iter()
                 .find(|direction| {
-                    direction.stops.contains(&stop_id)
-                        && direction.stops.last() != Some(&stop_id)
+                    direction.stops.contains(&stop_id) && direction.stops.last() != Some(&stop_id)
                 })
                 .or_else(|| {
                     route
@@ -5954,12 +6039,12 @@ fn light_rail_direction(code: &str, stop_id: u32) -> u8 {
         .unwrap_or(1)
 }
 
-fn mtr_station_name(lines: &[mtr::Line], code: &str) -> String {
+fn mtr_station_name(lines: &[mtr::Line], code: &str, lang: Lang) -> String {
     lines
         .iter()
         .flat_map(|line| &line.stations)
         .find(|station| station.code == code)
-        .map(|station| station.chinese.clone())
+        .map(|station| i18n::display_name(lang, &station.chinese, &station.english).into_owned())
         .unwrap_or_else(|| code.to_owned())
 }
 
@@ -6067,7 +6152,7 @@ fn FavouritesSheet(
                     div { class: "favourites-list",
                         for (index, item) in items.iter().enumerate() {
                             {
-                                let key = serde_json::to_string(&item).unwrap_or_else(|_| item.title());
+                                let key = serde_json::to_string(&item).unwrap_or_else(|_| item.title(lang));
                                 rsx! {
                                     FavouriteCard {
                                         key: "{key}",
@@ -6092,10 +6177,10 @@ fn FavouritesSheet(
 
 #[component]
 fn FavouriteCardBody(item: Favourite, lang: Lang) -> Element {
-    let badge = favourite_badge(&item);
+    let badge = favourite_badge(&item, lang);
     let colour = favourite_colour(&item);
     let colour_dark = darken_hex(colour);
-    let name = favourite_stop_name(&item);
+    let name = favourite_stop_name(&item, lang);
     rsx! {
         match &item {
             Favourite::Mtr { line, .. } => rsx! {
@@ -6173,7 +6258,7 @@ fn FavouriteCard(
             etas.set(favourite_etas(&item).await);
         })));
     }));
-    let title = item.title();
+    let title = item.title(lang);
     let dragging = drag().is_some_and(|state| state.current == index);
     if editing {
         rsx! {
@@ -6252,12 +6337,12 @@ fn FavouriteCard(
     }
 }
 
-fn favourite_badge(item: &Favourite) -> String {
+fn favourite_badge(item: &Favourite, lang: Lang) -> String {
     match item {
         Favourite::Bus { route, .. } => route.clone(),
         Favourite::Minibus { route_code, .. } => route_code.clone(),
         Favourite::Mtr { line, .. } => line.clone(),
-        Favourite::Lrt { .. } => "輕鐵".to_owned(),
+        Favourite::Lrt { .. } => text(lang, Text::LightRail).to_owned(),
     }
 }
 
@@ -6273,14 +6358,32 @@ fn favourite_colour(item: &Favourite) -> &'static str {
     }
 }
 
-fn favourite_stop_name(item: &Favourite) -> String {
+fn favourite_stop_name(item: &Favourite, lang: Lang) -> String {
     match item {
         Favourite::Bus {
-            route, stop_name, ..
-        } => format!("{route} · {stop_name}"),
-        Favourite::Minibus { stop_name, .. } => stop_name.clone(),
-        Favourite::Mtr { station_name, .. } => station_name.clone(),
-        Favourite::Lrt { station_name, .. } => station_name.clone(),
+            route,
+            stop_name,
+            stop_name_en,
+            ..
+        } => format!(
+            "{route} · {}",
+            i18n::display_name(lang, stop_name, stop_name_en)
+        ),
+        Favourite::Minibus {
+            stop_name,
+            stop_name_en,
+            ..
+        } => i18n::display_name(lang, stop_name, stop_name_en).into_owned(),
+        Favourite::Mtr {
+            station_name,
+            station_name_en,
+            ..
+        }
+        | Favourite::Lrt {
+            station_name,
+            station_name_en,
+            ..
+        } => i18n::display_name(lang, station_name, station_name_en).into_owned(),
     }
 }
 
@@ -6481,6 +6584,7 @@ fn open_favourite(
             service_type,
             stop_id,
             stop_name,
+            stop_name_en,
         } => {
             let company = if company == "KMB" {
                 BusCompany::Kmb
@@ -6511,8 +6615,12 @@ fn open_favourite(
                         destination: catalog::direction_destination(operator, &route, &direction)
                             .unwrap_or_default()
                             .to_owned(),
-                        origin_en: String::new(),
-                        destination_en: String::new(),
+                        origin_en: stop_name_en.clone(),
+                        destination_en: catalog::direction_destination_en(
+                            operator, &route, &direction,
+                        )
+                        .unwrap_or_default()
+                        .to_owned(),
                         joint: false,
                     }
                 });
@@ -6525,6 +6633,7 @@ fn open_favourite(
             route_seq,
             stop_id,
             stop_name,
+            stop_name_en,
             ..
         } => {
             // Saved favourites carry no region: find the region whose bundled
@@ -6565,6 +6674,8 @@ fn open_favourite(
                     route_seq,
                     origin: stop_name.clone(),
                     destination: String::new(),
+                    origin_en: stop_name_en.clone(),
+                    destination_en: String::new(),
                     description: String::new(),
                     show_variant: false,
                 });
@@ -6819,6 +6930,7 @@ fn JourneyScreen(
     origin: api::journey::Coordinates,
     destination: api::journey::Coordinates,
     dest_label: Option<String>,
+    lang: Lang,
     /// Mounted beneath the page it pushed (detail/walk nav): hidden but
     /// kept alive so coming back is a reveal, not a remount.
     under: bool,
@@ -6852,7 +6964,7 @@ fn JourneyScreen(
                 id: "journey-origin".to_owned(),
                 kind: "stop".to_owned(),
                 colour: "#16834c".to_owned(),
-                label: "起點".to_owned(),
+                label: text(lang, Text::Origin).to_owned(),
                 lat: origin.lat,
                 lon: origin.lon,
                 lines: Vec::new(),
@@ -6861,7 +6973,7 @@ fn JourneyScreen(
                 id: "journey-dest".to_owned(),
                 kind: "stop".to_owned(),
                 colour: "#e73337".to_owned(),
-                label: "終點".to_owned(),
+                label: text(lang, Text::EndPoint).to_owned(),
                 lat: destination.lat,
                 lon: destination.lon,
                 lines: Vec::new(),
@@ -6873,8 +6985,8 @@ fn JourneyScreen(
     let dest_text = dest_label.unwrap_or_else(|| {
         api::journey::nearest_stops(destination, 400.0, 1)
             .first()
-            .map(|(stop, _)| area_label(&stop.name_tc, &stop.name_en))
-            .unwrap_or_else(|| "目的地".to_owned())
+            .map(|(stop, _)| area_label(lang, &stop.name_tc, &stop.name_en))
+            .unwrap_or_else(|| text(lang, Text::Destination).to_owned())
     });
     let options_guard = options.read();
     let list: &[api::journey::JourneyOption] =
@@ -6889,14 +7001,14 @@ fn JourneyScreen(
             class: if under { "journey-header nav-under" } else { "journey-header" },
             button {
                 class: "map-tool journey-back",
-                aria_label: "返回",
+                aria_label: "{text(lang, Text::Back)}",
                 onclick: move |_| on_close.call(()),
                 BackIcon {}
             }
             div { class: "journey-od",
                 div { class: "journey-od-row",
                     span { class: "journey-od-dot origin" }
-                    span { "現時位置" }
+                    span { "{text(lang, Text::CurrentLocation)}" }
                 }
                 div { class: "journey-od-row",
                     span { class: "journey-od-dot dest" }
@@ -6910,14 +7022,14 @@ fn JourneyScreen(
             section {
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
                 div { class: "journey-sheet-grip" }
-                div { class: "journey-sheet-heading", "路線選擇" }
+                div { class: "journey-sheet-heading", "{text(lang, Text::RouteOptions)}" }
                 div { class: "journey-results",
                     if loading {
-                        div { class: "journey-message", "規劃緊路線…" }
+                        div { class: "journey-message", "{text(lang, Text::PlanningRoute)}" }
                     } else if list.is_empty() {
                         div { class: "journey-message",
-                            "搵唔到公共交通路線"
-                            span { class: "journey-message-sub", "試下將目的地移近啲車站" }
+                            "{text(lang, Text::NoTransitRoute)}"
+                            span { class: "journey-message-sub", "{text(lang, Text::MoveDestinationCloser)}" }
                         }
                     } else {
                         for (family_index, members) in families.iter().enumerate() {
@@ -6947,15 +7059,15 @@ fn JourneyScreen(
                                             div { class: "journey-card-head",
                                                 span { class: "journey-time",
                                                     "{best.adjusted_minutes:.0}"
-                                                    span { class: "journey-time-unit", "分鐘" }
+                                                    span { class: "journey-time-unit", "{text(lang, Text::MinutesUnit)}" }
                                                 }
                                                 span { class: "journey-meta",
                                                     if rides == 0 {
-                                                        "步行"
+                                                        "{text(lang, Text::Walk)}"
                                                     } else if rides > 1 {
-                                                        "轉乘 {rides - 1} 次"
+                                                        "{i18n::transfers(lang, rides - 1)}"
                                                     } else {
-                                                        "一程過"
+                                                        "{text(lang, Text::Direct)}"
                                                     }
                                                 }
                                             }
@@ -6974,7 +7086,7 @@ fn JourneyScreen(
                                                                     key: "leg-{leg_index}",
                                                                     class: "journey-leg walk",
                                                                     AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
-                                                                    span { "步行 {minutes:.0} 分鐘" }
+                                                                    span { "{i18n::walk_minutes(lang, minutes)}" }
                                                                 }
                                                             }
                                                         }
@@ -7025,9 +7137,9 @@ fn JourneyScreen(
                                                     });
                                                 },
                                                 if family_open {
-                                                    "收合"
+                                                    "{text(lang, Text::Collapse)}"
                                                 } else {
-                                                    "同類 {members.len()} 個選擇"
+                                                    "{i18n::similar_options(lang, members.len())}"
                                                 }
                                                 ChevronRightIcon {}
                                             }
@@ -7048,7 +7160,7 @@ fn JourneyScreen(
                                                             },
                                                             span { class: "journey-time small",
                                                                 "{option.adjusted_minutes:.0}"
-                                                                span { class: "journey-time-unit", "分鐘" }
+                                                                span { class: "journey-time-unit", "{text(lang, Text::MinutesUnit)}" }
                                                             }
                                                             span { class: "journey-sibling-routes",
                                                                 for (leg_index, leg) in option.itinerary.legs.iter().enumerate() {
@@ -7085,7 +7197,7 @@ fn JourneyScreen(
                                                             on_detail
                                                                 .call((option.clone(), dest_text.clone()));
                                                         },
-                                                        "路線詳情"
+                                                        "{text(lang, Text::RouteDetails)}"
                                                         ChevronRightIcon {}
                                                     }
                                                 }
@@ -7110,12 +7222,8 @@ fn JourneyScreen(
     }
 }
 
-fn stop_label(stop: &api::journey::Stop) -> String {
-    if stop.name_tc.is_empty() {
-        stop.name_en.clone()
-    } else {
-        stop.name_tc.clone()
-    }
+fn stop_label(stop: &api::journey::Stop, lang: Lang) -> String {
+    i18n::display_name(lang, &stop.name_tc, &stop.name_en).into_owned()
 }
 
 /// PedRoute splits a walk at barriers into disconnected parts; navigation
@@ -7137,6 +7245,7 @@ fn walk_nav_path(parts: &[Vec<api::journey::Coordinates>]) -> Vec<api::journey::
 /// Where a walk leg is heading: the journey's own destination for the last
 /// walk, the boarding stop when a ride follows, else the nearest stop.
 fn walk_leg_label(
+    lang: Lang,
     option: &api::journey::JourneyOption,
     leg_index: usize,
     to: api::journey::Coordinates,
@@ -7153,12 +7262,12 @@ fn walk_leg_label(
     if let Some(api::journey::Leg::Ride { boarding_stop, .. }) =
         option.itinerary.legs.get(leg_index + 1)
     {
-        return stop_label(boarding_stop);
+        return stop_label(boarding_stop, lang);
     }
     api::journey::nearest_stops(to, 150.0, 1)
         .first()
-        .map(|(stop, _)| stop_label(stop))
-        .unwrap_or_else(|| "目的地".to_owned())
+        .map(|(stop, _)| stop_label(stop, lang))
+        .unwrap_or_else(|| text(lang, Text::Destination).to_owned())
 }
 
 /// Full leg-by-leg breakdown of one journey option: PedRoute walk times and
@@ -7171,6 +7280,7 @@ fn JourneyDetailScreen(
     /// Mounted beneath walk navigation: hidden but kept alive so coming
     /// back is a reveal, not a remount.
     under: bool,
+    lang: Lang,
     on_close: EventHandler<()>,
     on_start_walk: EventHandler<WalkNavRequest>,
 ) -> Element {
@@ -7191,7 +7301,7 @@ fn JourneyDetailScreen(
             class: if under { "journey-header nav-under" } else { "journey-header" },
             button {
                 class: "map-tool journey-back",
-                aria_label: "返回",
+                aria_label: "{text(lang, Text::Back)}",
                 onclick: move |_| on_close.call(()),
                 BackIcon {}
             }
@@ -7207,10 +7317,10 @@ fn JourneyDetailScreen(
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
                 div { class: "journey-sheet-grip" }
                 div { class: "journey-sheet-heading",
-                    "路線詳情"
+                    "{text(lang, Text::RouteDetails)}"
                     span { class: "journey-time",
                         "{option.adjusted_minutes:.0}"
-                        span { class: "journey-time-unit", "分鐘" }
+                        span { class: "journey-time-unit", "{text(lang, Text::MinutesUnit)}" }
                     }
                 }
                 div { class: "journey-results",
@@ -7235,6 +7345,7 @@ fn JourneyDetailScreen(
                                     .filter(|path| path.len() >= 2);
                                 let request = walk_path.map(|path| WalkNavRequest {
                                     dest_label: walk_leg_label(
+                                        lang,
                                         &option,
                                         leg_index,
                                         *to,
@@ -7257,15 +7368,15 @@ fn JourneyDetailScreen(
                                             AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
                                         }
                                         div { class: "journey-detail-body",
-                                            strong { "步行 {minutes:.0} 分鐘" }
+                                            strong { "{i18n::walk_minutes(lang, minutes)}" }
                                             if let Some(metres) = adjust.walk_metres {
                                                 span { class: "journey-detail-sub",
-                                                    "{metres:.0} 米 · 行人路線圖"
+                                                    "{i18n::walk_map_distance(lang, metres)}"
                                                 }
                                             }
                                             if adjust.walk_path.is_none() {
                                                 span { class: "journey-detail-sub",
-                                                    "步行路線暫未提供，地圖虛線只作估算"
+                                                    "{text(lang, Text::WalkEstimateNote)}"
                                                 }
                                             }
                                             if let Some(request) = request {
@@ -7277,7 +7388,7 @@ fn JourneyDetailScreen(
                                                         haptic(Haptic::Medium);
                                                         on_start_walk.call(request.clone());
                                                     },
-                                                    "開始步行導航"
+                                                    "{text(lang, Text::StartWalkNav)}"
                                                 }
                                             }
                                         }
@@ -7325,24 +7436,24 @@ fn JourneyDetailScreen(
                                                             api::journey::WaitSource::Live => "journey-wait live",
                                                             api::journey::WaitSource::Scheduled => "journey-wait sched",
                                                         },
-                                                        "{wait.minutes:.0} 分鐘後"
+                                                        "{i18n::in_minutes(lang, wait.minutes)}"
                                                     }
                                                 }
                                             }
                                             span { class: "journey-detail-sub",
-                                                "{stop_label(boarding_stop)} → {stop_label(alighting_stop)}"
+                                                "{stop_label(boarding_stop, lang)} → {stop_label(alighting_stop, lang)}"
                                             }
                                             span { class: "journey-detail-sub",
-                                                "{stops} 個站 · 車程約 {estimated_minutes:.0} 分鐘"
+                                                "{i18n::ride_summary(lang, *stops, (*estimated_minutes).into())}"
                                             }
                                             if !deps.is_empty() {
                                                 span { class: "journey-detail-sub",
-                                                    "班次：{format_departures(&deps)}"
+                                                    "{i18n::departures_label(lang, &format_departures(&deps))}"
                                                 }
                                             }
                                             if !siblings.is_empty() {
                                                 div { class: "journey-detail-siblings",
-                                                    "同段可搭："
+                                                    "{text(lang, Text::AlsoAvailable)}"
                                                     for pattern in siblings.iter() {
                                                         span {
                                                             key: "sib-{pattern.operator:?}-{pattern.route}-{pattern.variant}",
@@ -7391,12 +7502,8 @@ fn nav_points(path: &[api::journey::Coordinates]) -> Vec<[f64; 2]> {
 }
 
 /// Below a kilometre the metres read better; above it they stop fitting.
-fn nav_distance_text(metres: f64) -> String {
-    if metres < 1000.0 {
-        format!("{metres:.0} 米")
-    } else {
-        format!("{:.1} 公里", metres / 1000.0)
-    }
+fn nav_distance_text(metres: f64, lang: Lang) -> String {
+    i18n::format_distance(lang, metres.max(0.0).round() as u32)
 }
 
 /// Full-screen walking navigation: a tilted follow camera with the arrow in
@@ -7407,6 +7514,7 @@ fn WalkNavigationScreen(
     initial: WalkNavRequest,
     telemetry: Signal<NavTelemetry>,
     following: Signal<bool>,
+    lang: Lang,
     on_close: EventHandler<()>,
 ) -> Element {
     // The active plan can be replaced mid-walk by 重新規劃.
@@ -7579,18 +7687,23 @@ fn WalkNavigationScreen(
         .steps
         .get(step_index())
         .or_else(|| plan.steps.last())
-        .map(|step| step.text.replace("目的地", &plan.dest_label))
-        .unwrap_or_else(|| format!("沿路線前往 {}", plan.dest_label));
+        .map(|step| {
+            step.text
+                .replace("目的地", &plan.dest_label)
+                .replace("Destination", &plan.dest_label)
+        })
+        .unwrap_or_else(|| i18n::walk_towards(lang, &plan.dest_label));
     let maneuver = plan
         .steps
         .get(step_index())
         .or_else(|| plan.steps.last())
         .map(|step| step.maneuver.clone())
         .unwrap_or_default();
-    let next_text = plan
-        .steps
-        .get(step_index() + 1)
-        .map(|step| step.text.replace("目的地", &plan.dest_label));
+    let next_text = plan.steps.get(step_index() + 1).map(|step| {
+        step.text
+            .replace("目的地", &plan.dest_label)
+            .replace("Destination", &plan.dest_label)
+    });
     let card_class = if arrived() {
         "walk-nav-instruction arrived"
     } else if off_route() {
@@ -7603,17 +7716,17 @@ fn WalkNavigationScreen(
             div { class: "{card_class}",
                 if arrived() {
                     div { class: "walk-nav-instruction-body",
-                        strong { class: "walk-nav-distance", "已到達" }
+                        strong { class: "walk-nav-distance", "{text(lang, Text::Arrived)}" }
                         span { class: "walk-nav-text", "{plan.dest_label}" }
                     }
                 } else if off_route() {
                     div { class: "walk-nav-instruction-body",
-                        strong { class: "walk-nav-distance", "已偏離步行路線" }
+                        strong { class: "walk-nav-distance", "{text(lang, Text::OffRoute)}" }
                         span { class: "walk-nav-text",
                             if rerouting() {
-                                "重新規劃緊…"
+                                "{text(lang, Text::Replanning)}"
                             } else {
-                                "撳「重新規劃」由現時位置再算一次"
+                                "{text(lang, Text::ReplanHint)}"
                             }
                         }
                     }
@@ -7621,28 +7734,28 @@ fn WalkNavigationScreen(
                         class: "walk-nav-reroute",
                         disabled: rerouting(),
                         onclick: reroute,
-                        "重新規劃"
+                        "{text(lang, Text::Replan)}"
                     }
                 } else if fix.denied {
                     div { class: "walk-nav-instruction-body",
-                        strong { class: "walk-nav-distance", "未獲定位權限" }
-                        span { class: "walk-nav-text", "開放定位後箭咀才會跟住你行" }
+                        strong { class: "walk-nav-distance", "{text(lang, Text::NoLocationPermission)}" }
+                        span { class: "walk-nav-text", "{text(lang, Text::GrantLocationHint)}" }
                     }
                 } else {
                     ManeuverIcon { maneuver }
                     div { class: "walk-nav-instruction-body",
                         strong { class: "walk-nav-distance",
-                            "{nav_distance_text(next_step_metres())}"
+                            "{nav_distance_text(next_step_metres(), lang)}"
                         }
                         span { class: "walk-nav-text", "{instruction}" }
                         span { class: "walk-nav-steps",
-                            "步驟 {step_index() + 1} · 共 {plan.steps.len()} 步"
+                            "{i18n::step_progress(lang, step_index() + 1, plan.steps.len())}"
                         }
                         if let Some(next) = next_text {
-                            span { class: "walk-nav-next", "然後 {next}" }
+                            span { class: "walk-nav-next", "{i18n::then_step(lang, &next)}" }
                         }
                         if weak_gps {
-                            span { class: "walk-nav-weak", "GPS 訊號較弱" }
+                            span { class: "walk-nav-weak", "{text(lang, Text::GpsWeak)}" }
                         }
                     }
                 }
@@ -7650,7 +7763,7 @@ fn WalkNavigationScreen(
             if !following() && !arrived() {
                 button {
                     class: "walk-nav-recenter",
-                    aria_label: "回到路線",
+                    aria_label: "{text(lang, Text::BackToRoute)}",
                     onclick: move |_| {
                         haptic(Haptic::Light);
                         following.set(true);
@@ -7667,13 +7780,13 @@ fn WalkNavigationScreen(
                         } else {
                             "{remaining_minutes:.0}"
                         }
-                        span { class: "walk-nav-eta-unit", "分鐘" }
+                        span { class: "walk-nav-eta-unit", "{text(lang, Text::MinutesUnit)}" }
                     }
-                    span { class: "walk-nav-eta-arrival", "{eta} 到達" }
+                    span { class: "walk-nav-eta-arrival", "{i18n::arrive_at(lang, &eta)}" }
                 }
                 div { class: "walk-nav-eta-detail",
                     span { class: "walk-nav-eta-distance",
-                        "剩 {nav_distance_text(remaining_metres)}"
+                        "{i18n::distance_left(lang, &nav_distance_text(remaining_metres, lang))}"
                     }
                     div {
                         class: "walk-nav-progress",
@@ -7682,9 +7795,9 @@ fn WalkNavigationScreen(
                 }
                 button {
                     class: if arrived() { "walk-nav-exit done" } else { "walk-nav-exit" },
-                    aria_label: if arrived() { "完成" } else { "結束導航" },
+                    aria_label: if arrived() { "{text(lang, Text::Done)}" } else { "{text(lang, Text::EndNavigation)}" },
                     onclick: move |_| on_close.call(()),
-                    if arrived() { "完成" } else { "✕" }
+                    if arrived() { "{text(lang, Text::Done)}" } else { "✕" }
                 }
             }
         }
@@ -7760,7 +7873,7 @@ fn format_departures(departures: &[u16]) -> String {
 }
 
 #[component]
-fn Splash(fading: bool) -> Element {
+fn Splash(fading: bool, lang: Lang) -> Element {
     let opacity = if fading { "0" } else { "1" };
     rsx! {
         div {
@@ -7781,7 +7894,7 @@ fn Splash(fading: bool) -> Element {
                 circle { cx: "18", cy: "50", r: "5", fill: "white" }
                 circle { cx: "54", cy: "50", r: "5", fill: "white" }
             }
-            strong { style: "font-size: 30px; font-weight: 700; letter-spacing: 0.04em;", "港行" }
+            strong { style: "font-size: 30px; font-weight: 700; letter-spacing: 0.04em;", "{text(lang, Text::BrandShort)}" }
             span { style: "margin-top: 7px; font-size: 10px; font-weight: 600; letter-spacing: 0.22em;", "KONGGO" }
         }
     }
@@ -7804,7 +7917,7 @@ pub(crate) fn SearchIcon() -> Element {
 }
 
 #[component]
-fn SearchWord(#[props(default = false)] live: bool) -> Element {
+fn SearchWord(#[props(default = false)] live: bool, lang: Lang) -> Element {
     let mut is_live = use_signal(|| live);
     is_live.set(live);
     use_future(move || async move {
@@ -7819,21 +7932,21 @@ fn SearchWord(#[props(default = false)] live: bool) -> Element {
     let active = SEARCH_WORD_FLIPPED();
     rsx! {
         span { class: "search-word",
-            for (index, ch) in "去邊度".chars().enumerate() {
+            for (index, ch) in i18n::search_words(lang)[0].chars().enumerate() {
                 span {
                     class: if active { "search-word-ch off" } else { "search-word-ch" },
                     style: "left: {index}em; transition-delay: {index * 60}ms;",
                     "{ch}"
                 }
             }
-            for (index, ch) in "搭咩車".chars().enumerate() {
+            for (index, ch) in i18n::search_words(lang)[1].chars().enumerate() {
                 span {
                     class: if active { "search-word-ch" } else { "search-word-ch off" },
                     style: "left: {index}em; transition-delay: {index * 60}ms;",
                     "{ch}"
                 }
             }
-            span { class: "search-word-sizer", "字字字" }
+            span { class: "search-word-sizer", "{i18n::search_words(lang)[1]}" }
         }
     }
 }
@@ -8037,6 +8150,37 @@ mod tests {
     }
 
     #[test]
+    fn nearest_stop_picks_closest_within_radius() {
+        let stop = |id: &str, lat: f64, lon: f64| super::RouteStop {
+            id: id.into(),
+            sequence: String::new(),
+            name_tc: String::new(),
+            name_en: String::new(),
+            lat: Some(lat),
+            lon: Some(lon),
+        };
+        let mut coordless = stop("NOCOORDS", 22.4, 114.2);
+        coordless.lat = None;
+        coordless.lon = None;
+        // ~30 m away, ~400 m away, ~10 km away, and one without coordinates.
+        let stops = [
+            stop("NEAR", 22.4001, 114.2001),
+            stop("MID", 22.404, 114.2),
+            coordless,
+            stop("FAR", 22.5, 114.2),
+        ];
+        let here = Some((22.4, 114.2));
+        assert_eq!(super::nearest_stop_id(&stops, here), Some("NEAR"));
+        // The last stop is arrival-only: when it is the closest, the
+        // next-nearest boardable stop wins instead.
+        let stops = [stop("MID", 22.404, 114.2), stop("NEAR", 22.4001, 114.2001)];
+        assert_eq!(super::nearest_stop_id(&stops, here), Some("MID"));
+        // A device beyond the radius keeps the first-stop default (None).
+        assert_eq!(super::nearest_stop_id(&stops, Some((22.3, 114.2))), None);
+        assert_eq!(super::nearest_stop_id(&stops, None), None);
+    }
+
+    #[test]
     fn route_stop_names_fall_back_to_the_other_language() {
         let stop = super::RouteStop {
             id: "X1".into(),
@@ -8152,7 +8296,7 @@ mod tests {
             .unwrap();
         let stops = bundled_route_stops(&RouteSelection::Bus(bus.clone())).unwrap();
         assert_eq!(stops[0].name(Lang::ZhHk), "竹園邨總站");
-        assert_eq!(stops[0].name(Lang::En), "CHUK YUEN ESTATE BUS TERMINUS");
+        assert_eq!(stops[0].name(Lang::En), "Chuk Yuen Estate Bus Terminus");
         assert!(stops
             .last()
             .unwrap()
