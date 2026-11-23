@@ -31,13 +31,15 @@ test('B search reveals its sheet and rows together over the home card', () => {
 test('search pill geometry uses stationary boxes with synchronized masks', () => {
   const fresh = '.search-screen.search-fresh';
   const closing = '.search-screen.search-closing';
-  assert.match(rule(`html:not([data-search-anim="b"]) ${fresh}`), /animation: search-clip-open /);
-  assert.match(rule(`html:not([data-search-anim="b"]) ${closing}`), /animation: search-clip-close /);
+  assert.match(rule(`html:not([data-search-anim="b"]) ${fresh} .search-morph-pill-mask::before`), /animation: search-pill-fill-open /);
+  assert.match(rule(`html:not([data-search-anim="b"]) ${closing} .search-morph-pill-mask::before`), /animation: search-pill-fill-close /);
   assert.match(rule(`${fresh} .search-morph-clip`), /search-content-open /);
   assert.match(rule(`${closing} .search-morph-clip`), /search-content-close /);
   for (const [state, phase] of [[fresh, 'open'], [closing, 'close']]) {
-    const mask = rule(`html[data-search-anim="b"] ${state} :is(.search-morph-pill-mask, .search-keypad-clip)`);
-    assert.match(mask, new RegExp(`animation: search-b-bubble-${phase} `));
+    const clip = rule(`html[data-search-anim="b"] ${state} .search-keypad-clip`);
+    assert.match(clip, new RegExp(`animation: search-b-bubble-${phase} `));
+    const mask = rule(`html[data-search-anim="b"] ${state} .search-morph-pill-mask::before`);
+    assert.match(mask, new RegExp(`animation: search-b-bubble-${phase}-inset `));
   }
   assert.doesNotMatch(css, /@keyframes search-(?:pill-box-|b-pill-)/);
 });
@@ -54,7 +56,7 @@ test('B search derives bubble height from the keypad rows before the first paint
 test('A holds the opening mask and content at their first keyframe until ready', () => {
   const gate = 'html:not([data-search-anim="b"]) .search-screen.search-fresh:not([data-search-morph-ready])';
   assert.match(rule(gate), /--search-open-play-state: paused;/);
-  for (const layer of ['html:not([data-search-anim="b"]) .search-screen.search-fresh', '.search-screen.search-fresh .search-morph-clip']) {
+  for (const layer of ['html:not([data-search-anim="b"]) .search-screen.search-fresh .search-morph-pill-mask::before', '.search-screen.search-fresh .search-morph-clip']) {
     assert.match(rule(layer), /animation-play-state: var\(--search-open-play-state, running\);/);
   }
 });
@@ -64,7 +66,7 @@ test('A closing gradient and inset edge track the shrinking pill bounds', () => 
   const fill = rule('.search-morph-pill-mask::before');
   assert.match(fill, /background: var\(--search-pill-fill\);/);
   assert.match(fill, /box-shadow: var\(--search-pill-edge\);/);
-  assert.match(rule(`${closing} .search-morph-pill-mask::before`), /search-pill-tint-close 460ms ease-out both,\s*search-pill-fill-close 460ms var\(--search-morph-curve\) both;/);
+  assert.match(rule(`${closing} .search-morph-pill-mask::before`), /search-pill-fill-close 460ms var\(--search-morph-curve\) both;/);
   assert.match(css, /@keyframes search-pill-fill-close\s*\{\s*from \{ inset: 0; border-radius: var\(--search-to-radius, 28px\); \}\s*to \{ inset: var\(--search-pill-insets\); border-radius: var\(--search-from-radius, 36px\); \}/);
 });
 
@@ -82,9 +84,10 @@ test('B carries the visible keypad inside the same clipped bubble in both direct
   assert.match(opening, /animation: search-b-keypad-travel 460ms var\(--search-morph-curve\) both;/);
   assert.match(closing, /--search-keypad-from: 0px, var\(--search-drag-delta, 0px\);/);
   assert.match(closing, /--search-keypad-to: var\(--search-label-x\), var\(--search-zero-to-pill-y\);/);
-  assert.match(closing, /animation: search-b-keypad-travel 300ms var\(--search-morph-curve\) both;/);
-  assert.match(rule(`${search}.search-fresh :is(.search-morph-pill-mask, .search-keypad-clip)`), /animation: search-b-bubble-open 460ms var\(--search-morph-curve\) both;/);
-  assert.match(rule(`${search}.search-closing :is(.search-morph-pill-mask, .search-keypad-clip)`), /animation: search-b-bubble-close 300ms var\(--search-morph-curve\) both;/);
+  assert.match(closing, /search-b-keypad-travel 300ms var\(--search-morph-curve\) both,/);
+  assert.match(closing, /search-b-keypad-fade 300ms ease-out both;/);
+  assert.match(rule(`${search}.search-fresh .search-keypad-clip`), /animation: search-b-bubble-open 460ms var\(--search-morph-curve\) both;/);
+  assert.match(rule(`${search}.search-closing .search-keypad-clip`), /animation: search-b-bubble-close 300ms var\(--search-morph-curve\) both;/);
   assert.match(rule(`${search}.search-closing .search-surface`), /animation: search-b-shell-out 300ms ease-in-out both;/);
   assert.doesNotMatch(css, /search-b-kbd-keys-(?:in|out|return)/);
 });

@@ -3726,10 +3726,10 @@ fn SearchScreen(
             "data-draggable-sheet": "search",
             "inert": prewarm.then_some(""),
             onanimationend: move |event| match event.animation_name().as_str() {
-                "search-clip-open" | "search-open-no-motion" if fresh => {
+                "search-pill-fill-open" | "search-open-no-motion" if fresh => {
                     *SEARCH_JUST_OPENED.write() = false;
                 }
-                "search-clip-close" | "search-close-no-motion" if closing => {
+                "search-pill-fill-close" | "search-close-no-motion" if closing => {
                     *SEARCH_CLOSING.write() = false;
                 }
                 _ => {}
