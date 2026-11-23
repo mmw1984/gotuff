@@ -68,6 +68,21 @@ body {
   mask-image: linear-gradient(to bottom, transparent, #000 22px);
 }
 
+/* Keeps the status-bar clock/icons legible over map content on every
+   screen — a fixed white fade sits under the system bar, above every app
+   layer but the splash (9999). */
+body::after {
+  position: fixed;
+  z-index: 70;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 30px);
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0));
+  content: "";
+  pointer-events: none;
+}
+
 :is(.nearby-list, .search-results, .favourites-list, .route-timeline,
   .mtr-directions, .lrt-platform-list, .mode-chips, .route-eta-row,
   .keypad-letters) {
@@ -2865,10 +2880,6 @@ body.nav-return .walk-nav {
   padding-top: 4px;
 }
 
-.station-sheet.lrt-sheet {
-  height: 36vh;
-}
-
 .station-sheet-header,
 .favourites-header {
   display: flex;
@@ -2900,8 +2911,7 @@ body.nav-return .walk-nav {
   gap: 5px;
 }
 
-.line-badge,
-.lrt-line-badge {
+.line-badge {
   display: inline-flex;
   min-height: 22px;
   align-items: center;
@@ -2911,11 +2921,6 @@ body.nav-return .walk-nav {
   color: #fff;
   font-size: 10px;
   font-weight: 800;
-}
-
-.lrt-line-badge {
-  background-color: #70b947;
-  background-image: linear-gradient(180deg, #70b947 0%, #64a63f 100%);
 }
 
 .station-sheet-actions {
@@ -3118,7 +3123,6 @@ body.nav-return .walk-nav {
   align-items: center;
   justify-content: space-between;
   padding: 0 2px;
-  border-bottom: 1px solid #eef0f0;
 }
 
 .favourites-header h2 {
@@ -3926,19 +3930,19 @@ button.favourite-card:active {
 }
 
 /* Fades the map out above the sheet edge — visual only, gestures pass. */
-.journey-sheet::before,
 .destination-picker::after {
   position: absolute;
   content: "";
   pointer-events: none;
 }
 
-.journey-sheet::before {
-  right: 0;
-  bottom: 100%;
-  left: 0;
-  height: clamp(24px, 8dvh, 68px);
-  background: linear-gradient(to bottom, transparent, rgba(250, 249, 247, 0.88));
+/* A soft white glow blends the map into the sheet edge. A box-shadow
+   follows the sheet's rounded corners, so no bare map shows through the
+   corner arcs like a flat ::before band did. */
+.journey-sheet {
+  box-shadow:
+    0 -18px 34px 12px rgba(255, 255, 255, 0.92),
+    0 -4px 22px rgba(19, 33, 35, 0.12);
 }
 
 .journey-sheet-grip {
@@ -3996,11 +4000,12 @@ button.favourite-card:active {
   animation: eta-enter 240ms ease-out backwards;
   display: flex;
   flex-direction: column;
+  margin-bottom: 10px;
   border: 0;
-  border-bottom: 1px solid #f0ebe8;
-  border-radius: 0;
-  box-shadow: none;
-  transition: background-color 180ms ease;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 1px 10px #00000021;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
 }
 
 /* The options arrive as a list — each card rises a beat after the last. */
@@ -4018,6 +4023,7 @@ button.favourite-card:active {
 
 .journey-card.selected {
   background: rgba(22, 131, 76, 0.07);
+  box-shadow: inset 0 0 0 1.5px rgba(22, 131, 76, 0.35), 0 1px 10px #00000021;
 }
 
 .journey-card-main {
@@ -4102,6 +4108,12 @@ button.favourite-card:active {
 .journey-leg-icon .asset-mask-icon {
   width: 18px;
   height: 18px;
+}
+
+/* Route numbers ride in their operator colour like the nearby rows and
+   favourite badges — one visual language for "which route" everywhere. */
+.journey-leg-route {
+  font-weight: 700;
 }
 
 .journey-wait {
@@ -4339,10 +4351,10 @@ button.favourite-card:active {
   gap: 14px;
   padding: 16px;
   border-radius: 20px;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(18px) saturate(1.15);
-  -webkit-backdrop-filter: blur(18px) saturate(1.15);
-  box-shadow: 0 8px 30px rgba(19, 33, 35, 0.2);
+  /* Same surface as the home/journey cards: solid white, soft shadow. */
+  background: #fff;
+  color: #1f2e33;
+  box-shadow: 0 1px 10px #00000021;
   animation: nav-card-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   pointer-events: auto;
 }
@@ -4365,8 +4377,8 @@ button.favourite-card:active {
   align-items: center;
   justify-content: center;
   border-radius: 16px;
-  background: #e8f1fd;
-  color: #1a73e8;
+  background: #16834c;
+  color: #fff;
 }
 
 .walk-nav-instruction.off-route .walk-nav-maneuver,
@@ -4392,7 +4404,7 @@ button.favourite-card:active {
   font-size: 24px;
   font-weight: 700;
   line-height: 1.15;
-  color: #188038;
+  color: #1f2e33;
 }
 
 .walk-nav-instruction.off-route .walk-nav-distance,
@@ -4404,13 +4416,13 @@ button.favourite-card:active {
   font-size: 16px;
   font-weight: 600;
   line-height: 1.35;
-  color: #3c4a4d;
+  color: #36454b;
 }
 
 .walk-nav-steps {
   font-size: 12px;
   font-weight: 600;
-  color: #8b979a;
+  color: #6b7a80;
   letter-spacing: 0.02em;
 }
 
@@ -4423,7 +4435,7 @@ button.favourite-card:active {
   overflow: hidden;
   font-size: 13px;
   font-weight: 500;
-  color: #8b979a;
+  color: #6b7a80;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4431,7 +4443,7 @@ button.favourite-card:active {
 .walk-nav-weak {
   font-size: 12px;
   font-weight: 600;
-  color: #b8860b;
+  color: #e87823;
 }
 
 .walk-nav-reroute {
@@ -4460,10 +4472,9 @@ button.favourite-card:active {
   gap: 14px;
   padding: 14px 18px;
   border-radius: 20px;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(18px) saturate(1.15);
-  -webkit-backdrop-filter: blur(18px) saturate(1.15);
-  box-shadow: 0 8px 30px rgba(19, 33, 35, 0.2);
+  /* Home card surface: solid white, same soft shadow as .favourite-card. */
+  background: #fff;
+  box-shadow: 0 1px 10px #00000021;
   animation: nav-eta-in 340ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   pointer-events: auto;
 }
@@ -4520,7 +4531,8 @@ button.favourite-card:active {
   width: var(--progress, 0%);
   height: 100%;
   border-radius: 3px;
-  background: #1a73e8;
+  /* Brand green, matching the ETA figure beside it and the home accents. */
+  background: #16834c;
   content: "";
   transition: width 200ms linear;
 }
@@ -4535,8 +4547,10 @@ button.favourite-card:active {
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: #e73337;
-  color: #fff;
+  /* White circle like the home chrome buttons; the icon carries the red. */
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(19, 33, 35, 0.18);
+  color: #e73337;
   font-size: 19px;
   font-weight: 700;
 }
@@ -4546,6 +4560,7 @@ button.favourite-card:active {
   padding: 0 18px;
   border-radius: 22px;
   background: #16834c;
+  color: #fff;
   font-size: 16px;
 }
 
@@ -4586,30 +4601,31 @@ button.favourite-card:active {
    like Google's heading wedge. */
 .walk-nav-arrow {
   position: relative;
-  width: 88px;
-  height: 88px;
+  width: 130px;
+  height: 130px;
   pointer-events: none;
 }
 
 .walk-nav-beam {
   position: absolute;
   inset: 0;
-  background: linear-gradient(to top, rgba(26, 115, 232, 0.5), rgba(26, 115, 232, 0));
-  clip-path: polygon(50% 50%, 31% 1%, 69% 1%);
+  background: linear-gradient(to top, rgba(26, 115, 232, 0.6), rgba(26, 115, 232, 0));
+  clip-path: polygon(50% 50%, 30% 0, 70% 0);
 }
 
+/* Google's puck: a teardrop arrowhead with a white keyline, pitched flat
+   onto the map plane. Pseudo-3D: a darker copy offset downward reads as the
+   wedge's side wall, the gradient face as its lit top. */
 .walk-nav-disc {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: #1a73e8;
-  box-shadow:
-    0 0 0 3px #fff,
-    0 6px 16px rgba(19, 33, 35, 0.35);
-  transform: translate(-50%, -50%);
+  width: 44px;
+  height: 52px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 50'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%236ea8f4'/%3E%3Cstop offset='1' stop-color='%23155fbf'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M20 4C26 14 32 25 36 34C37.5 37.5 35 40 31.5 38.5L20 33L8.5 38.5C5 40 2.5 37.5 4 34C8 25 14 14 20 4Z' fill='%230d47a1' transform='translate(0 4.5)'/%3E%3Cpath d='M20 4C26 14 32 25 36 34C37.5 37.5 35 40 31.5 38.5L20 33L8.5 38.5C5 40 2.5 37.5 4 34C8 25 14 14 20 4Z' fill='url(%23g)' stroke='%23ffffff' stroke-width='3' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  filter: drop-shadow(0 6px 10px rgba(19, 33, 35, 0.35));
+  transform: translate(-50%, -58%);
 }
 
 /* Destination flag: stays upright in the viewport (pitchAlignment) so it
@@ -4964,7 +4980,7 @@ body.morph-closing .journey-header:not(.nav-under) {
   position: relative;
   display: flex;
   width: 100%;
-  min-height: 120px;
+  min-height: 96px;
   align-items: center;
   gap: 14px;
   margin: 0;
@@ -4982,13 +4998,43 @@ body.morph-closing .journey-header:not(.nav-under) {
   background: #f6f6f6;
 }
 
-.amenity-thumb {
+/* Kind badge in place of the old photo thumb — same slot, but rendered in
+   the amenity's brand colour so the list reads like the ETA/favourite rows
+   (brand mark left, name + sub lines, metric right). */
+.amenity-badge {
+  display: flex;
   flex: 0 0 auto;
-  width: 64px;
-  height: 64px;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
   border-radius: 12px;
-  object-fit: cover;
-  background: #f0f1f2;
+}
+
+.amenity-badge .asset-mask-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.amenity-badge.toilet {
+  background: rgba(15, 157, 88, 0.12);
+  color: #0f9d58;
+}
+
+.amenity-badge.water {
+  background: rgba(66, 133, 244, 0.12);
+  color: #4285f4;
+}
+
+.amenity-rating {
+  flex: 0 0 auto;
+  color: #a06d00;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.amenity-sub.address {
+  color: #9aa4a5;
 }
 .amenity-main {
   display: flex;
@@ -5017,11 +5063,9 @@ body.morph-closing .journey-header:not(.nav-under) {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  overflow: hidden;
   color: #697475;
   font-size: 12.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .amenity-type {
@@ -5073,8 +5117,8 @@ body.morph-closing .journey-header:not(.nav-under) {
 }
 
 .amenity-dist {
-  color: #172426;
-  font-size: 13px;
+  color: #16834c;
+  font-size: 14px;
   font-weight: 700;
 }
 

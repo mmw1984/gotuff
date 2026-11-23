@@ -129,9 +129,6 @@ enum Screen {
         line: String,
         station: String,
     },
-    LrtStation {
-        station: String,
-    },
     TramStop {
         code: String,
     },
@@ -1619,7 +1616,7 @@ pub fn App() -> Element {
             last_selected_pin.set(Some(next_pin));
             if let Some(station) = event.id.strip_prefix("lrt|") {
                 // On the LRT route screen a station pin is a selection,
-                // not a new station sheet on top of the route.
+                // not a new navigation level.
                 if matches!(
                     &*screen.peek(),
                     Screen::Route(RouteSelection::Rail {
@@ -1632,13 +1629,31 @@ pub fn App() -> Element {
                     }
                     return;
                 }
-                push_navigation(
-                    screen,
-                    navigation_stack,
-                    Screen::LrtStation {
-                        station: station.to_owned(),
-                    },
-                );
+                // Same as MTR pins: open the rail route page at this
+                // station. Several routes can serve one stop, so fetch the
+                // timetable and open the route+direction with the soonest
+                // departure; fall back to the first serving route.
+                let station_id = station.to_owned();
+                spawn(async move {
+                    let stop_id = station_id.parse::<u32>().unwrap_or_default();
+                    let Some((code, direction)) =
+                        light_rail_open_target(&station_id, stop_id).await
+                    else {
+                        return;
+                    };
+                    selected_stop.set(None);
+                    stop_history.set(Vec::new());
+                    initial_stop.set(Some(station_id));
+                    push_navigation(
+                        screen,
+                        navigation_stack,
+                        Screen::Route(RouteSelection::Rail {
+                            code,
+                            light_rail: true,
+                            direction,
+                        }),
+                    );
+                });
             }
         }
         "stop" => {
@@ -1707,7 +1722,6 @@ pub fn App() -> Element {
         Screen::Home
             | Screen::Favourites
             | Screen::MtrStation { .. }
-            | Screen::LrtStation { .. }
             | Screen::TramStop { .. }
     );
     // A push leaving a Home-family screen keeps the overlay mounted under
@@ -1839,7 +1853,6 @@ if (window.__hkMeasurePill !== measurePill) {
                 Screen::Home
                 | Screen::Favourites
                 | Screen::MtrStation { .. }
-                | Screen::LrtStation { .. }
                 | Screen::TramStop { .. } => {
                     let enabled_modes = home_modes();
                     let mut departures =
@@ -1866,9 +1879,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 || search_mode.is_some()
                                 || matches!(
                                     displayed,
-                                    Screen::MtrStation { .. }
-                                        | Screen::LrtStation { .. }
-                                        | Screen::TramStop { .. }
+                                    Screen::MtrStation { .. } | Screen::TramStop { .. }
                                 ))
                             .then_some(""),
                             div { class: "home-map-watermark",
@@ -2555,7 +2566,6 @@ if (window.__hkMeasurePill !== measurePill) {
                 Screen::Home
                 | Screen::Favourites
                 | Screen::MtrStation { .. }
-                | Screen::LrtStation { .. }
                 | Screen::TramStop { .. } => rsx! {},
                 // Search renders below the match so the same instance survives
                 // the close morph — the real page shrinks into the pill
@@ -2595,9 +2605,14 @@ if (window.__hkMeasurePill !== measurePill) {
                             request_navigation_back();
                         },
                         on_swap: move |route| {
+                            // Keep the station the user was looking at as the
+                            // new page's initial stop — the route loader keeps
+                            // it when it exists in the swapped direction's
+                            // stop list and falls back to the first stop.
+                            let current_stop = selected_stop.peek().clone();
                             selected_stop.set(None);
                             stop_history.set(Vec::new());
-                            initial_stop.set(None);
+                            initial_stop.set(current_stop);
                             replace_navigation(screen, navigation_stack, Screen::Route(route));
                         },
                     }
@@ -2747,15 +2762,6 @@ if (window.__hkMeasurePill !== measurePill) {
                     on_close: move |_| request_navigation_back(),
                 }
             }
-            if let Screen::LrtStation { station } = displayed_station.clone() {
-                LrtStationSheet {
-                    key: "lrt-{station}",
-                    station,
-                    stations: lrt_stations(),
-                    favourites,
-                    on_close: move |_| request_navigation_back(),
-                }
-            }
             if let Screen::TramStop { code } = displayed_station.clone() {
                 TramStopSheet {
                     key: "tram-{code}",
@@ -2876,7 +2882,6 @@ fn is_home_family(screen: &Screen) -> bool {
         Screen::Home
             | Screen::Favourites
             | Screen::MtrStation { .. }
-            | Screen::LrtStation { .. }
             | Screen::TramStop { .. }
     )
 }
@@ -3097,7 +3102,6 @@ fn handle_navigation_back(
             Screen::WalkNavigation(_) => Some((".walk-nav", "data-closing")),
             Screen::PickDestination => Some((".destination-picker", "data-closing")),
             Screen::MtrStation { .. }
-            | Screen::LrtStation { .. }
             | Screen::TramStop { .. }
             | Screen::Favourites => Some((".sheet-backdrop", "data-closing")),
             Screen::Toilets | Screen::Water => Some((".amenity-screen", "data-closing")),
@@ -3134,9 +3138,7 @@ fn handle_navigation_back(
                 Screen::JourneyDetail { .. } => "detail",
                 Screen::WalkNavigation(_) => "walknav",
                 Screen::PickDestination => "picker",
-                Screen::MtrStation { .. } | Screen::LrtStation { .. } | Screen::TramStop { .. } => {
-                    "station"
-                }
+                Screen::MtrStation { .. } | Screen::TramStop { .. } => "station",
                 _ => "",
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
@@ -5637,11 +5639,15 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
             direction,
         } => {
             if *light_rail {
+                // Station bookmark, not a route bookmark: an LRT stop is
+                // served by several routes, and the favourite preview shows
+                // the soonest departures across all of them (the deleted
+                // station sheet behaved the same way).
                 Some(Favourite::Lrt {
                     station_id: stop.id.clone(),
                     station_name: stop.name_tc.clone(),
-                    route: Some(code.clone()),
-                    direction: Some(*direction),
+                    route: None,
+                    direction: None,
                 })
             } else {
                 Some(Favourite::Mtr {
@@ -5842,6 +5848,71 @@ fn MtrStationSheet(
     }
 }
 
+/// Route+direction to open for an LRT stop: the timetable entry with the
+/// soonest departure (direction read off its destination against each
+/// direction's terminus), else the stop's first listed route with a
+/// departing direction. `None` when the stop serves no routes at all.
+async fn light_rail_open_target(station_id: &str, stop_id: u32) -> Option<(String, u8)> {
+    if let Ok(schedule) = lrt::schedule(station_id).await {
+        let mut best: Option<(String, u8, i64)> = None;
+        for platform in &schedule.platform_list {
+            for entry in &platform.route_list {
+                let Some(minutes) = lrt::arrival_minutes(&entry.time_ch) else {
+                    continue;
+                };
+                let Some(direction) = api::rail_data::light_rail_route(&entry.route_no)
+                    .and_then(|route| {
+                        route.directions.iter().find(|direction| {
+                            direction
+                                .stops
+                                .last()
+                                .and_then(|id| api::rail_data::light_rail_stop(*id))
+                                .is_some_and(|stop| entry.dest_ch.contains(stop.name_zh))
+                        })
+                    })
+                    .map(|direction| direction.direction)
+                else {
+                    continue;
+                };
+                if best.as_ref().is_none_or(|(_, _, soonest)| minutes < *soonest) {
+                    best = Some((entry.route_no.clone(), direction, minutes));
+                }
+            }
+        }
+        if let Some((code, direction, _)) = best {
+            return Some((code, direction));
+        }
+    }
+    api::rail_data::light_rail_stop(stop_id)
+        .and_then(|stop| stop.routes.first().map(|route| route.to_string()))
+        .map(|code| (code.clone(), light_rail_direction(&code, stop_id)))
+}
+
+/// Direction to open an LRT route page at `stop_id`: the direction whose
+/// stop list still has departures from it (the stop is not the terminus),
+/// else any direction containing it, else the route's first direction.
+fn light_rail_direction(code: &str, stop_id: u32) -> u8 {
+    api::rail_data::light_rail_route(code)
+        .and_then(|route| {
+            route
+                .directions
+                .iter()
+                .find(|direction| {
+                    direction.stops.contains(&stop_id)
+                        && direction.stops.last() != Some(&stop_id)
+                })
+                .or_else(|| {
+                    route
+                        .directions
+                        .iter()
+                        .find(|direction| direction.stops.contains(&stop_id))
+                })
+                .or_else(|| route.directions.first())
+                .map(|direction| direction.direction)
+        })
+        .unwrap_or(1)
+}
+
 fn mtr_station_name(lines: &[mtr::Line], code: &str) -> String {
     lines
         .iter()
@@ -5849,109 +5920,6 @@ fn mtr_station_name(lines: &[mtr::Line], code: &str) -> String {
         .find(|station| station.code == code)
         .map(|station| station.chinese.clone())
         .unwrap_or_else(|| code.to_owned())
-}
-
-#[component]
-fn LrtStationSheet(
-    station: String,
-    stations: Vec<lrt::Station>,
-    favourites: Signal<Vec<Favourite>>,
-    on_close: EventHandler<()>,
-) -> Element {
-    let schedule = use_signal(|| None::<Result<lrt::Schedule, String>>);
-    let request_station = station.clone();
-    use_future(move || {
-        let request_station = request_station.clone();
-        let mut schedule = schedule;
-        async move {
-            loop {
-                schedule.set(Some(
-                    lrt::schedule(&request_station)
-                        .await
-                        .map_err(|error| error.to_string()),
-                ));
-                Delay::new(Duration::from_secs(30)).await;
-            }
-        }
-    });
-
-    let station_data = stations.iter().find(|item| item.id == station);
-    let station_name = station_data
-        .map(|item| item.chinese.clone())
-        .unwrap_or_else(|| station.clone());
-    let favourite = Favourite::Lrt {
-        station_id: station.clone(),
-        station_name: station_name.clone(),
-        route: None,
-        direction: None,
-    };
-    let is_favourite = store::contains(&favourites(), &favourite);
-    let schedule_data = schedule();
-
-    rsx! {
-        div { class: "sheet-backdrop", onclick: move |_| on_close.call(()),
-            section {
-                class: "station-sheet lrt-sheet",
-                onclick: move |event| event.stop_propagation(),
-                div { class: "sheet-handle" }
-                header { class: "station-sheet-header",
-                    div {
-                        span { class: "lrt-line-badge", "輕鐵" }
-                        h2 { "{station_name}" }
-                        if let Some(data) = station_data {
-                            p { "{data.english}" }
-                        }
-                    }
-                    div { class: "station-sheet-actions",
-                        button {
-                            class: if is_favourite { "sheet-icon saved" } else { "sheet-icon" },
-                            aria_label: "收藏車站",
-                            onclick: move |_| toggle_favourite(favourites, favourite.clone()),
-                            BookmarkIcon {}
-                        }
-                        button {
-                            class: "sheet-icon close",
-                            aria_label: "關閉",
-                            onclick: move |_| on_close.call(()),
-                            CloseIcon {}
-                        }
-                    }
-                }
-                div { class: "mtr-directions",
-                    match schedule_data {
-                        Some(Ok(ref current)) => rsx! {
-                            if current.platform_list.iter().all(|platform| platform.route_list.is_empty()) {
-                                div { class: "sheet-message", "暫時未有班次" }
-                            }
-                            for platform in current.platform_list.iter().filter(|platform| !platform.route_list.is_empty()) {
-                                section { class: "mtr-direction",
-                                    h3 {
-                                        DirectionArrowIcon { up: true }
-                                        "月台 {platform.platform_id}"
-                                    }
-                                    for route in &platform.route_list {
-                                        div {
-                                            class: "train-card",
-                                            div { class: "train-icon", DirectionArrowIcon { up: true } }
-                                            div { class: "train-name",
-                                                "{route.dest_ch}"
-                                                small { "{route.route_no} 號線" }
-                                            }
-                                            div { class: "train-eta",
-                                                strong { "{route.time_ch}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        Some(Err(ref error)) => rsx! { div { class: "sheet-message", "{error}" } },
-                        None => rsx! { div { class: "sheet-message", "載入班次…" } },
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// One grip-drag in progress on the favourites list: the row height measured
@@ -6104,7 +6072,7 @@ fn FavouriteCardBody(item: Favourite, lang: Lang) -> Element {
                     }
                 }
             },
-            Favourite::Lrt { .. } => rsx! {
+            Favourite::Lrt { route, .. } => rsx! {
                 div { class: "nearby-line-info",
                     style: "color: {colour};",
                     img {
@@ -6115,7 +6083,9 @@ fn FavouriteCardBody(item: Favourite, lang: Lang) -> Element {
                     span {
                         class: "nearby-line-pill",
                         style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
-                        span { "{text(lang, Text::LightRail)}" }
+                        // Route-page saves show their bound route like an
+                        // MTR line pill; station bookmarks read "輕鐵".
+                        span { "{route.clone().unwrap_or_else(|| text(lang, Text::LightRail).to_owned())}" }
                     }
                 }
             },
@@ -6256,7 +6226,9 @@ fn favourite_colour(item: &Favourite) -> &'static str {
         Favourite::Bus { .. } => "#0053B9",
         Favourite::Minibus { .. } => "#34C759",
         Favourite::Mtr { line, .. } => mtr::line_colour(line),
-        Favourite::Lrt { .. } => "#6cbb45",
+        // Same gold the LRT route page and search cards use — the card now
+        // matches the page it opens instead of the old green pin colour.
+        Favourite::Lrt { .. } => "#B6930E",
     }
 }
 
@@ -6605,52 +6577,43 @@ fn open_favourite(
             direction,
             ..
         } => {
-            let stop_id = station_id.parse::<u32>().ok();
-            let code = match route.or_else(|| {
-                stop_id
-                    .and_then(api::rail_data::light_rail_stop)
-                    .and_then(|stop| stop.routes.first())
-                    .map(|route| route.to_string())
-            }) {
-                Some(code) => code,
-                None => {
-                    return push_navigation(
-                        screen,
-                        navigation_stack,
-                        Screen::LrtStation {
-                            station: station_id,
-                        },
-                    )
-                }
-            };
-            let direction = direction.unwrap_or_else(|| {
-                api::rail_data::light_rail_route(&code)
-                    .and_then(|route| {
-                        route
-                            .directions
-                            .iter()
-                            .find(|candidate| {
-                                stop_id.is_some_and(|id| {
-                                    candidate.stops.contains(&id)
-                                        && candidate.stops.last() != Some(&id)
-                                })
-                            })
-                            .or_else(|| {
-                                route.directions.iter().find(|candidate| {
-                                    stop_id.is_some_and(|id| candidate.stops.contains(&id))
-                                })
-                            })
-                            .or_else(|| route.directions.first())
-                            .map(|candidate| candidate.direction)
+            let stop_id = station_id.parse::<u32>().unwrap_or_default();
+            match route {
+                Some(code) => {
+                    let direction =
+                        direction.unwrap_or_else(|| light_rail_direction(&code, stop_id));
+                    initial_stop.set((!station_id.is_empty()).then_some(station_id));
+                    Screen::Route(RouteSelection::Rail {
+                        code,
+                        light_rail: true,
+                        direction,
                     })
-                    .unwrap_or(1)
-            });
-            initial_stop.set((!station_id.is_empty()).then_some(station_id));
-            Screen::Route(RouteSelection::Rail {
-                code,
-                light_rail: true,
-                direction,
-            })
+                }
+                None => {
+                    // Station bookmark: its preview lists the soonest
+                    // departures across every route, so open the route the
+                    // live timetable says leaves first — same pick a map
+                    // pin tap makes.
+                    spawn(async move {
+                        let Some((code, direction)) =
+                            light_rail_open_target(&station_id, stop_id).await
+                        else {
+                            return;
+                        };
+                        initial_stop.set(Some(station_id));
+                        push_navigation(
+                            screen,
+                            navigation_stack,
+                            Screen::Route(RouteSelection::Rail {
+                                code,
+                                light_rail: true,
+                                direction,
+                            }),
+                        );
+                    });
+                    return;
+                }
+            }
         }
     };
     push_navigation(screen, navigation_stack, next);
@@ -6665,7 +6628,7 @@ fn journey_operator_colour(operator: api::journey::Operator, route: &str) -> &'s
         Operator::Citybus | Operator::JointBus => "#0053B9",
         Operator::Gmb => "#16834c",
         Operator::Mtr => mtr::line_colour(route),
-        Operator::LightRail => "#b07b37",
+        Operator::LightRail => "#B6930E",
         Operator::Tram | Operator::PeakTram => TRAM_LINE_COLOUR,
         Operator::Nlb => "#009b76",
         Operator::Ferry => "#3a87cf",
@@ -6987,7 +6950,11 @@ fn JourneyScreen(
                                                                     span { class: "journey-leg-icon",
                                                                         {operator_icon(*operator)}
                                                                     }
-                                                                    span { "{api::journey::route_label(*operator, route)}" }
+                                                                    span {
+                                                                        class: "journey-leg-route",
+                                                                        style: "color: {journey_operator_colour(*operator, route)};",
+                                                                        "{api::journey::route_label(*operator, route)}"
+                                                                    }
                                                                     if let Some(wait) = wait {
                                                                         span {
                                                                             class: match wait.source {
@@ -7048,6 +7015,7 @@ fn JourneyScreen(
                                                                         span {
                                                                             key: "sib-{leg_index}",
                                                                             class: "journey-sibling-route",
+                                                                            style: "color: {journey_operator_colour(*operator, route)};",
                                                                             "{api::journey::route_label(*operator, route)}"
                                                                         }
                                                                     }
@@ -7307,6 +7275,7 @@ fn JourneyDetailScreen(
                                         div { class: "journey-detail-body",
                                             div { class: "journey-detail-route",
                                                 strong {
+                                                    style: "color: {journey_operator_colour(*operator, route)};",
                                                     "{api::journey::route_label(*operator, route)}"
                                                 }
                                                 if let Some(wait) = adjust.wait {

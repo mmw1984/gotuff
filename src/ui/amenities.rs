@@ -482,30 +482,28 @@ fn ToiletGroupRow(
             button {
                 class: "amenity-row",
                 onclick: move |_| on_toggle.call(()),
-                if let Some(thumb) = photos.first() {
-                    img { class: "amenity-thumb", src: "{thumb}", loading: "lazy", alt: "" }
+                span { class: "amenity-badge toilet",
+                    {toilet_glyph()}
                 }
                 span { class: "amenity-main",
                     span { class: "amenity-name-line",
                         strong { "{name}" }
-                        if !category.is_empty() {
-                            span { class: "amenity-chip", "{category}" }
-                        }
-                        if !group.district.is_empty() {
-                            span { class: "amenity-chip district", "{group.district}" }
-                        }
                         if group.rating > 0.0 {
-                            span { class: "amenity-chip rating", "{star(group.rating)}" }
+                            span { class: "amenity-rating", "{star(group.rating)}" }
                         }
                     }
                     span { class: "amenity-sub",
-                        "{address}"
-                        for (zh, en, count) in type_counts {
-                            span { class: "amenity-type",
-                                "{i18n::name(lang, zh, en)}×{count}"
-                            }
+                        if !category.is_empty() {
+                            "{category} · "
+                        }
+                        if !group.district.is_empty() {
+                            "{group.district} · "
+                        }
+                        for (zh, en, count) in &type_counts {
+                            "{i18n::name(lang, zh, en)}×{count} "
                         }
                     }
+                    span { class: "amenity-sub address", "{address}" }
                 }
                 span { class: "amenity-right",
                     if let Some(d) = dist {
@@ -545,6 +543,15 @@ fn ToiletGroupRow(
                         }
                         if group.number_of_toilets > 0 {
                             FieldRow { label: "廁所數量 Toilets", value: (format!("{}", group.number_of_toilets), String::new()) }
+                        }
+                        if !type_counts.is_empty() {
+                            FieldRow { label: "廁所類型 Types", value: (
+                                type_counts.iter()
+                                    .map(|(zh, en, count)| format!("{}×{}", i18n::name(lang, zh, en), count))
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                                String::new(),
+                            ) }
                         }
                         {
                             let status = if group.status == "published" {
@@ -715,28 +722,28 @@ fn FountainRow(
             button {
                 class: "amenity-row",
                 onclick: move |_| on_toggle.call(()),
-                if let Some(thumb) = photos.first() {
-                    img { class: "amenity-thumb", src: "{thumb}", loading: "lazy", alt: "" }
+                span { class: "amenity-badge water",
+                    {water_glyph()}
                 }
                 span { class: "amenity-main",
                     span { class: "amenity-name-line",
                         strong { "{name}" }
-                        if !venue.is_empty() {
-                            span { class: "amenity-chip", "{venue}" }
-                        }
-                        if !charges.is_empty() {
-                            span { class: if fountain.charges == "3" { "amenity-chip warn" } else { "amenity-chip ok" }, "{charges}" }
-                        }
                         if fountain.featured == "2" {
-                            span { class: "amenity-chip featured", "精選" }
+                            span { class: "amenity-rating", "精選" }
                         }
                     }
                     span { class: "amenity-sub",
-                        "{address}"
-                        for t in temps {
-                            span { class: "amenity-type", "{t}" }
+                        if !venue.is_empty() {
+                            "{venue} · "
+                        }
+                        if !charges.is_empty() {
+                            "{charges} · "
+                        }
+                        for t in &temps {
+                            "{t} "
                         }
                     }
+                    span { class: "amenity-sub address", "{address}" }
                 }
                 span { class: "amenity-right",
                     if let Some(d) = dist {
@@ -762,6 +769,9 @@ fn FountainRow(
                         }
                         if !fountain.charges_charge.is_empty() {
                             FieldRow { label: "收費詳情 Charges", value: (fountain.charges_charge.clone(), String::new()) }
+                        }
+                        if !temps.is_empty() {
+                            FieldRow { label: "水溫 Water temperature", value: (temps.join(" "), String::new()) }
                         }
                         if !fountain.area.is_empty() {
                             FieldRow { label: "地區 Area", value: (fountain.area.clone(), String::new()) }

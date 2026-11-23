@@ -1094,7 +1094,7 @@
           "source-layer": "buildings",
           filter: ["in", "kind", "building", "building_part"],
           paint: {
-            "fill-extrusion-color": "#eee7e2",
+            "fill-extrusion-color": "#d9d0c7",
             // Buildings rise out of the flat footprint between z15 and
             // z15.05 — the same grow-in Google plays on tilt.
             "fill-extrusion-height": [
@@ -1104,7 +1104,7 @@
               15,
               0,
               15.05,
-              ["coalesce", ["get", "height"], 10],
+              ["coalesce", ["get", "height"], 30],
             ],
             "fill-extrusion-base": ["coalesce", ["get", "min_height"], 0],
             "fill-extrusion-opacity": 0,
@@ -1491,6 +1491,15 @@
 
   function fitCoordinates(coordinates, focus) {
     if (!loaded || !coordinates || coordinates.length === 0) return;
+    // The navigation camera owns the map: a route refit would flatten the
+    // top-down tilt and zoom back out to the whole-route frame. Keep the request
+    // as pending so stopNavigation can replay it once the nav camera yields
+    // (Back can arrive before WalkNavigation unmounts).
+    if (navActive) {
+      pendingFit = coordinates;
+      pendingFocus = focus;
+      return;
+    }
     resetCameraPadding();
     // Leaving walking navigation hands over a tilted camera; framing a route
     // or journey must always come back to a north-up, flat view.
@@ -1644,8 +1653,8 @@
     // after easeTo cancels the animation mid-flight.
     map.easeTo({
       center: navPosition,
-      zoom: 18.5,
-      pitch: 55,
+      zoom: 19,
+      pitch: 0,
       bearing: navBearing,
       padding: navPadding(),
       duration: navReducedMotion() ? 0 : 700,
@@ -1671,9 +1680,14 @@
     navMarker?.setLngLat(navPosition);
     navMarker?.setRotation(navBearing);
     if (navFollow && loaded) {
+      // Re-assert the nav frame every fix: a center-only ease would cancel a
+      // still-running intro zoom/pitch and leave the camera stranded flat.
       map.easeTo({
         center: navPosition,
+        zoom: 19,
+        pitch: 0,
         bearing: navBearing,
+        padding: navPadding(),
         duration: navReducedMotion() ? 0 : 150,
         easing: (t) => t,
       });
@@ -1686,8 +1700,8 @@
     if (!navPosition || !loaded) return;
     map.easeTo({
       center: navPosition,
-      zoom: 18.5,
-      pitch: 55,
+      zoom: 19,
+      pitch: 0,
       bearing: navBearing,
       padding: navPadding(),
       duration: navReducedMotion() ? 0 : 350,
@@ -1726,13 +1740,16 @@
       map.touchZoomRotate?.enableRotation?.();
       // Reset synchronously: the detail screen's route fit lands on the next
       // frame and would cancel a 400ms ease mid-flight, stranding the map at
-      // 55° with the sheet on top of it.
+      // top-down with the sheet on top of it.
       map.stop();
       map.jumpTo({
         pitch: 0,
         bearing: 0,
         padding: { top: 0, bottom: 0, left: 0, right: 0 },
       });
+      // A fit dropped while nav owned the camera (e.g. the journey fit that
+      // raced the unmount) lands now, or the map stays zoomed on the walk.
+      applyPendingFit();
     }
     renderUserMarker();
   }
@@ -1933,7 +1950,7 @@
         });
         __mark("map-created");
         window.__map = map;
-        // 3D buildings are navigation-only: the nav camera pitches to 55°
+        // 3D buildings are navigation-only: the nav camera pitches to top-down
         // itself, so the two-finger tilt gesture stays off everywhere else.
         map.touchPitch?.disable();
         map.on("load", () => __mark("load"));
@@ -2313,7 +2330,7 @@
       }
     },
     // Walking navigation. `stopNavigation` is idempotent so a gesture Back
-    // (which never reaches the exit button) cannot leave a 55° camera or a
+    // (which never reaches the exit button) cannot leave a top-down camera or a
     // live arrow behind.
     startNavigation(coordinates, heading) {
       startNavigation(coordinates, heading);
