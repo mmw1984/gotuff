@@ -986,6 +986,7 @@ button:disabled {
   transition: none;
 }
 
+.search-prewarm,
 .search-screen {
   position: absolute;
   z-index: 5;
@@ -1003,21 +1004,20 @@ button:disabled {
   border-radius: var(--search-to-radius, 28px);
   background: #fff;
   clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
-  /* backwards, not both: a forwards fill would pin transform:translateX(0)
-     over the sheet's inline transform and kill drag-to-dismiss. */
-  animation: search-enter 240ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards;
+}
+
+.search-prewarm {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* Inert under a page Search opened: kept mounted (query, scroll and list
    state preserved) but never painted, so closing that page reveals the
-   same list instead of a remount. The entrance animation is finished
-   instantly — not removed — so revealing the page cannot replay it. */
+   same list instead of a remount. */
 .search-screen.search-under {
   z-index: 0;
   visibility: hidden;
   pointer-events: none;
-  animation-duration: 0s !important;
-  animation-delay: 0s !important;
 }
 
 /* Same keep-alive hide for the journey chain: a Journey under its detail
@@ -1073,11 +1073,22 @@ body.nav-exiting-search .search-screen.search-under {
   flex-direction: column;
 }
 
+.search-surface,
+.search-keypad-clip {
+  display: contents;
+}
+
+.search-keypad-fill {
+  display: none;
+}
+
 .search-screen:is(.search-fresh, .search-closing) {
   --search-morph-curve: cubic-bezier(0.3, 0.8, 0.3, 1);
   --search-pill-insets:
     var(--search-from-top, 0px) var(--search-from-right, 0px)
     var(--search-from-bottom, 0px) var(--search-from-left, 0px);
+  --search-label-x: calc((var(--search-from-left, 0px) - var(--search-from-right, 0px)) / 2);
+  --search-label-y: calc((var(--search-from-top, 0px) - var(--search-from-bottom, 0px)) / 2);
   background: transparent;
   clip-path: none;
   overflow: visible;
@@ -1090,28 +1101,38 @@ body.nav-exiting-search .search-screen.search-under {
 
 .search-screen:is(.search-fresh, .search-closing) .search-morph-pill {
   position: absolute;
+  inset: 0;
   z-index: 0;
+  display: block;
+  pointer-events: none;
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.23));
+}
+
+.search-morph-pill-mask {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  will-change: clip-path;
+}
+
+.search-morph-pill-anchor {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0 14px;
-  overflow: hidden;
-  pointer-events: none;
-  background: #fff;
-  /* Both this (inset) and the clip below repaint every frame; hint
-     compositing so the morph doesn't drop frames. */
-  will-change: inset;
+  will-change: transform;
 }
 
-.search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
+html:not([data-search-anim="b"]) .search-screen {
   will-change: clip-path;
 }
 
-.search-screen:is(.search-fresh, .search-closing) .search-morph-pill::before {
+.search-morph-pill-mask::before {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: inherit;
   background: var(--search-pill-fill);
   box-shadow: var(--search-pill-edge);
   pointer-events: none;
@@ -1137,34 +1158,49 @@ body.nav-exiting-search .search-screen.search-under {
   opacity: 0.2;
 }
 
-.search-screen:is(.search-fresh, .search-closing) .search-morph-clip > .route-keypad {
-  animation: none;
+html:not([data-search-anim="b"]) .search-screen.search-fresh:not([data-search-morph-ready]) {
+  --search-open-play-state: paused;
+  pointer-events: none;
 }
 
-.search-screen.search-fresh .search-morph-pill {
-  animation: search-pill-box-open 480ms var(--search-morph-curve) both;
+html:not([data-search-anim="b"]) .search-screen.search-fresh {
+  background: #fff;
+  animation: search-clip-open 480ms var(--search-morph-curve) both;
+  animation-play-state: var(--search-open-play-state, running);
 }
 
-.search-screen.search-fresh .search-morph-pill::before {
+.search-screen.search-fresh .search-morph-pill-mask::before {
   animation: search-pill-tint-open 480ms ease-out both;
+  animation-play-state: var(--search-open-play-state, running);
+}
+
+.search-screen.search-fresh .search-morph-pill-anchor {
+  animation: search-label-expand 480ms var(--search-morph-curve) both;
+  animation-play-state: var(--search-open-play-state, running);
 }
 
 .search-screen.search-fresh .search-morph-pill-label {
   animation: search-pill-label-open 480ms ease-out both;
+  animation-play-state: var(--search-open-play-state, running);
 }
 
 .search-screen.search-fresh .search-morph-clip {
-  animation:
-    search-clip-open 480ms var(--search-morph-curve) both,
-    search-content-open 480ms ease-out both;
+  animation: search-content-open 480ms ease-out both;
+  animation-play-state: var(--search-open-play-state, running);
 }
 
-.search-screen.search-closing .search-morph-pill {
-  animation: search-pill-box-close 460ms var(--search-morph-curve) both;
+html:not([data-search-anim="b"]) .search-screen.search-closing {
+  background: #fff;
+  animation: search-clip-close 460ms var(--search-morph-curve) both;
 }
 
-.search-screen.search-closing .search-morph-pill::before {
-  animation: search-pill-tint-close 460ms ease-out both;
+html:not([data-search-anim="b"]) .search-screen.search-closing .search-morph-pill-mask::before {
+  animation: search-pill-tint-close 460ms ease-out both,
+    search-pill-fill-close 460ms var(--search-morph-curve) both;
+}
+
+.search-screen.search-closing .search-morph-pill-anchor {
+  animation: search-label-return 460ms var(--search-morph-curve) both;
 }
 
 .search-screen.search-closing .search-morph-pill-label {
@@ -1172,45 +1208,19 @@ body.nav-exiting-search .search-screen.search-under {
 }
 
 .search-screen.search-closing .search-morph-clip {
-  animation:
-    search-clip-close 460ms var(--search-morph-curve) both,
-    search-content-close 460ms ease-out both;
+  animation: search-content-close 460ms ease-out both;
 }
 
-@keyframes search-pill-box-open {
-  0% {
-    inset: var(--search-pill-insets);
-    border-radius: var(--search-from-radius, 36px);
-    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(28, 41, 43, 0);
-  }
-
-  25% {
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(28, 41, 43, 0.08);
-  }
-
-  100% {
-    inset: 0;
-    border-radius: var(--search-to-radius, 28px);
-    box-shadow: 0 4px 30px rgba(0, 0, 0, 0), 0 0 0 1px rgba(28, 41, 43, 0);
-  }
+@keyframes search-label-expand {
+  from { transform: translate(var(--search-label-x), var(--search-label-y)); }
+  to { transform: translate(0, var(--search-label-target-y, 0px)); }
 }
 
-@keyframes search-pill-box-close {
-  0% {
-    inset: 0;
-    border-radius: var(--search-to-radius, 28px);
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(28, 41, 43, 0.05);
+@keyframes search-label-return {
+  from {
+    transform: translate(0, calc(var(--search-label-target-y, 0px) + var(--search-drag-delta, 0px)));
   }
-
-  30% {
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(28, 41, 43, 0.09);
-  }
-
-  100% {
-    inset: var(--search-pill-insets);
-    border-radius: var(--search-from-radius, 36px);
-    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(28, 41, 43, 0);
-  }
+  to { transform: translate(var(--search-label-x), var(--search-label-y)); }
 }
 
 @keyframes search-pill-tint-open {
@@ -1221,6 +1231,11 @@ body.nav-exiting-search .search-screen.search-under {
 @keyframes search-pill-tint-close {
   0% { opacity: 0; }
   32%, 100% { opacity: 1; }
+}
+
+@keyframes search-pill-fill-close {
+  from { inset: 0; border-radius: var(--search-to-radius, 28px); }
+  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); }
 }
 
 @keyframes search-pill-label-open {
@@ -1268,41 +1283,71 @@ body.nav-exiting-search .search-screen.search-under {
 }
 
 @keyframes search-content-open {
-  0%, 55% { opacity: 0; }
-  82%, 100% { opacity: 1; }
+  0%, 25% { opacity: 0; }
+  100% { opacity: 1; }
 }
 
 @keyframes search-content-close {
   0% { opacity: 1; }
-  18%, 100% { opacity: 0; }
+  75%, 100% { opacity: 0; }
 }
 
-/* A/B variant: "b" opens the bubble like a keyboard sliding up from the
-   bottom instead of morphing out of the search pill. */
-html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) {
-  background: #fff;
-  clip-path: inset(0px 0px 0px 0px round var(--nearby-sheet-radius, 24px) var(--nearby-sheet-radius, 24px) 0px 0px);
-  overflow: hidden;
+.search-prewarm,
+.search-screen {
+  --keypad-digit-height: clamp(28px, 9dvh, 63px);
+  --keypad-digit-min-height: 0px;
+  --keypad-letter-height: 50px;
+  --keypad-letter-gap: 4px;
+  --keypad-top-padding: 4px;
+  --keypad-bottom-padding: calc(clamp(2px, 1dvh, 10px) + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
 }
 
-/* In B the search surface IS the risen home card: edge-to-edge width,
-   flush with the screen bottom and rounded only at the top corners —
-   same silhouette as the nearby-sheet it grew out of. */
 html[data-search-anim="b"] .search-screen {
-  right: 0;
-  bottom: 0;
-  left: 0;
-  border-radius: var(--nearby-sheet-radius, 24px) var(--nearby-sheet-radius, 24px) 0 0;
-  clip-path: inset(0px 0px 0px 0px round var(--nearby-sheet-radius, 24px) var(--nearby-sheet-radius, 24px) 0px 0px);
+  --search-kbd-letters: 0px;
+  --search-kbd-h: calc(
+    var(--keypad-top-padding) + 4 * max(var(--keypad-digit-height), var(--keypad-digit-min-height)) +
+    var(--search-kbd-letters) + var(--keypad-bottom-padding)
+  );
+  --search-bubble-side: 14px;
+  --search-bubble-bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
+  --search-bubble-top: calc(100% - var(--search-bubble-bottom) - var(--search-kbd-h));
+  --search-bubble-insets:
+    var(--search-bubble-top) var(--search-bubble-side)
+    var(--search-bubble-bottom) var(--search-bubble-side);
+  --search-label-target-y: calc((var(--search-bubble-top) - var(--search-bubble-bottom)) / 2);
+  --search-zero-to-pill-y: calc(
+    var(--search-bubble-bottom) + var(--keypad-bottom-padding) +
+    max(var(--keypad-digit-height), var(--keypad-digit-min-height)) / 2 -
+    (100dvh - var(--search-from-top, 0px) + var(--search-from-bottom, 0px)) / 2
+  );
+  background: transparent;
+  clip-path: none;
 }
 
-/* The measured pill rect lives in shell coordinates; in B the morph pill
-   positions in viewport space so it lands exactly on the home pill. */
+html[data-search-anim="b"] .search-screen:has(.keypad-letters) {
+  --search-kbd-letters: calc(var(--keypad-letter-height) + var(--keypad-letter-gap));
+}
+
+html[data-search-anim="b"] .search-surface {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--nearby-sheet-radius, 24px) var(--nearby-sheet-radius, 24px) 0 0;
+  background: #fff;
+}
+
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill {
-  position: fixed;
-  /* Same fill as the home search pill — the pill is meant to look like it
-     continuously morphs into this keypad bubble. */
+  z-index: 1;
+}
+
+html[data-search-anim="b"] .search-morph-pill-mask {
   background: var(--search-pill-fill);
+}
+
+html[data-search-anim="b"] .search-morph-pill-mask::before {
+  display: none;
 }
 
 /* The pill grows into a floating keyboard bubble — deliberately narrower
@@ -1311,60 +1356,49 @@ html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .se
 html[data-search-anim="b"] .search-screen .route-keypad {
   position: absolute;
   z-index: 2;
-  right: 14px;
-  bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
-  left: 14px;
+  right: var(--search-bubble-side);
+  bottom: var(--search-bubble-bottom);
+  left: var(--search-bubble-side);
   border-radius: 24px;
   /* Same fill as the search pill it morphs out of. */
   background: var(--search-pill-fill);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18), var(--search-pill-edge);
 }
 
-/* Room to scroll the last result row clear of the floating keypad.
-   --search-kbd-h is measured once per mount (see SearchScreen). */
+/* Room to scroll the last result row clear of the floating keypad. */
 html[data-search-anim="b"] .search-screen .search-results {
-  padding-bottom: calc(
-    var(--search-kbd-h, 320px) + 14px
-      + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px))
-  );
+  padding-bottom: calc(var(--search-kbd-h) + var(--search-bubble-bottom));
 }
 
 /* Landscape: keep the bubble keypad-sized instead of stretching edge to
    edge, and compact the digit rows so it can't swallow the results. */
 @media (orientation: landscape) {
-  html[data-search-anim="b"] .search-screen .route-keypad {
-    right: max(14px, calc(50% - 280px));
-    left: max(14px, calc(50% - 280px));
-  }
-
-  html[data-search-anim="b"] .keypad-digits button {
-    height: clamp(20px, 8dvh, 40px);
+  html[data-search-anim="b"] .search-screen {
+    --search-bubble-side: max(14px, calc(50% - 280px));
+    --keypad-digit-height: clamp(20px, 8dvh, 40px);
   }
 }
 
-/* The search page is the home card itself rising to fill the screen: it
-   slides up from the card's top edge (--home-sheet-top), opaque from the
-   start, so the surface reads as a continuous morph instead of a fade-in.
-   `backwards` (not `both`) so drag-to-dismiss can own transform after. */
-html[data-search-anim="b"] .search-screen.search-fresh {
-  animation: search-b-shell-rise 460ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards;
-  will-change: transform;
+html[data-search-anim="b"] .search-screen.search-fresh .search-surface {
+  animation: search-b-shell-rise 460ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+  will-change: transform, opacity;
 }
 
-html[data-search-anim="b"] .search-screen.search-fresh .search-header {
-  animation: search-b-head 460ms ease-out both;
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-surface {
+  box-shadow: 0 12px 40px rgba(19, 33, 35, 0.18);
 }
 
-/* Closing fades only the page's white fill — the keypad bubble shrinks
-   back into the home pill inside the same window, so the screen itself
-   must stay opaque or the shrink would be invisible. */
 html[data-search-anim="b"] .search-screen.search-closing {
-  animation: search-b-shell-out 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
-  will-change: transform;
+  transform: none !important;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-surface {
+  animation: search-b-shell-out 300ms ease-in-out both;
+  will-change: transform, opacity;
   /* Hidden by default so a dropped animation fill (or a stale frame at the
      unmount boundary) renders nothing instead of the fully opaque page. The
      keyframe re-shows the sheet for the slide itself. */
-  visibility: hidden;
+  opacity: 0;
 }
 
 /* Drag-to-dismiss: while the finger holds the sheet there is no tween; a
@@ -1373,43 +1407,35 @@ html[data-search-anim="b"] .search-screen:not(.search-fresh):not(.search-closing
   transition: transform 180ms ease-out;
 }
 
-html[data-search-anim="b"] .search-screen.search-closing .search-header {
-  animation: search-b-head-out 160ms ease-in both;
+html[data-search-anim="b"] .search-screen.search-fresh :is(.search-morph-pill-mask, .search-keypad-clip) {
+  animation: search-b-bubble-open 460ms var(--search-morph-curve) both;
 }
 
-html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill {
-  animation:
-    search-b-pill-grow 440ms var(--search-morph-curve, cubic-bezier(0.3, 0.8, 0.3, 1)) both,
-    /* The pill element lives inside the sliding sheet; counter-translating
-       it by the sheet's own offset anchors it over the home pill, so the
-       pill → bubble morph plays in place while the card rises. */
-    search-b-pill-unslide-in 460ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards;
-}
-
-html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill::before {
-  animation: search-b-pill-tint 440ms ease-out both;
+html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-anchor {
+  animation-duration: 460ms;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-label {
   animation: search-pill-label-open 440ms ease-out both;
 }
 
-/* The bubble shrinks back into the home search pill — the reverse of
-   search-b-pill-grow — instead of vanishing with the page. */
-html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill {
-  animation:
-    search-b-pill-shrink 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both,
-    /* Mirror of unslide-in: as the sheet slides down onto the card the
-       pill stays viewport-anchored and shrinks onto the home pill. */
-    search-b-pill-unslide-out 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
+/* Shrink the keypad ahead of the sliding sheet so it clears the Home rows
+   as the surface uncovers them. The keys follow the same curve as the clip. */
+html[data-search-anim="b"] .search-screen.search-closing :is(.search-morph-pill-mask, .search-keypad-clip) {
+  animation: search-b-bubble-close 300ms var(--search-morph-curve) both;
 }
 
-html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill::before {
-  animation: search-b-pill-tint-in 300ms ease-in both;
+html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-anchor {
+  animation-duration: 300ms;
+  animation-timing-function: var(--search-morph-curve);
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-label {
   animation: search-pill-label-close 300ms ease-out both;
+}
+
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing):has(.search-keypad-clip) .search-morph-pill {
+  display: none;
 }
 
 /* The home card stays put: the search page slides up from its top edge on
@@ -1422,39 +1448,59 @@ html[data-search-anim="b"] .app-shell:has(.search-screen.search-closing) .nearby
   animation: none !important;
 }
 
-/* The risen card's rows are replaced, not stacked: its own content
-   fades out while the search rows fade in over the same surface. */
-html[data-search-anim="b"] .app-shell:has(.search-screen.search-fresh) .nearby-sheet > * {
-  animation: search-b-sheet-out 180ms ease-in both !important;
-}
-
-html[data-search-anim="b"] .app-shell:has(.search-screen.search-closing) .nearby-sheet > * {
-  animation: search-b-sheet-in 300ms ease-out both !important;
-}
-
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
   animation: none;
+  z-index: auto;
 }
 
-html[data-search-anim="b"] .search-screen.search-fresh .search-results {
-  animation: search-b-results-in 460ms ease-out both;
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .route-keypad {
+  background: none;
+  box-shadow: none;
 }
 
-/* The keypad alone morphs out of the pill, like variant A's bubble. */
+/* The bubble's fill lives on its own empty element: its inset/border-radius
+   animate on the main thread, so the rounded corners + shadow render on every
+   frame. A composited clip-path animation drops the `round` radii on
+   interpolated frames, which painted square corners mid-morph. The clip
+   element above it keeps the clip-path animation purely to clip the keypad
+   contents to the same rect. */
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-keypad-fill {
+  position: absolute;
+  z-index: 2;
+  display: block;
+  background: var(--search-pill-fill);
+  filter: drop-shadow(0 8px 30px rgba(0, 0, 0, 0.18));
+  pointer-events: none;
+}
+
+html[data-search-anim="b"] .search-screen.search-fresh .search-keypad-fill {
+  animation: search-b-bubble-open-inset 460ms var(--search-morph-curve) both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-keypad-fill {
+  animation: search-b-bubble-close-inset 300ms var(--search-morph-curve) both;
+}
+
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-keypad-clip {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+  will-change: clip-path;
+}
+
 html[data-search-anim="b"] .search-screen.search-fresh .route-keypad {
-  animation: search-b-kbd-morph 440ms var(--search-morph-curve, cubic-bezier(0.3, 0.8, 0.3, 1)) both;
+  --search-keypad-from: var(--search-label-x), var(--search-zero-to-pill-y);
+  --search-keypad-to: 0px, 0px;
+  animation: search-b-keypad-travel 460ms var(--search-morph-curve) both;
 }
 
-/* The keys fade early; the bubble surface itself shrinks back to the
-   home pill via search-b-pill-shrink on the morph pill underneath. */
 html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
-  animation: search-b-kbd-morph-out 160ms ease-in both;
+  --search-keypad-from: 0px, var(--search-drag-delta, 0px);
+  --search-keypad-to: var(--search-label-x), var(--search-zero-to-pill-y);
+  animation: search-b-keypad-travel 300ms var(--search-morph-curve) both;
 }
-
-html[data-search-anim="b"] .search-screen.search-closing .search-results {
-  animation: search-b-results-out 300ms ease-in both;
-}
-
 
 /* Toast confirming the search-open animation variant was toggled. */
 .anim-toast {
@@ -1499,127 +1545,71 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
   }
 }
 
-@keyframes search-b-pill-grow {
+@keyframes search-b-bubble-open {
+  from { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
+  to { clip-path: inset(var(--search-bubble-insets) round 24px); }
+}
+
+@keyframes search-b-bubble-close {
   from {
-    inset: var(--search-pill-insets);
-    border-radius: var(--search-from-radius, 36px);
-    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3);
-    opacity: 1;
+    clip-path: inset(
+      calc(var(--search-bubble-top) + var(--search-drag-delta, 0px))
+      var(--search-bubble-side)
+      calc(var(--search-bubble-bottom) - var(--search-drag-delta, 0px))
+      var(--search-bubble-side) round 24px);
   }
+  to { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
+}
 
-  80% {
-    opacity: 1;
-  }
+/* Same rects as the clip-path keyframes, but animated through inset +
+   border-radius for .search-keypad-fill so the corners stay rounded on
+   composited frames too. */
+@keyframes search-b-bubble-open-inset {
+  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); }
+  to { inset: var(--search-bubble-insets); border-radius: 24px; }
+}
 
-  to {
-    inset: 56% 14px calc(14px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px))) 14px;
+@keyframes search-b-bubble-close-inset {
+  from {
+    inset:
+      calc(var(--search-bubble-top) + var(--search-drag-delta, 0px))
+      var(--search-bubble-side)
+      calc(var(--search-bubble-bottom) - var(--search-drag-delta, 0px))
+      var(--search-bubble-side);
     border-radius: 24px;
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
-    /* Stays visible: the grown pill is the white bubble behind the keypad,
-       so the keyboard bubble always has a colored background. */
-    opacity: 1;
   }
+  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); }
 }
 
-@keyframes search-b-pill-tint {
-  from {
-    opacity: 1;
-  }
-
-  /* The pill's solid fill must lift off as it becomes the frosted keypad
-     bubble, or it would keep the rows behind it hidden. */
-  to {
-    opacity: 0;
-  }
-}
-
-/* Reverse of search-b-pill-grow: the keypad bubble shrinks back onto the
-   home search pill's rect instead of fading out. */
-@keyframes search-b-pill-shrink {
-  from {
-    inset: 56% 14px calc(14px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px))) 14px;
-    border-radius: 24px;
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
-    opacity: 1;
-  }
-
-  80% {
-    opacity: 1;
-  }
-
-  to {
-    inset: var(--search-pill-insets);
-    border-radius: var(--search-from-radius, 36px);
-    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3);
-    opacity: 1;
-  }
-}
-
-/* The fill lifts off while the pill is a bubble; bring it back as it
-   shrinks so it lands looking like the solid home pill again. */
-@keyframes search-b-pill-tint-in {
-  from {
-    opacity: 0;
-  }
-
-  60%, to {
-    opacity: 1;
-  }
-}
-
-/* Fades the page's white fill only (not the element's opacity) so the
-   shrinking bubble stays visible on top of it. */
 @keyframes search-b-shell-out {
   /* Resumes from --search-drag-delta when a drag release triggered the
      close, or 0 for a back-button close. Lands on the home card's top
      edge so the page visibly becomes the card again. */
   from {
     transform: translateY(var(--search-drag-delta, 0px));
-    background-color: #fff;
-    box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
-    visibility: visible;
+    opacity: 1;
   }
+
+  35% { opacity: 1; }
 
   to {
-    transform: translateY(var(--home-sheet-top));
-    background-color: #fff;
-    box-shadow: 0 12px 40px rgba(19, 33, 35, 0);
-    visibility: hidden;
+    transform: translateY(var(--search-home-top, var(--home-sheet-top)));
+    opacity: 0;
   }
-}
-
-@keyframes search-b-head-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-
-@keyframes search-b-pill-unslide-in {
-  from { translate: 0 calc(-1 * var(--home-sheet-top)); }
-  to { translate: 0 0; }
-}
-
-@keyframes search-b-pill-unslide-out {
-  from { translate: 0 calc(-1 * var(--search-drag-delta, 0px)); }
-  to { translate: 0 calc(-1 * var(--home-sheet-top)); }
 }
 
 @keyframes search-b-shell-rise {
   from {
-    transform: translateY(var(--home-sheet-top));
-    background-color: #fff;
-    box-shadow: 0 12px 40px rgba(19, 33, 35, 0.18);
+    opacity: 0;
+    transform: translateY(var(--search-home-top, var(--home-sheet-top)));
   }
+
+  40% { opacity: 1; }
 
   to {
     transform: translateY(0);
-    background-color: #fff;
-    box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
+    opacity: 1;
   }
-}
-
-@keyframes search-b-head {
-  0%, 18% { opacity: 0; }
-  100% { opacity: 1; }
 }
 
 @keyframes search-b-fade-in {
@@ -1654,46 +1644,9 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
   }
 }
 
-@keyframes search-b-kbd-morph {
-  from {
-    clip-path: inset(76% 22% 0% 22% round 30px);
-    opacity: 0.55;
-  }
-
-  to {
-    clip-path: inset(0px 0px 0px 0px round 24px);
-    opacity: 1;
-  }
-}
-
-@keyframes search-b-kbd-morph-out {
-  from {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes search-b-sheet-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-
-@keyframes search-b-sheet-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes search-b-results-in {
-  0%, 25% { opacity: 0; }
-  100% { opacity: 1; }
-}
-
-@keyframes search-b-results-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
+@keyframes search-b-keypad-travel {
+  from { transform: translate(var(--search-keypad-from)); }
+  to { transform: translate(var(--search-keypad-to)); }
 }
 
 @keyframes search-enter {
@@ -2119,40 +2072,35 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
 
 .route-keypad {
   flex: 0 0 auto;
-  padding: 4px 0 calc(clamp(2px, 1dvh, 10px) + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
+  padding: var(--keypad-top-padding) 0 var(--keypad-bottom-padding);
   background: #fff;
-  animation: keypad-enter 250ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
-@keyframes keypad-enter {
-  from {
-    opacity: 0;
-    translate: 0 18px;
-  }
+@keyframes search-close-no-motion {
+  from, to { opacity: 0; }
+}
 
-  to {
-    opacity: 1;
-    translate: 0 0;
-  }
+@keyframes search-open-no-motion {
+  from, to { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .route-keypad,
   .search-screen,
-  .search-screen:is(.search-fresh, .search-closing) .search-morph-pill,
-  .search-screen:is(.search-fresh, .search-closing) .search-morph-pill::before,
+  .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask,
+  .search-screen.search-fresh .search-morph-pill-mask::before,
+  html:not([data-search-anim="b"]) .search-screen.search-closing .search-morph-pill-mask::before,
+  .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-anchor,
   .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
   .search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
     animation: none;
   }
 
-  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing),
-  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-header,
-  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-results,
   html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip,
+  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing)
+    :is(.search-morph-pill-mask, .search-morph-pill-anchor, .search-morph-pill-label, .search-keypad-clip, .search-surface),
   html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .route-keypad,
-  html[data-search-anim="b"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet,
-  html[data-search-anim="b"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet > * {
+  html[data-search-anim="b"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet {
     animation: none !important;
   }
 
@@ -2161,9 +2109,34 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
     clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
   }
 
-  .search-screen.search-fresh .search-morph-pill,
-  .search-closing {
+  .search-screen.search-fresh .search-morph-pill {
     display: none;
+  }
+
+  .search-screen.search-fresh,
+  html:not([data-search-anim="b"]) .search-screen.search-fresh,
+  html[data-search-anim="b"] .search-screen.search-fresh {
+    animation: search-open-no-motion 1ms;
+  }
+
+  html[data-search-anim="b"] .search-screen.search-fresh .search-surface {
+    box-shadow: none;
+  }
+
+  html[data-search-anim="b"] .search-screen.search-fresh .search-keypad-clip {
+    display: contents;
+  }
+
+  html[data-search-anim="b"] .search-screen.search-fresh .route-keypad {
+    background: var(--search-pill-fill);
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18), var(--search-pill-edge);
+  }
+
+  .search-screen.search-closing,
+  html:not([data-search-anim="b"]) .search-screen.search-closing,
+  html[data-search-anim="b"] .search-screen.search-closing {
+    animation: search-close-no-motion 1ms;
+    opacity: 0;
   }
 
   .app-shell:has(> .search-screen.search-closing) .search-pill {
@@ -2176,13 +2149,13 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
   display: flex;
   min-width: 0;
   max-width: 100%;
-  min-height: 50px;
+  min-height: var(--keypad-letter-height);
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   align-items: center;
   justify-content: flex-start;
   gap: 0;
-  margin: 0 0 4px;
+  margin: 0 0 var(--keypad-letter-gap);
   padding-inline: 10vw 0;
   scrollbar-width: none;
 }
@@ -2217,8 +2190,8 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
 }
 
 .keypad-digits button {
-  height: clamp(28px, 9dvh, 63px);
-  min-height: 0;
+  height: var(--keypad-digit-height);
+  min-height: var(--keypad-digit-min-height);
   border-radius: 0;
   background: transparent;
   color: #111;
@@ -2229,8 +2202,8 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
 /* Short phones: the floating search bubble still leaves room for a few
    result rows when the keypad compacts further. */
 @media (max-height: 640px) {
-  .keypad-digits button {
-    height: 24px;
+  .search-screen {
+    --keypad-digit-height: 24px;
   }
 
   .keypad-letters button {
@@ -4094,8 +4067,8 @@ button.favourite-card:active {
     height: 72vh;
   }
 
-  .keypad-digits button {
-    min-height: 40px;
+  .search-screen {
+    --keypad-digit-min-height: 40px;
   }
 }
 

@@ -63,6 +63,16 @@ test('Home padding clears old insets if less than 120 pixels would remain visibl
   assert.equal(JSON.stringify(window.padding().padding), '{"top":0,"bottom":0,"left":0,"right":0}');
 });
 
+test('Home padding ignores a prewarmed search header until search is shown', () => {
+  const { window, elements } = harness();
+  elements['.home-page .home-overlay'] = {};
+  const header = { getBoundingClientRect: () => ({ top: 0, bottom: 84, height: 84 }) };
+  elements['.search-header'] = header;
+  assert.equal(window.padding().padding.top, 48);
+  elements['.search-screen .search-header'] = header;
+  assert.equal(window.padding().padding.top, 84);
+});
+
 test('route framing clears retained Home padding before single-stop and route fits', () => {
   const { window, camera } = harness();
   for (const coordinates of [[[114, 22]], [[114, 22], [115, 23]]]) {

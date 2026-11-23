@@ -5,9 +5,12 @@ const vm = require("node:vm");
 
 const script = fs.readFileSync(require.resolve("./sheet-drag.js"), "utf8");
 
-function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0 } = {}) {
+function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, nearbyTop = 0, searchAnim = "b", searchUnder = false } = {}) {
     const listeners = new Map();
+    const frames = [];
+    const observers = new Map();
     const style = new Map();
+    const rootStyle = new Map();
     const attributes = new Map();
     const closeButton = { clicks: 0, click() { this.clicks += 1; } };
     const action = {
@@ -58,10 +61,20 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0 }
     } };
 
     const root = { addEventListener: (type, fn, opts) => listeners.set(type + (opts === true ? ":capture" : ""), fn) };
+    root.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
+    let freshSearch = null;
+    let prewarmSearch = null;
+    const bodyClassAdds = [];
+    root.querySelector = (selector) => selector === ".nearby-sheet"
+        ? { getBoundingClientRect: () => ({ top: nearbyTop }) }
+        : selector === ":scope > .search-screen.search-fresh" ? freshSearch
+        : selector === ":scope > .search-prewarm" ? prewarmSearch
+        : selector === ":scope > .search-screen:not(.search-under)" && kind === "search" && !searchUnder ? sheet : null;
     vm.runInNewContext(script, {
         document: {
-            documentElement: {},
-            body: { classList: { add() {}, remove() {}, contains: () => false } },
+            documentElement: { dataset: { searchAnim }, style: { setProperty: rootStyle.set.bind(rootStyle) } },
+            addEventListener: (type, fn) => listeners.set("document:" + type, fn),
+            body: { classList: { add: (name) => bodyClassAdds.push(name), remove() {}, contains: () => false } },
             createElement: () => ({
                 className: "",
                 style: {},
@@ -75,25 +88,119 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0 }
         matchMedia: () => ({ matches: false }),
         setTimeout: (fn) => { fn(); return 0; },
         clearTimeout: () => {},
+        requestAnimationFrame: (fn) => frames.push(fn),
         MutationObserver: class {
-            observe() {}
+            constructor(callback) { this.callback = callback; }
+            observe(node) {
+                if (!observers.has(node)) observers.set(node, []);
+                observers.get(node).push(this.callback);
+            }
             disconnect() {}
         },
         window: {
             innerHeight: 1000,
-            addEventListener: () => {},
+            addEventListener: (type, callback) => listeners.set("window:" + type, callback),
             setTimeout: (fn) => { fn(); return 0; },
         },
     });
     sheet.panel = panel;
-    return { action, sheet, panel, style, attributes, closeButton, emit(type, payload) {
+    return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, emitWindow(type) {
+        listeners.get("window:" + type)();
+    }, emit(type, payload) {
         listeners.get(type)({ type, isPrimary: true, button: 0, pointerId: 1, clientX: 0, clientY: 0, target, ...payload });
+    }, clickSearchPill() {
+        const pill = { getBoundingClientRect: () => ({ left: 80, top: 700, width: 240, height: 60 }) };
+        listeners.get("document:click")({
+            target: { closest: (selector) => selector === ".search-pill" ? pill : null },
+        });
+    }, mountFreshSearch() {
+        freshSearch = Object.assign(sheet, { matches: (selector) => selector === ".search-fresh" });
+        for (const callback of observers.get(root)) callback();
+    }, mountPrewarmSearch() {
+        prewarmSearch = sheet;
+        for (const callback of observers.get(root)) callback();
+    }, showPrewarmSearch() {
+        freshSearch = Object.assign(prewarmSearch, { matches: (selector) => selector === ".search-fresh" });
+        prewarmSearch = null;
+        for (const callback of observers.get(sheet)) callback();
+    }, nextFrame() {
+        for (const callback of frames.splice(0)) callback();
     }, emitScroll() {
         listeners.get("scroll:capture")({ target: sheet });
     }, emitTouch(type, y) {
         listeners.get(type)({ type, target, touches: [{ clientY: y }] });
     } };
 }
+
+test("native Back leaves the Home animation alone when Search owns the close", () => {
+    for (const searchAnim of ["a", "b"]) {
+        const search = setup("search", { searchAnim });
+        search.emitWindow("hk-back");
+        assert.ok(!search.bodyClassAdds.includes("spring-back"));
+    }
+
+    const under = setup("search", { searchUnder: true });
+    under.emitWindow("hk-back");
+    assert.ok(under.bodyClassAdds.includes("spring-back"));
+});
+
+test("the search pill tap anchors the transition to the visible nearby sheet", () => {
+    const scrolled = setup("search", { nearbyTop: 235 });
+    scrolled.clickSearchPill();
+    assert.equal(scrolled.rootStyle.get("--search-home-top"), "225px");
+
+    const full = setup("search", { nearbyTop: -30 });
+    full.clickSearchPill();
+    assert.equal(full.rootStyle.get("--search-home-top"), "0px");
+});
+
+test("A starts at the tapped pill rect and arms the morph after a paint opportunity", () => {
+    const a = setup("search", { searchAnim: "a" });
+    a.clickSearchPill();
+    assert.equal(a.rootStyle.get("--search-from-top"), "690px");
+    assert.equal(a.rootStyle.get("--search-from-right"), "80px");
+    assert.equal(a.rootStyle.get("--search-from-bottom"), "50px");
+    assert.equal(a.rootStyle.get("--search-from-radius"), "30px");
+    a.mountFreshSearch();
+    a.nextFrame();
+    assert.equal(a.attributes.has("data-search-morph-ready"), false);
+    a.nextFrame();
+    assert.equal(a.attributes.has("data-search-morph-ready"), true);
+});
+
+test("A does not arm a search screen dismissed before the paint", () => {
+    const a = setup("search", { searchAnim: "a" });
+    a.mountFreshSearch();
+    a.nextFrame();
+    a.sheet.isConnected = false;
+    a.nextFrame();
+    assert.equal(a.attributes.has("data-search-morph-ready"), false);
+});
+
+test("A arms a prewarmed search when its class changes without remounting", () => {
+    const a = setup("search", { searchAnim: "a" });
+    a.mountPrewarmSearch();
+    a.nextFrame();
+    assert.equal(a.attributes.has("data-search-morph-ready"), false);
+    a.showPrewarmSearch();
+    a.nextFrame();
+    assert.equal(a.attributes.has("data-search-morph-ready"), false);
+    a.nextFrame();
+    assert.equal(a.attributes.has("data-search-morph-ready"), true);
+});
+
+test("the search sheet keeps the drag offset for the closing animation", () => {
+    const { action, emit, style } = setup("search");
+    emit("pointerdown", { clientY: 50 });
+    emit("pointerup", { clientY: 82 });
+    assert.equal(action.clicks, 0);
+    assert.equal(style.has("--search-drag-delta"), false);
+
+    emit("pointerdown", { clientY: 50 });
+    emit("pointerup", { clientY: 125 });
+    assert.equal(action.clicks, 1);
+    assert.equal(style.get("--search-drag-delta"), "75px");
+});
 
 test("a bookmark pull follows the pointer and dismisses only beyond the snap distance", async () => {
     const { action, sheet, style, attributes, emit } = setup("favourites");

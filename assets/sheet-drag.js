@@ -274,6 +274,18 @@
     document.addEventListener?.(
         "click",
         (event) => {
+            const pill = event.target.closest?.(".search-pill");
+            if (pill) {
+                if (document.documentElement.dataset.searchAnim !== "b") {
+                    const rect = pill.getBoundingClientRect();
+                    window.__hkMorphVars("--search-from", rect, rect.height / 2);
+                }
+                const sheet = root.querySelector(".nearby-sheet");
+                if (sheet) {
+                    const top = sheet.getBoundingClientRect().top - root.getBoundingClientRect().top;
+                    document.documentElement.style.setProperty("--search-home-top", `${Math.max(0, top)}px`);
+                }
+            }
             const src = event.target.closest?.("[data-morph-src]");
             if (!src) return;
             const target = src.getAttribute("data-morph-src");
@@ -289,6 +301,27 @@
         },
         true,
     );
+
+    let stagedSearch;
+    const armSearch = () => {
+        if (document.documentElement.dataset.searchAnim === "b") return;
+        const screen = root.querySelector(":scope > .search-screen.search-fresh");
+        if (stagedSearch === screen) return;
+        stagedSearch = screen;
+        if (!screen) return;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (screen.isConnected && screen.matches(".search-fresh")) {
+                screen.setAttribute("data-search-morph-ready", "");
+            }
+        }));
+    };
+    const warmSearch = new MutationObserver(armSearch);
+    new MutationObserver(() => {
+        const screen = root.querySelector(":scope > .search-prewarm");
+        warmSearch.disconnect();
+        if (screen) warmSearch.observe(screen, { attributes: true, attributeFilter: ["class"] });
+        armSearch();
+    }).observe(root, { childList: true });
 
     // --- Route sheet: Wheels-style scroll-driven sheet ---------------------
     // `.route-detail` and `.journey-screen` are full-viewport scroll
@@ -453,7 +486,9 @@
         },
         true,
     );
-    window.addEventListener("hk-back", springBack);
+    window.addEventListener("hk-back", () => {
+        if (!root.querySelector(":scope > .search-screen:not(.search-under)")) springBack();
+    });
     // Rust-driven back flips (button/Android Back) fire this once the page
     // below remounts — same reveal bounce as a pull-dismiss.
     window.addEventListener("hk-spring-back", springBack);
@@ -603,9 +638,7 @@
             closing = sheet;
             action.click();
             setTimeout(() => {
-                sheet.style.removeProperty("transform");
-                sheet.style.removeProperty("--search-drag-delta");
-                closing = undefined;
+                if (closing === sheet) closing = undefined;
             }, 400);
             return;
         }

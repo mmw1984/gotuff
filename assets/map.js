@@ -111,14 +111,15 @@
     let top = Math.min(48, height * 0.15);
     let bottom = 0;
     let right = 0;
-    for (const selector of [".search-header", ".mode-chips", ".nearby-sheet"]) {
+    const searchHeader = ".search-screen .search-header";
+    for (const selector of [searchHeader, ".mode-chips", ".nearby-sheet"]) {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       if (!rect || rect.height <= 0) {
         if (selector === ".nearby-sheet" && !wide) bottom = Math.max(bottom, height * 0.35);
         continue;
       }
       if (rect.top >= bounds.bottom || rect.bottom <= bounds.top) continue;
-      if (selector === ".search-header") {
+      if (selector === searchHeader) {
         top = Math.max(top, Math.min(bounds.bottom, rect.bottom) - bounds.top);
       } else if (wide) {
         // Regular width: the chips/sheet form a trailing side column — pad
@@ -198,6 +199,31 @@
       backClose?.classList.toggle("back-armed", progress > 0);
       return;
     }
+    // The search sheet dismisses straight down into the Home pill in variant
+    // B, so its preview tracks the same vertical axis — the generic sideways
+    // shrink below would fight the release animation. --search-drag-delta
+    // seeds search-b-shell-out exactly like a finger drag on the grip does.
+    const searchScreen =
+      document.querySelector(".search-screen:not(.search-under)");
+    if (searchScreen && document.documentElement.dataset.searchAnim === "b") {
+      clearTimeout(backTimer);
+      if (!backPanel) {
+        backPanel = searchScreen;
+        backPanel.style.transition = "none";
+        backPanel.style.animation = "none";
+      }
+      backPanel.classList.add("back-dragging");
+      const delta = progress * window.innerHeight * 0.1;
+      backPanel.style.transform = `translateY(${delta}px)`;
+      backPanel.style.setProperty("--search-drag-delta", `${delta}px`);
+      if (!backDim) {
+        backDim = document.createElement("div");
+        backDim.className = "back-dim";
+        searchScreen.parentElement?.insertBefore(backDim, searchScreen);
+      }
+      backDim.style.opacity = String(Math.min(1, progress * 10));
+      return;
+    }
     if (!backTarget) {
       backTarget = document.querySelector(".favourites-sheet, .station-sheet, .search-screen, .route-detail, .nearby-sheet.expanded");
       if (!backTarget) return;
@@ -221,6 +247,11 @@
     if (backPanel) {
       backPanel.style.transition = "transform 200ms cubic-bezier(.2,1.4,.4,1)";
       backPanel.style.transform = "translateY(0)";
+      if (backPanel.classList?.contains("search-screen")) {
+        // Springing home also drops the seeded offset, or the next close
+        // would resume from the cancelled drag's position.
+        backPanel.style.removeProperty("--search-drag-delta");
+      }
       if (backDim) backDim.style.opacity = "0";
       backClose?.classList.remove("back-armed");
       backTimer = setTimeout(clearBack, 210);
@@ -242,9 +273,21 @@
     });
     backTimer = setTimeout(clearBack, 210);
   };
+  // On commit the search sheet keeps its dragged offset: search-closing's
+  // transform reset plus the seeded --search-drag-delta hand the sheet to
+  // search-b-shell-out without snapping back to the top first. A cancel or
+  // any other panel still springs home through restoreBack.
+  const commitBack = () => {
+    if (backPanel?.classList?.contains("search-screen")) {
+      if (backDim) backDim.style.opacity = "0";
+      backTimer = setTimeout(clearBack, 210);
+      return;
+    }
+    restoreBack();
+  };
   window.addEventListener("hk-back-cancel", restoreBack);
-  window.addEventListener("hk-back", restoreBack);
-  window.addEventListener("popstate", restoreBack);
+  window.addEventListener("hk-back", commitBack);
+  window.addEventListener("popstate", commitBack);
 
   function kickRepaint() {
     if (!loaded) return;

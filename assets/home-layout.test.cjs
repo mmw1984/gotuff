@@ -10,7 +10,7 @@ const rule = selector => {
 };
 
 test('home chips ride 17px above the sheet edge', () => {
-  assert.match(rule('.home-overlay'), /--home-sheet-top: 60\.5vh;/);
+  assert.match(rule(':root'), /--home-sheet-top: 60\.5vh;/);
   assert.match(rule('.home-overlay'), /--home-chip-height: 42px;/);
   assert.match(rule('.home-overlay'), /--home-chip-sheet-gap: 17px;/);
   assert.match(rule('.mode-chip'), /height: var\(--home-chip-height\);/);
@@ -19,6 +19,74 @@ test('home chips ride 17px above the sheet edge', () => {
   // ride up with it as the overlay scrolls, then leave with the edge.
   assert.match(rule('.mode-chips'), /position: absolute;/);
   assert.match(rule('.mode-chips'), /top: calc\(var\(--home-sheet-top\) - var\(--home-chip-height\) - var\(--home-chip-sheet-gap\)\);/);
+});
+
+test('B search reveals its sheet and rows together over the home card', () => {
+  const opening = 'html[data-search-anim="b"] .search-screen.search-fresh';
+  assert.match(rule(`${opening} .search-surface`), /animation: search-b-shell-rise /);
+  assert.match(rule('@keyframes search-b-shell-rise'), /from\s*\{\s*opacity: 0;/);
+  assert.doesNotMatch(css, /search-b-(?:head|results-in)\b/);
+});
+
+test('search pill geometry uses stationary boxes with synchronized masks', () => {
+  const fresh = '.search-screen.search-fresh';
+  const closing = '.search-screen.search-closing';
+  assert.match(rule(`html:not([data-search-anim="b"]) ${fresh}`), /animation: search-clip-open /);
+  assert.match(rule(`html:not([data-search-anim="b"]) ${closing}`), /animation: search-clip-close /);
+  assert.match(rule(`${fresh} .search-morph-clip`), /search-content-open /);
+  assert.match(rule(`${closing} .search-morph-clip`), /search-content-close /);
+  for (const [state, phase] of [[fresh, 'open'], [closing, 'close']]) {
+    const mask = rule(`html[data-search-anim="b"] ${state} :is(.search-morph-pill-mask, .search-keypad-clip)`);
+    assert.match(mask, new RegExp(`animation: search-b-bubble-${phase} `));
+  }
+  assert.doesNotMatch(css, /@keyframes search-(?:pill-box-|b-pill-)/);
+});
+
+test('B search derives bubble height from the keypad rows before the first paint', () => {
+  const search = 'html[data-search-anim="b"] .search-screen';
+  assert.match(rule(search), /--search-kbd-h: calc\([\s\S]*4 \* max\(var\(--keypad-digit-height\), var\(--keypad-digit-min-height\)\)/);
+  assert.match(rule(`${search}:has(.keypad-letters)`), /--search-kbd-letters: calc\(var\(--keypad-letter-height\) \+ var\(--keypad-letter-gap\)\);/);
+  assert.match(rule('.keypad-digits button'), /height: var\(--keypad-digit-height\);/);
+  assert.match(rule('.keypad-letters'), /min-height: var\(--keypad-letter-height\);/);
+  assert.match(rule(`${search} .search-results`), /padding-bottom: calc\(var\(--search-kbd-h\) \+ var\(--search-bubble-bottom\)\);/);
+});
+
+test('A holds the opening mask and content at their first keyframe until ready', () => {
+  const gate = 'html:not([data-search-anim="b"]) .search-screen.search-fresh:not([data-search-morph-ready])';
+  assert.match(rule(gate), /--search-open-play-state: paused;/);
+  for (const layer of ['html:not([data-search-anim="b"]) .search-screen.search-fresh', '.search-screen.search-fresh .search-morph-clip']) {
+    assert.match(rule(layer), /animation-play-state: var\(--search-open-play-state, running\);/);
+  }
+});
+
+test('A closing gradient and inset edge track the shrinking pill bounds', () => {
+  const closing = 'html:not([data-search-anim="b"]) .search-screen.search-closing';
+  const fill = rule('.search-morph-pill-mask::before');
+  assert.match(fill, /background: var\(--search-pill-fill\);/);
+  assert.match(fill, /box-shadow: var\(--search-pill-edge\);/);
+  assert.match(rule(`${closing} .search-morph-pill-mask::before`), /search-pill-tint-close 460ms ease-out both,\s*search-pill-fill-close 460ms var\(--search-morph-curve\) both;/);
+  assert.match(css, /@keyframes search-pill-fill-close\s*\{\s*from \{ inset: 0; border-radius: var\(--search-to-radius, 28px\); \}\s*to \{ inset: var\(--search-pill-insets\); border-radius: var\(--search-from-radius, 36px\); \}/);
+});
+
+test('B carries the visible keypad inside the same clipped bubble in both directions', () => {
+  const search = 'html[data-search-anim="b"] .search-screen';
+  const morph = `${search}:is(.search-fresh, .search-closing)`;
+  assert.match(rule(`${morph}:has(.search-keypad-clip) .search-morph-pill`), /display: none;/);
+  assert.match(rule(`${morph} .search-keypad-fill`), /background: var\(--search-pill-fill\);/);
+  assert.match(rule(`${search}.search-fresh .search-keypad-fill`), /animation: search-b-bubble-open-inset 460ms var\(--search-morph-curve\) both;/);
+  assert.match(rule(`${search}.search-closing .search-keypad-fill`), /animation: search-b-bubble-close-inset 300ms var\(--search-morph-curve\) both;/);
+  assert.match(rule(`${morph} .search-keypad-clip`), /will-change: clip-path;/);
+  const opening = rule(`${search}.search-fresh .route-keypad`);
+  const closing = rule(`${search}.search-closing .route-keypad`);
+  assert.match(opening, /--search-keypad-from: var\(--search-label-x\), var\(--search-zero-to-pill-y\);/);
+  assert.match(opening, /animation: search-b-keypad-travel 460ms var\(--search-morph-curve\) both;/);
+  assert.match(closing, /--search-keypad-from: 0px, var\(--search-drag-delta, 0px\);/);
+  assert.match(closing, /--search-keypad-to: var\(--search-label-x\), var\(--search-zero-to-pill-y\);/);
+  assert.match(closing, /animation: search-b-keypad-travel 300ms var\(--search-morph-curve\) both;/);
+  assert.match(rule(`${search}.search-fresh :is(.search-morph-pill-mask, .search-keypad-clip)`), /animation: search-b-bubble-open 460ms var\(--search-morph-curve\) both;/);
+  assert.match(rule(`${search}.search-closing :is(.search-morph-pill-mask, .search-keypad-clip)`), /animation: search-b-bubble-close 300ms var\(--search-morph-curve\) both;/);
+  assert.match(rule(`${search}.search-closing .search-surface`), /animation: search-b-shell-out 300ms ease-in-out both;/);
+  assert.doesNotMatch(css, /search-b-kbd-keys-(?:in|out|return)/);
 });
 
 test('home sheet expands by scrolling, same model as the route sheet', () => {

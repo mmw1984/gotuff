@@ -71,9 +71,7 @@ static LOCATE_RECENTER_UNTIL: GlobalSignal<Option<Instant>> = Signal::global(|| 
 /// kilometres off and would hop the map away from a better position.
 const LOCATE_RECENTER_MAX_ACCURACY_M: f64 = 300.0;
 
-/// Live only when Search was entered by tapping the home search pill — the
-/// screen then plays the pill→page container morph once, while re-entering
-/// Search via Back (e.g. returning from a route) keeps the generic slide-in.
+/// Search is still playing the entrance from the home search pill.
 static SEARCH_JUST_OPENED: GlobalSignal<bool> = Signal::global(|| false);
 
 static SEARCH_CLOSING: GlobalSignal<bool> = Signal::global(|| false);
@@ -935,6 +933,38 @@ pub fn App() -> Element {
     let show_splash = use_signal(|| true);
     let splash_fading = use_signal(|| false);
     let main_css_ready = use_signal(|| false);
+    let mut warm_search = use_signal(|| None::<bool>);
+
+    use_effect(move || {
+        if !main_css_ready()
+            || onboarded() != Some(true)
+            || !matches!(screen(), Screen::Home)
+            || warm_search().is_some()
+        {
+            return;
+        }
+        spawn(async move {
+            let evaluation = document::eval(
+                r#"
+                    if (document.documentElement.dataset.searchAnim === "b") return false;
+                    await new Promise(resolve => {
+                        if (window.requestIdleCallback) {
+                            requestIdleCallback(resolve, { timeout: 200 });
+                        } else {
+                            requestAnimationFrame(() => setTimeout(resolve, 0));
+                        }
+                    });
+                    return document.documentElement.dataset.searchAnim !== "b";
+                "#,
+            );
+            if evaluation.join::<bool>().await.unwrap_or(false)
+                && matches!(*screen.peek(), Screen::Home)
+                && warm_search.peek().is_none()
+            {
+                warm_search.set(Some(true));
+            }
+        });
+    });
 
     use_effect(move || {
         let can_go_back =
@@ -1399,6 +1429,9 @@ pub fn App() -> Element {
     });
 
     use_effect(|| {
+        document::eval(
+            "document.documentElement.dataset.searchAnim = localStorage.getItem('hk-search-anim') || 'a';",
+        );
         document::eval(include_str!("../../assets/sheet-drag.js"));
     });
 
@@ -1410,8 +1443,9 @@ pub fn App() -> Element {
         }
     });
 
+    let home_map_visible = use_memo(move || matches!(screen(), Screen::Home | Screen::Search(_)));
     use_effect(move || {
-        if screen() != Screen::Home {
+        if !home_map_visible() {
             // Route detail draws its own geometry — the home-only MTR/tram
             // overlays must not bleed into it. Amenity finders overlay Home
             // too: leftover tram stops stay tappable and a tap would open
@@ -1797,6 +1831,9 @@ pub fn App() -> Element {
         None
     };
     let effective_search_mode = search_mode.or(under_search_page);
+    let prewarm_search = warm_search() == Some(true)
+        && search_mode.is_none()
+        && matches!(current_screen, Screen::Home);
     let search_key = match effective_search_mode {
         Some(SearchMode::Bus) => "search-bus",
         Some(SearchMode::Minibus) => "search-gmb",
@@ -1904,7 +1941,7 @@ if (window.__hkMeasurePill !== measurePill) {
         keep_eta_rows(&mut departures);
         let boosted = nearby_boost();
         if !boosted.is_empty() {
-            departures.sort_by_key(|a| std::cmp::Reverse(row_boosted(a, &boosted)));
+            departures.sort_by_key(|row| std::cmp::Reverse(row_boosted(row, &boosted)));
         }
         departures
     });
@@ -2096,6 +2133,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                     class: "search-pill",
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
+                                        warm_search.set(Some(false));
                                         *SEARCH_JUST_OPENED.write() = true;
                                         *SEARCH_CLOSING.write() = false;
                                         push_navigation(screen, navigation_stack, Screen::Search(SearchMode::All));
@@ -2443,23 +2481,20 @@ t.classList.add('anim-toast-show');"#;
                 }
             }
             // One SearchScreen instance for both states: while open it fills
-            // the screen, and for ~300ms after popping to Home it stays
+            // the screen, and after popping to Home it stays
             // mounted (closing) so the real page shrinks back into the pill
             // over the remounted Home — no second copy is drawn.
-            if search_mode.is_some() || SEARCH_CLOSING() || under_search_page.is_some() {
+            if prewarm_search || search_mode.is_some() || SEARCH_CLOSING() || under_search_page.is_some() {
                 SearchScreen {
                     key: "{search_key}",
                     mode: effective_search_mode.unwrap_or(SearchMode::All),
                     lang: language(),
-                    route_index: search_routes(),
+                    search_index: search_routes,
                     gmb_detail_cache,
                     gmb_loading,
                     fresh: SEARCH_JUST_OPENED() && search_mode.is_some(),
-                    // Once armed, keep `search-closing` for the whole window:
-                    // a transient stack/screen flip mid-close (the pop races a
-                    // re-render) must replay the fade, not drop the class and
-                    // flash the fully opaque page for a frame or two.
                     closing: SEARCH_CLOSING(),
+                    prewarm: prewarm_search,
                     under: under_search_page.is_some() && !SEARCH_CLOSING(),
                     on_close: move |_| request_navigation_back(),
                     on_open: move |route| {
@@ -2764,10 +2799,6 @@ fn handle_navigation_back(
     // instance survives the same render and shrinks instead of unmounting.
     if leaving_search && matches!(peek_next, Screen::Home | Screen::Favourites) {
         *SEARCH_CLOSING.write() = true;
-        spawn(async move {
-            Delay::new(Duration::from_millis(475)).await;
-            *SEARCH_CLOSING.write() = false;
-        });
     }
     // Seamless exit: mark the leaving page while it is still mounted, then
     // flip the screen once the motion has landed — the same keep-alive
@@ -3581,11 +3612,12 @@ fn NearbyResultRows(
 fn SearchScreen(
     mode: SearchMode,
     lang: Lang,
-    route_index: Arc<[api::search::SearchRoute]>,
+    search_index: Signal<Arc<[api::search::SearchRoute]>>,
     gmb_detail_cache: Signal<GmbDetailCache>,
     gmb_loading: Signal<HashSet<GmbKey>>,
     fresh: bool,
     closing: bool,
+    prewarm: bool,
     /// Mounted beneath a page it opened: rendered inert and below the
     /// active page's stacking layer so coming back is a reveal, not a
     /// remount.
@@ -3603,19 +3635,21 @@ fn SearchScreen(
 ) -> Element {
     let mut query = use_signal(String::new);
     let mut keyboard_enabled = use_signal(|| false);
-    use_effect(|| {
-        document::eval(
-            "document.documentElement.dataset.searchAnim = localStorage.getItem('hk-search-anim') || 'a';",
-        );
-    });
     let mut backspace_hold = use_signal(|| None::<Task>);
     let mut long_pressed_backspace = use_signal(|| false);
     const PAGE_SIZE: usize = 48;
     let mut shown = use_signal(|| PAGE_SIZE);
     let mut prefix_only = use_signal(|| true);
     let current = query().trim().to_uppercase();
-    let index = Arc::clone(&route_index);
-    let results = use_memo(move || search_entries(&query.read(), mode, &index, prefix_only()));
+    let route_index = search_index();
+    let results = use_memo(move || {
+        let query = query.read();
+        if query.trim().is_empty() {
+            Vec::new()
+        } else {
+            search_entries(&query, mode, &search_index.read(), prefix_only())
+        }
+    });
     // Pack stop search runs alongside route search so a place name can jump
     // straight to journey planning.
     let stop_results = use_memo(move || api::journey::search_stops(&query.read(), 6));
@@ -3627,34 +3661,9 @@ fn SearchScreen(
         SEARCH_REVEALED();
         recent_routes.restart();
     });
-    // The B-variant keypad floats over the results, so the list needs to
-    // know the bubble's real height to pad its tail — CSS can't compute it
-    // (it depends on clamped dvh rows) — measure after mount and on resize.
-    use_effect(move || {
-        document::eval(
-            r#"const measureKbd = () => requestAnimationFrame(() => {
-                const k = document.querySelector('.search-screen .route-keypad');
-                if (k) {
-                    k.closest('.search-morph-clip')?.style.setProperty(
-                        '--search-kbd-h',
-                        k.offsetHeight + 'px'
-                    );
-                }
-            });
-            measureKbd();
-            // Rotation changes the keypad's clamped row heights; re-measure
-            // so the results' tail padding still clears the bubble.
-            if (window.__hkMeasureKbd !== measureKbd) {
-                window.removeEventListener('resize', window.__hkMeasureKbd);
-                window.__hkMeasureKbd = measureKbd;
-                window.addEventListener('resize', measureKbd);
-            }"#,
-        );
-    });
-    let default_index = Arc::clone(&route_index);
     let default_entries = use_memo(move || {
         let recent = recent_routes.read().clone().unwrap_or_default();
-        default_search_entries(mode, &default_index, &recent)
+        default_search_entries(mode, &search_index.read(), &recent)
     });
     let results = if current.is_empty() {
         default_entries.read()
@@ -3688,9 +3697,13 @@ fn SearchScreen(
         0
     };
     let valid_letters = valid_route_letters(&current, mode, &route_index);
-    let valid_digits = valid_route_digits(&current, mode, &route_index);
+    let valid_digits =
+        (!current.is_empty()).then(|| valid_route_digits(&current, mode, &route_index));
     let digit_class = |digit: char| {
-        if current.is_empty() || valid_digits.contains(&digit) {
+        if valid_digits
+            .as_ref()
+            .is_none_or(|digits| digits.contains(&digit))
+        {
             ""
         } else {
             "keypad-disabled"
@@ -3705,11 +3718,25 @@ fn SearchScreen(
                 "search-screen search-fresh"
             } else if under {
                 "search-screen search-under"
+            } else if prewarm {
+                "search-prewarm"
             } else {
                 "search-screen"
             },
             "data-draggable-sheet": "search",
+            "inert": prewarm.then_some(""),
+            onanimationend: move |event| match event.animation_name().as_str() {
+                "search-clip-open" | "search-open-no-motion" if fresh => {
+                    *SEARCH_JUST_OPENED.write() = false;
+                }
+                "search-clip-close" | "search-close-no-motion" if closing => {
+                    *SEARCH_CLOSING.write() = false;
+                }
+                _ => {}
+            },
             div { class: "search-morph-pill", aria_hidden: "true",
+                div { class: "search-morph-pill-mask",
+                div { class: "search-morph-pill-anchor",
                 span { class: "search-morph-pill-label",
                     SearchIcon {}
                     span { class: "search-prompt",
@@ -3718,8 +3745,20 @@ fn SearchScreen(
                         "{text(lang, Text::SearchPromptSuffix)}"
                     }
                 }
+                }
+                }
             }
             div { class: "search-morph-clip",
+            onanimationend: move |event| match event.animation_name().as_str() {
+                "search-b-shell-rise" if fresh => {
+                    *SEARCH_JUST_OPENED.write() = false;
+                }
+                "search-b-shell-out" if closing => {
+                    *SEARCH_CLOSING.write() = false;
+                }
+                _ => {}
+            },
+            div { class: "search-surface",
             header { class: "search-header", "data-sheet-grip": true,
                 button {
                     class: "back-button",
@@ -3996,7 +4035,10 @@ fn SearchScreen(
                     }
                 }
             }
+            }
             if !keyboard_enabled() {
+            div { class: "search-keypad-fill", aria_hidden: "true" }
+            div { class: "search-keypad-clip",
             div { class: "route-keypad",
                 if !valid_letters.is_empty() {
                     div { class: "keypad-letters",
@@ -4117,6 +4159,7 @@ if (window.visualViewport && !window.__hkImeWatch) {
                         BackspaceIcon {}
                     }
                 }
+            }
             }
             }
             }
