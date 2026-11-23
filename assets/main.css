@@ -1325,6 +1325,19 @@ html[data-search-anim="b"] .search-screen .search-results {
   );
 }
 
+/* Landscape: keep the bubble keypad-sized instead of stretching edge to
+   edge, and compact the digit rows so it can't swallow the results. */
+@media (orientation: landscape) {
+  html[data-search-anim="b"] .search-screen .route-keypad {
+    right: max(14px, calc(50% - 280px));
+    left: max(14px, calc(50% - 280px));
+  }
+
+  html[data-search-anim="b"] .keypad-digits button {
+    height: clamp(20px, 8dvh, 40px);
+  }
+}
+
 html[data-search-anim="b"] .search-screen.search-fresh {
   animation: search-b-shell 460ms ease-out both;
 }
