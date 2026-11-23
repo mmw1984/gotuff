@@ -321,6 +321,19 @@
                 if (expand !== isExpanded) action.click();
                 return;
             }
+            if (scroller.classList?.contains("nearby-sheet")) {
+                // Regular width: the overlay can't scroll and the sheet is
+                // the side column's own scroller — flag it once it leaves
+                // the top so Back-to-Top is reachable in this layout too.
+                const scrolled = scroller.scrollTop > 40;
+                if (scrolled === scroller.classList.contains("expanded")) return;
+                scroller.classList.toggle("expanded", scrolled);
+                scroller.closest(".home-overlay")?.classList.toggle("sheet-expanded", scrolled);
+                window.dispatchEvent(
+                    new CustomEvent("hk-home-sheet-change", { detail: { expanded: scrolled } }),
+                );
+                return;
+            }
             if (!scroller.classList?.contains("home-overlay")) return;
             const sheet = scroller.querySelector(".nearby-sheet");
             if (!sheet) return;

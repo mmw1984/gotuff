@@ -107,25 +107,31 @@
     if (!document.querySelector(".home-page .home-overlay")) return {};
     const bounds = map.getContainer().getBoundingClientRect();
     const height = bounds.height;
+    const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     let top = Math.min(48, height * 0.15);
     let bottom = 0;
+    let right = 0;
     for (const selector of [".search-header", ".mode-chips", ".nearby-sheet"]) {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       if (!rect || rect.height <= 0) {
-        if (selector === ".nearby-sheet") bottom = Math.max(bottom, height * 0.35);
+        if (selector === ".nearby-sheet" && !wide) bottom = Math.max(bottom, height * 0.35);
         continue;
       }
       if (rect.top >= bounds.bottom || rect.bottom <= bounds.top) continue;
-      if (selector !== ".search-header") {
-        bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
-      } else {
+      if (selector === ".search-header") {
         top = Math.max(top, Math.min(bounds.bottom, rect.bottom) - bounds.top);
+      } else if (wide) {
+        // Regular width: the chips/sheet form a trailing side column — pad
+        // the right edge so the camera centres in the remaining map area.
+        right = Math.max(right, bounds.right - Math.max(bounds.left, rect.left));
+      } else {
+        bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
       }
     }
-    if (height - top - bottom < 120) {
+    if (height - top - bottom < 120 || bounds.width - right < 160) {
       return { padding: { top: 0, bottom: 0, left: 0, right: 0 }, retainPadding: false };
     }
-    return { padding: { top, bottom, left: 0, right: 0 }, retainPadding: false };
+    return { padding: { top, bottom, left: 0, right }, retainPadding: false };
   }
 
   let backTarget = null;
@@ -1526,7 +1532,7 @@
     const bounds = new maplibregl.LngLatBounds();
     coordinates.forEach((coordinate) => bounds.extend(coordinate));
     map.fitBounds(bounds, {
-      padding: { top: 90, right: 48, bottom: routeBottomPadding(), left: 48 },
+      padding: routePadding(),
       maxZoom: 15,
       pitch: 0,
       bearing: 0,
@@ -1535,22 +1541,35 @@
   }
 
   // The route or journey sheet can cover nearly half the screen — a fixed
-  // bottom pad pushes the far end of the line (and any live markers on it)
-  // under the sheet. Pad by the sheet's real height so the whole route
-  // stays visible.
-  function routeBottomPadding() {
+  // pad pushes the far end of the line (and any live markers on it) under
+  // the sheet. Pad by the sheet's real extent so the whole route stays
+  // visible: below the sheet on compact widths, beside it on regular.
+  function routePadding() {
     const sheet =
       document.querySelector(".journey-sheet") ||
       document.querySelector(".route-sheet") ||
       document.querySelector(".amenity-sheet");
     const rect = sheet?.getBoundingClientRect();
-    if (!rect || rect.height <= 0) return 180;
     const mapRect = map.getContainer().getBoundingClientRect();
+    const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+    if (wide) {
+      // Regular width: the sheet is a trailing column — pad the right edge.
+      // Measure from the sheet's left edge to the map's right edge so the
+      // --rw-panel-inset gap (safe-area + margin) is covered too.
+      const covered =
+        rect && rect.height > 0
+          ? Math.max(0, mapRect.right - Math.max(rect.left, mapRect.left))
+          : 0;
+      return { top: 90, right: Math.min(covered + 36, mapRect.width * 0.6), bottom: 48, left: 48 };
+    }
+    if (!rect || rect.height <= 0) {
+      return { top: 90, right: 48, bottom: 180, left: 48 };
+    }
     const covered = Math.max(
       0,
       mapRect.bottom - Math.max(rect.top, mapRect.top),
     );
-    return Math.min(covered + 36, mapRect.height * 0.6);
+    return { top: 90, right: 48, bottom: Math.min(covered + 36, mapRect.height * 0.6), left: 48 };
   }
 
   // Walking navigation camera: the arrow sits in the lower third, so the
@@ -1975,6 +1994,13 @@
             if (!map || container.clientWidth === 0) return;
             map.resize();
             map.triggerRepaint();
+            // A fold/unfold or windowed resize flips the size class, but
+            // camera padding persists — re-apply the home insets so stale
+            // left/bottom padding can't clip the location dot.
+            if (loaded && !navActive && document.querySelector(".home-page .home-overlay")) {
+              const pad = homePadding();
+              if (pad.padding) map.setPadding(pad.padding);
+            }
           }).observe(container);
         }
         if (maplibregl.AttributionControl) {

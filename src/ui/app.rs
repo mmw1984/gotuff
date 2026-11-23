@@ -1143,6 +1143,8 @@ pub fn App() -> Element {
                     if (state && state.hkTransit && !state.root) {
                         window.history.back();
                     } else if (document.querySelector(".nearby-sheet.expanded")) {
+                        const nearbySheet = document.querySelector(".nearby-sheet");
+                        if (nearbySheet) nearbySheet.scrollTo({ top: 0, behavior: "smooth" });
                         dioxus.send({
                             id: "",
                             kind: "home-sheet",
@@ -2056,7 +2058,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                         aria_label: "{text(language(), Text::BackToTop)}",
                                         onclick: move |_| {
                                             haptic(Haptic::Medium);
-                                            let _ = document::eval("(() => { const sheet = document.querySelector('.nearby-sheet'); const overlay = document.querySelector('.home-overlay'); if (sheet && overlay) overlay.scrollTo({ top: Math.max(sheet.offsetTop - window.innerHeight * 0.17, 0), behavior: 'smooth' }); })()");
+                                            let _ = document::eval("(() => { const sheet = document.querySelector('.nearby-sheet'); const overlay = document.querySelector('.home-overlay'); if (!sheet) return; if (overlay && overlay.scrollHeight > overlay.clientHeight + 1) overlay.scrollTo({ top: Math.max(sheet.offsetTop - window.innerHeight * 0.17, 0), behavior: 'smooth' }); else sheet.scrollTo({ top: 0, behavior: 'smooth' }); })()");
                                         },
                                         AssetMaskIcon {
                                             src: asset!("/assets/icons/chevron-up.svg").to_string()
