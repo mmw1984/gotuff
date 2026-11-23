@@ -1005,6 +1005,19 @@ button:disabled {
   animation-delay: 0s !important;
 }
 
+/* Home kept mounted under an element-anchored push morph: stays visible
+   while the pushed page's clip grows over it, but inert and without its
+   entry animations replaying underneath. */
+.home-overlay.morph-under {
+  pointer-events: none !important;
+}
+
+.home-overlay.morph-under,
+.home-overlay.morph-under * {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* The hidden parent's header must also sit below the covering sheet
    (headers outrank screens in z). */
 .journey-header.nav-under {

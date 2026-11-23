@@ -81,6 +81,11 @@ static SEARCH_CLOSING: GlobalSignal<bool> = Signal::global(|| false);
 /// another delayed flip on top of it.
 static NAV_EXITING: GlobalSignal<bool> = Signal::global(|| false);
 
+/// Home-family screens stay mounted underneath while a pushed page's
+/// element-anchored clip morph grows — the "from" half of the seamless
+/// transition. Cleared ~450ms after the push, when morph-open has ended.
+static MORPH_HOME_UNDER: GlobalSignal<bool> = Signal::global(|| false);
+
 static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
 
 /// Bumped each time Back reveals the kept-alive Search page — its recents
@@ -1705,6 +1710,15 @@ pub fn App() -> Element {
             | Screen::LrtStation { .. }
             | Screen::TramStop { .. }
     );
+    // A push leaving a Home-family screen keeps the overlay mounted under
+    // the morphing page so the clip visibly grows out of the tapped element
+    // instead of the home chrome vanishing in the same frame.
+    let home_under = *MORPH_HOME_UNDER.read() && !is_home;
+    let overlay_screen = if home_under {
+        Screen::Home
+    } else {
+        displayed.clone()
+    };
     // Search stays mounted while a page it opened sits on top, so coming
     // back lands on the same list instead of a remount flash — the
     // Home-under-Search contract, one level deeper.
@@ -1821,7 +1835,7 @@ if (window.__hkMeasurePill !== measurePill) {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
             MapView { on_event: on_map_event }
-            match displayed {
+            match overlay_screen {
                 Screen::Home
                 | Screen::Favourites
                 | Screen::MtrStation { .. }
@@ -1846,8 +1860,9 @@ if (window.__hkMeasurePill !== measurePill) {
                     let bus_routes_for_nearby = bus_routes();
                     rsx! {
                         div {
-                            class: if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
-                            "inert": (favourites_open
+                            class: if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
+                            "inert": (home_under
+                                || favourites_open
                                 || search_mode.is_some()
                                 || matches!(
                                     displayed,
@@ -2534,6 +2549,14 @@ if (window.__hkMeasurePill !== measurePill) {
                         }
                     }
                 },
+                _ => rsx! {},
+            }
+            match displayed {
+                Screen::Home
+                | Screen::Favourites
+                | Screen::MtrStation { .. }
+                | Screen::LrtStation { .. }
+                | Screen::TramStop { .. } => rsx! {},
                 // Search renders below the match so the same instance survives
                 // the close morph — the real page shrinks into the pill
                 // instead of a second copy being drawn.
@@ -2847,12 +2870,38 @@ fn area_label(name_tc: &str, name_en: &str) -> String {
         .to_owned()
 }
 
+fn is_home_family(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Home
+            | Screen::Favourites
+            | Screen::MtrStation { .. }
+            | Screen::LrtStation { .. }
+            | Screen::TramStop { .. }
+    )
+}
+
+/// Leaving a Home-family screen for an element-anchored push keeps the
+/// overlay mounted under the morphing page for ~450ms so the morph-open
+/// clip visibly grows out of the tapped element over the same backdrop.
+fn keep_home_under(previous: Option<Screen>, next: &Screen) {
+    if previous.as_ref().is_some_and(is_home_family) && !is_home_family(next) {
+        *MORPH_HOME_UNDER.write() = true;
+        spawn(async move {
+            Delay::new(Duration::from_millis(450)).await;
+            *MORPH_HOME_UNDER.write() = false;
+        });
+    }
+}
+
 fn push_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
     if stack.peek().last() == Some(&next) {
         return;
     }
+    let previous = stack.peek().last().cloned();
     stack.write().push(next.clone());
-    screen.set(next);
+    screen.set(next.clone());
+    keep_home_under(previous, &next);
     promote_morph(stack.peek().len().saturating_sub(1));
     push_browser_history();
 }
@@ -2880,6 +2929,7 @@ fn promote_morph(depth: usize) {
 }
 
 fn replace_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
+    let previous = stack.peek().last().cloned();
     {
         let mut entries = stack.write();
         if let Some(current) = entries.last_mut() {
@@ -2888,7 +2938,8 @@ fn replace_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>
             entries.push(next.clone());
         }
     }
-    screen.set(next);
+    screen.set(next.clone());
+    keep_home_under(previous, &next);
     promote_morph(stack.peek().len().saturating_sub(1));
     document::eval(
         r##"window.history.replaceState({ hkTransit: true }, "", "#hk-" + Date.now());"##,
@@ -3051,6 +3102,17 @@ fn handle_navigation_back(
         if let Some((selector, attr)) = exit {
             *NAV_EXITING.write() = true;
             let leaving_screen = screen().clone();
+            // Landing on a Home-family screen: mount the overlay under the
+            // leaving page now — the same keep-alive as the open morph, so
+            // morph-close shrinks onto the real home content instead of a
+            // bare map that pops the sheet back in at the flip.
+            if is_home_family(&peek_next) {
+                *MORPH_HOME_UNDER.write() = true;
+                spawn(async move {
+                    Delay::new(Duration::from_millis(650)).await;
+                    *MORPH_HOME_UNDER.write() = false;
+                });
+            }
             // Reveal only the page directly underneath while the exit
             // plays — deeper keep-alive pages stay hidden.
             let reveal = match peek_next {

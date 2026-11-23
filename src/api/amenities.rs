@@ -462,7 +462,34 @@ pub async fn fountains() -> Result<Vec<Fountain>, String> {
     if let Some(cached) = FOUNTAIN_CACHE.lock().unwrap().clone() {
         return Ok(cached);
     }
-    let rows: Vec<Fountain> = super::get_json(FOUNTAINS_URL).await?;
+    // Water for Free occasionally returns a record whose schema drifts
+    // (e.g. a field with an unexpected type): decode the body as raw JSON
+    // first, then per record, so one bad row cannot fail the whole list
+    // with "error decoding response body".
+    let body = super::get_response(FOUNTAINS_URL)
+        .await?
+        .text()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))?;
+    let rows: Vec<Fountain> = match serde_json::from_str(&body) {
+        Ok(rows) => rows,
+        Err(first_error) => {
+            let items: Vec<serde_json::Value> = serde_json::from_str(&body)
+                .map_err(|_| format!("資料格式錯誤：{first_error}"))?;
+            let total = items.len();
+            let rows: Vec<Fountain> = items
+                .into_iter()
+                .filter_map(|item| serde_json::from_value(item).ok())
+                .collect();
+            // An empty result out of a non-empty payload means every record
+            // drifted — surfacing an error (and letting retry refetch) beats
+            // caching an empty list for the session.
+            if rows.is_empty() && total > 0 {
+                return Err(format!("資料格式錯誤：{first_error}"));
+            }
+            rows
+        }
+    };
     *FOUNTAIN_CACHE.lock().unwrap() = Some(rows.clone());
     Ok(rows)
 }
