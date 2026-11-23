@@ -7550,10 +7550,11 @@ fn JourneyDetailScreen(
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
                 div { class: "journey-sheet-grip" }
                 div { class: "journey-sheet-heading",
-                    "{text(lang, Text::RouteDetails)}"
-                    span { class: "journey-time",
-                        "{option.adjusted_minutes:.0}"
-                        span { class: "journey-time-unit", "{text(lang, Text::MinutesUnit)}" }
+                    div { class: "journey-heading-copy",
+                        span { class: "journey-heading-title", "{text(lang, Text::RouteDetails)}" }
+                        span { class: "journey-heading-sub",
+                            "{option.adjusted_minutes:.0} {text(lang, Text::MinutesUnit)}"
+                        }
                     }
                 }
                 div { class: "journey-results",
