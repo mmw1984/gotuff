@@ -91,6 +91,9 @@ test('B carries the visible keypad inside the same clipped bubble in both direct
   assert.match(rule(`${search}.search-fresh .search-keypad-clip`), /animation: search-b-bubble-open 460ms var\(--search-morph-curve\) both;/);
   assert.match(rule(`${search}.search-closing .search-keypad-clip`), /animation: search-b-bubble-close 300ms var\(--search-morph-curve\) both;/);
   assert.match(rule(`${search}.search-closing .search-surface`), /animation: search-b-shell-out 300ms ease-in-out both;/);
+  // The sheet slides back down onto the home card's top edge (reverse of
+  // search-b-shell-rise), not a crossfade.
+  assert.match(css, /@keyframes search-b-shell-out \{[\s\S]*?to \{\s*transform: translateY\(var\(--search-home-top, var\(--home-sheet-top\)\)\);\s*opacity: 0;/);
   assert.doesNotMatch(css, /search-b-kbd-keys-(?:in|out|return)/);
 });
 

@@ -1584,17 +1584,19 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 @keyframes search-b-shell-out {
-  /* Resumes from --search-drag-delta when a drag release triggered the
-     close, or 0 for a back-button close. The page crossfades back to the
-     card beneath it while the bubble fill morphs to the pill — no
-     full-page slide competing with the shrink. */
+  /* The sheet is the home card's surface: it slides back down onto the
+     home card's top edge (the reverse of search-b-shell-rise) while the
+     bubble fill morphs to the pill. Resumes from --search-drag-delta when
+     a drag release triggered the close, or 0 for a back-button close. */
   from {
     transform: translateY(var(--search-drag-delta, 0px));
     opacity: 1;
   }
 
+  80% { opacity: 1; }
+
   to {
-    transform: translateY(0);
+    transform: translateY(var(--search-home-top, var(--home-sheet-top)));
     opacity: 0;
   }
 }
