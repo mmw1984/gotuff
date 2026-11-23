@@ -2072,6 +2072,36 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
   font-weight: 700;
 }
 
+/* "Show more routes" at the tail of the search results — a full-width
+   pill that reports how many rows are still hidden. */
+.search-show-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 10px 30px 18px;
+  padding: 12px 18px;
+  border-radius: 23px;
+  background: #eef3f0;
+  color: #23863c;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.search-show-more:active {
+  transform: scale(0.96);
+}
+
+.search-show-more-count {
+  color: #6f8a7d;
+  font-weight: 500;
+}
+
+.search-show-more .asset-mask-icon {
+  width: 14px;
+  height: 14px;
+}
+
 .search-hint {
   flex-direction: column;
   gap: 11px;

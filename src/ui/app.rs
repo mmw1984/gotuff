@@ -3663,6 +3663,30 @@ fn SearchScreen(
     };
     let entries = results.iter().take(shown());
     let has_more = results.len() > shown();
+    // Hidden Gmb entries expand to one row per variant/direction, so count
+    // remaining rendered rows — not remaining entries — or the button's
+    // "(N)" undercounts what tapping it will reveal.
+    let remaining = if has_more {
+        let details = gmb_detail_cache.read();
+        results
+            .iter()
+            .skip(shown())
+            .map(|entry| match entry {
+                SearchEntry::Gmb(summary) => {
+                    let key = (summary.region.clone(), summary.route_code.clone());
+                    let variants = details
+                        .get(&key)
+                        .and_then(|result| result.as_ref().ok())
+                        .map(Vec::as_slice)
+                        .unwrap_or_else(|| catalog::gmb_variants(&key.0, &key.1));
+                    gmb_variant_options(summary, variants).len().max(1)
+                }
+                _ => 1,
+            })
+            .sum::<usize>()
+    } else {
+        0
+    };
     let valid_letters = valid_route_letters(&current, mode, &route_index);
     let valid_digits = valid_route_digits(&current, mode, &route_index);
     let digit_class = |digit: char| {
@@ -3915,9 +3939,14 @@ fn SearchScreen(
                         }
                 if has_more {
                     button {
-                        class: "gmb-retry",
-                        onclick: move |_| shown += PAGE_SIZE,
+                        class: "search-show-more",
+                        onclick: move |_| {
+                            haptic(Haptic::Light);
+                            shown += PAGE_SIZE
+                        },
                         "{text(lang, Text::ShowMoreRoutes)}"
+                        span { class: "search-show-more-count", "({remaining})" }
+                        ChevronDownIcon {}
                     }
                 }
                 if !current.is_empty() {
@@ -8327,6 +8356,14 @@ fn LocateIcon() -> Element {
 #[component]
 pub(crate) fn ChevronRightIcon() -> Element {
     let src = asset!("/assets/icons/chevron-right.svg").to_string();
+    rsx! {
+        AssetMaskIcon { src }
+    }
+}
+
+#[component]
+fn ChevronDownIcon() -> Element {
+    let src = asset!("/assets/icons/chevron-down.svg").to_string();
     rsx! {
         AssetMaskIcon { src }
     }
