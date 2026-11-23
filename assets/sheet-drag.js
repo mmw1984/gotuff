@@ -336,10 +336,13 @@
         if (!action) return;
 
         const favourites = sheet.dataset.draggableSheet === "favourites";
+        const search = sheet.dataset.draggableSheet === "search";
+        // The search sheet only drags back into the home card in variant B.
+        if (search && document.documentElement.dataset.searchAnim !== "b") return;
         if (!favourites && !grip) return;
         (grip || panel).setPointerCapture?.(event.pointerId);
         drag = {
-            sheet, action, favourites,
+            sheet, action, favourites, search,
             pointerId: event.pointerId, x: event.clientX, y: event.clientY,
         };
     });
@@ -356,6 +359,14 @@
             drag.sheet.style.setProperty("--sheet-delta", `${delta}px`);
             return delta;
         }
+        if (drag.search) {
+            const delta = Math.max(0, dy);
+            // Live-follow the finger; --search-drag-delta also seeds the
+            // closing keyframes so a release slides on from the dragged spot.
+            drag.sheet.style.transform = `translateY(${delta}px)`;
+            drag.sheet.style.setProperty("--search-drag-delta", `${delta}px`);
+            return delta;
+        }
         return 0;
     }
 
@@ -367,9 +378,30 @@
     function finish(event) {
         if (drag?.pointerId !== event.pointerId) return;
         const delta = event.type === "pointerup" ? move(event) : 0;
-        const { sheet, action, favourites } = drag;
+        const { sheet, action, favourites, search } = drag;
         drag = undefined;
         sheet.removeAttribute("data-sheet-dragging");
+        if (search) {
+            if (delta < snapDistance) {
+                // Snap back: removing the inline transform lets the
+                // :not([data-sheet-dragging]) transition ease it home.
+                sheet.style.removeProperty("transform");
+                sheet.style.removeProperty("--search-drag-delta");
+                return;
+            }
+            // Hand off to the real close path (the back button). The
+            // inline transform stays until the search-closing animation —
+            // which resumes from --search-drag-delta — overrides it, so
+            // there is no jump back to the top in between.
+            closing = sheet;
+            action.click();
+            setTimeout(() => {
+                sheet.style.removeProperty("transform");
+                sheet.style.removeProperty("--search-drag-delta");
+                closing = undefined;
+            }, 400);
+            return;
+        }
         if (!favourites) return;
         sheet.style.removeProperty("--sheet-delta");
         if (delta < snapDistance) return;

@@ -1338,8 +1338,13 @@ html[data-search-anim="b"] .search-screen .search-results {
   }
 }
 
+/* The search page is the home card itself rising to fill the screen: it
+   slides up from the card's top edge (--home-sheet-top), opaque from the
+   start, so the surface reads as a continuous morph instead of a fade-in.
+   `backwards` (not `both`) so drag-to-dismiss can own transform after. */
 html[data-search-anim="b"] .search-screen.search-fresh {
-  animation: search-b-shell 460ms ease-out both;
+  animation: search-b-shell-rise 460ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards;
+  will-change: transform;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh .search-header {
@@ -1350,7 +1355,14 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-header {
    back into the home pill inside the same window, so the screen itself
    must stay opaque or the shrink would be invisible. */
 html[data-search-anim="b"] .search-screen.search-closing {
-  animation: search-b-shell-out 300ms ease-in both;
+  animation: search-b-shell-out 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
+  will-change: transform;
+}
+
+/* Drag-to-dismiss: while the finger holds the sheet there is no tween; a
+   sub-threshold release eases it back up. */
+html[data-search-anim="b"] .search-screen:not(.search-fresh):not(.search-closing):not([data-sheet-dragging]) {
+  transition: transform 180ms ease-out;
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-header {
@@ -1358,7 +1370,12 @@ html[data-search-anim="b"] .search-screen.search-closing .search-header {
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill {
-  animation: search-b-pill-grow 440ms var(--search-morph-curve, cubic-bezier(0.3, 0.8, 0.3, 1)) both;
+  animation:
+    search-b-pill-grow 440ms var(--search-morph-curve, cubic-bezier(0.3, 0.8, 0.3, 1)) both,
+    /* The pill element lives inside the sliding sheet; counter-translating
+       it by the sheet's own offset anchors it over the home pill, so the
+       pill → bubble morph plays in place while the card rises. */
+    search-b-pill-unslide-in 460ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill::before {
@@ -1372,7 +1389,11 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-label 
 /* The bubble shrinks back into the home search pill — the reverse of
    search-b-pill-grow — instead of vanishing with the page. */
 html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill {
-  animation: search-b-pill-shrink 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
+  animation:
+    search-b-pill-shrink 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both,
+    /* Mirror of unslide-in: as the sheet slides down onto the card the
+       pill stays viewport-anchored and shrinks onto the home pill. */
+    search-b-pill-unslide-out 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill::before {
@@ -1383,16 +1404,14 @@ html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-labe
   animation: search-pill-label-close 300ms ease-out both;
 }
 
-/* The home screen's own nearby-sheet rides up to the top of the screen
-   and the search rows fade in over it, so the original card carries the
-   content swap. (morph-under suppresses home animations — the !important
-   is required.) */
+/* The home card stays put: the search page slides up from its top edge on
+   open and slides back down onto it on close — same surface, continuous. */
 html[data-search-anim="b"] .app-shell:has(.search-screen.search-fresh) .nearby-sheet {
-  animation: search-b-home-rise 460ms cubic-bezier(0.215, 0.61, 0.355, 1) both !important;
+  animation: none !important;
 }
 
 html[data-search-anim="b"] .app-shell:has(.search-screen.search-closing) .nearby-sheet {
-  animation: search-b-home-drop 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both !important;
+  animation: none !important;
 }
 
 /* The risen card's rows are replaced, not stacked: its own content
@@ -1543,13 +1562,18 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
 /* Fades the page's white fill only (not the element's opacity) so the
    shrinking bubble stays visible on top of it. */
 @keyframes search-b-shell-out {
+  /* Resumes from --search-drag-delta when a drag release triggered the
+     close, or 0 for a back-button close. Lands on the home card's top
+     edge so the page visibly becomes the card again. */
   from {
+    transform: translateY(var(--search-drag-delta, 0px));
     background-color: #fff;
     box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
   }
 
   to {
-    background-color: transparent;
+    transform: translateY(var(--home-sheet-top));
+    background-color: #fff;
     box-shadow: 0 12px 40px rgba(19, 33, 35, 0);
   }
 }
@@ -1559,13 +1583,25 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
   to { opacity: 0; }
 }
 
-@keyframes search-b-shell {
-  0%, 45% {
-    background-color: transparent;
-    box-shadow: 0 12px 40px rgba(19, 33, 35, 0);
+@keyframes search-b-pill-unslide-in {
+  from { translate: 0 calc(-1 * var(--home-sheet-top)); }
+  to { translate: 0 0; }
+}
+
+@keyframes search-b-pill-unslide-out {
+  from { translate: 0 calc(-1 * var(--search-drag-delta, 0px)); }
+  to { translate: 0 calc(-1 * var(--home-sheet-top)); }
+}
+
+@keyframes search-b-shell-rise {
+  from {
+    transform: translateY(var(--home-sheet-top));
+    background-color: #fff;
+    box-shadow: 0 12px 40px rgba(19, 33, 35, 0.18);
   }
 
-  100% {
+  to {
+    transform: translateY(0);
     background-color: #fff;
     box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
   }

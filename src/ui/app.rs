@@ -3637,6 +3637,7 @@ fn SearchScreen(
             } else {
                 "search-screen"
             },
+            "data-draggable-sheet": "search",
             div { class: "search-morph-pill", aria_hidden: "true",
                 span { class: "search-morph-pill-label",
                     SearchIcon {}
@@ -3648,9 +3649,10 @@ fn SearchScreen(
                 }
             }
             div { class: "search-morph-clip",
-            header { class: "search-header",
+            header { class: "search-header", "data-sheet-grip": true,
                 button {
                     class: "back-button",
+                    "data-sheet-action": true,
                     aria_label: "{text(lang, Text::Back)}",
                     onclick: move |_| on_close.call(()),
                     BackIcon {}
