@@ -5787,6 +5787,14 @@ body.morph-closing .journey-header:not(.nav-under) {
     right: calc(var(--rw-panel-inset) + var(--rw-panel-w) + 16px);
   }
 
+  /* The ETA-source chip lives inside .route-detail — which is the panel
+     itself on wide — so `right: 14px` would pin it to the panel's right
+     edge. Fixed positioning puts it back on the map, beside the panel. */
+  .live-source-chip {
+    position: fixed;
+    right: calc(var(--rw-panel-inset) + var(--rw-panel-w) + 14px);
+  }
+
   .journey-screen {
     left: auto;
     right: var(--rw-panel-inset);
