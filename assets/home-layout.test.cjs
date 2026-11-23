@@ -94,6 +94,12 @@ test('B carries the visible keypad inside the same clipped bubble in both direct
   // The sheet slides back down onto the home card's top edge (reverse of
   // search-b-shell-rise), not a crossfade.
   assert.match(css, /@keyframes search-b-shell-out \{[\s\S]*?to \{\s*transform: translateY\(var\(--search-home-top, var\(--home-sheet-top\)\)\);\s*opacity: 0;/);
+  // The card that lands is the real nearby sheet — it drops from the
+  // raised edge back to its dock (search-b-home-drop), not held static.
+  assert.match(
+    rule(`${search.replace('search-screen', 'app-shell:has(.search-screen')}.search-closing) .nearby-sheet`),
+    /animation: search-b-home-drop 300ms cubic-bezier\(0\.3, 0\.8, 0\.3, 1\) both;/,
+  );
   assert.doesNotMatch(css, /search-b-kbd-keys-(?:in|out|return)/);
 });
 

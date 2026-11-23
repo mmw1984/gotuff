@@ -1444,7 +1444,11 @@ html[data-search-anim="b"] .app-shell:has(.search-screen.search-fresh) .nearby-s
 }
 
 html[data-search-anim="b"] .app-shell:has(.search-screen.search-closing) .nearby-sheet {
-  animation: none !important;
+  /* The card that slides down on close is the nearby sheet itself — it
+     drops from the raised edge back to its dock while the search surface
+     slides away and fades on top of it. */
+  animation: search-b-home-drop 300ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
+  will-change: transform;
 }
 
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
@@ -1584,16 +1588,17 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 @keyframes search-b-shell-out {
-  /* The sheet is the home card's surface: it slides back down onto the
-     home card's top edge (the reverse of search-b-shell-rise) while the
-     bubble fill morphs to the pill. Resumes from --search-drag-delta when
-     a drag release triggered the close, or 0 for a back-button close. */
+  /* Slides down off the page (matching the home card's drop) and fades
+     early — by mid-flight the real .nearby-sheet descending underneath
+     (search-b-home-drop) is the only card left, so the sheet that lands
+     is literally the home card. Resumes from --search-drag-delta when a
+     drag release triggered the close, or 0 for a back-button close. */
   from {
     transform: translateY(var(--search-drag-delta, 0px));
     opacity: 1;
   }
 
-  80% { opacity: 1; }
+  40% { opacity: 0; }
 
   to {
     transform: translateY(var(--search-home-top, var(--home-sheet-top)));
