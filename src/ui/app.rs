@@ -2527,12 +2527,32 @@ if (window.__hkMeasurePill !== measurePill) {
                                     }
                                     button {
                                         class: "round-action home-add",
-                                        aria_label: "屋企公司捷徑",
+                                        aria_label: "開場動畫設定",
                                         onclick: move |_| {
                                             haptic(Haptic::Light);
-                                            quick_places_open.toggle();
+                                            document::eval(
+                                                r#"const cur = localStorage.getItem('hk-search-anim') || 'a';
+const next = cur === 'a' ? 'b' : 'a';
+localStorage.setItem('hk-search-anim', next);
+document.documentElement.dataset.searchAnim = next;
+let t = document.getElementById('anim-toast');
+if (!t) {
+  t = document.createElement('div');
+  t.id = 'anim-toast';
+  t.className = 'anim-toast';
+  t.setAttribute('role', 'status');
+  t.setAttribute('aria-live', 'polite');
+  document.body.appendChild(t);
+}
+t.textContent = '開場動畫 ' + next.toUpperCase();
+const gear = document.querySelector('.home-add');
+if (gear) gear.setAttribute('aria-label', '開場動畫設定，而家 ' + next.toUpperCase());
+t.classList.remove('anim-toast-show');
+void t.offsetWidth;
+t.classList.add('anim-toast-show');"#,
+                                            );
                                         },
-                                        HomeAddIcon {}
+                                        AssetMaskIcon { src: asset!("/assets/icons/settings.svg").to_string() }
                                     }
                                 }
                             }
@@ -3325,6 +3345,11 @@ fn SearchScreen(
 ) -> Element {
     let mut query = use_signal(String::new);
     let mut keyboard_enabled = use_signal(|| false);
+    use_effect(|| {
+        document::eval(
+            "document.documentElement.dataset.searchAnim = localStorage.getItem('hk-search-anim') || 'a';",
+        );
+    });
     let mut backspace_hold = use_signal(|| None::<Task>);
     let mut long_pressed_backspace = use_signal(|| false);
     const PAGE_SIZE: usize = 48;
@@ -3641,6 +3666,7 @@ fn SearchScreen(
                     }
                 }
             }
+            if !keyboard_enabled() {
             div { class: "route-keypad",
                 if !valid_letters.is_empty() {
                     div { class: "keypad-letters",
@@ -3684,7 +3710,21 @@ fn SearchScreen(
                         onclick: move |_| {
                             keyboard_enabled.set(true);
                             document::eval(
-                                "const input = document.getElementById('hk-route-query'); if (input) { input.readOnly = false; input.focus(); }",
+                                r#"const input = document.getElementById('hk-route-query'); if (input) { input.readOnly = false; input.focus(); }
+if (window.visualViewport && !window.__hkImeWatch) {
+    window.__hkImeWatch = true;
+    let base = window.visualViewport.height, imeOpen = false;
+    window.visualViewport.addEventListener('resize', () => {
+        const el = document.getElementById('hk-route-query');
+        if (!el) return;
+        if (window.visualViewport.height < base - 100) { imeOpen = true; return; }
+        if (imeOpen && window.visualViewport.height >= base - 60 && !el.readOnly && document.activeElement === el) {
+            imeOpen = false;
+            el.blur();
+        }
+        if (!imeOpen) base = Math.max(base, window.visualViewport.height);
+    });
+}"#,
                             );
                         },
                         KeyboardIcon {}
@@ -3747,6 +3787,7 @@ fn SearchScreen(
                         BackspaceIcon {}
                     }
                 }
+            }
             }
             }
         }

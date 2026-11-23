@@ -57,7 +57,11 @@
     document.addEventListener?.(
         "animationend",
         (event) => {
-            if (event.animationName !== "morph-open") return;
+            if (
+                event.animationName !== "morph-open" &&
+                event.animationName !== "morph-open-flip"
+            )
+                return;
             const el = event.target;
             const target = el.matches?.(".route-detail")
                 ? "route"

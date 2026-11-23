@@ -452,8 +452,10 @@ pub fn venue_label(code: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// Fetch the 100 toilet venue groups nearest to `location` (the API caps
-/// at 100 — without coordinates it serves a fixed HK-wide slice).
+/// Fetch toilet venue groups near `location`. The API caps each query at the
+/// 100 groups nearest its `latitude`/`longitude` point, so we fan out to a
+/// centre point plus four ~1.1 km diagonal offsets and merge by group id —
+/// roughly tripling coverage around the user for a handful of extra requests.
 pub async fn toilet_groups(location: Option<(f64, f64)>) -> Result<Vec<ToiletGroup>, String> {
     let (lat, lng) = location.unwrap_or((22.3193, 114.1694));
     let key = ((lat * 100.0).round() as i64, (lng * 100.0).round() as i64);
@@ -464,13 +466,40 @@ pub async fn toilet_groups(location: Option<(f64, f64)>) -> Result<Vec<ToiletGro
     // without disclosing the exact device position.
     let lat = key.0 as f64 / 100.0;
     let lng = key.1 as f64 / 100.0;
-    let url = format!("{TOILETS_URL}?latitude={lat}&longitude={lng}");
-    let resp: ToiletGroupsResp = super::get_json(&url).await?;
+    const OFFSET: f64 = 0.01; // ~1.1 km
+    let points = [
+        (lat, lng),
+        (lat + OFFSET, lng + OFFSET),
+        (lat + OFFSET, lng - OFFSET),
+        (lat - OFFSET, lng + OFFSET),
+        (lat - OFFSET, lng - OFFSET),
+    ];
+    let mut merged: Vec<ToiletGroup> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut first_error: Option<String> = None;
+    for (qlat, qlng) in points {
+        let url = format!("{TOILETS_URL}?latitude={qlat}&longitude={qlng}");
+        match super::get_json::<ToiletGroupsResp>(&url).await {
+            Ok(resp) => {
+                for g in resp.groups {
+                    if seen.insert(g.id.clone()) {
+                        merged.push(g);
+                    }
+                }
+            }
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if merged.is_empty() {
+        return Err(first_error.unwrap_or_else(|| "no toilet groups returned".to_string()));
+    }
     TOILET_CACHE
         .lock()
         .unwrap()
-        .insert(key, resp.groups.clone());
-    Ok(resp.groups)
+        .insert(key, merged.clone());
+    Ok(merged)
 }
 
 pub async fn fountains() -> Result<Vec<Fountain>, String> {

@@ -987,13 +987,19 @@ button:disabled {
 .search-screen {
   position: absolute;
   z-index: 5;
-  inset: 0;
+  /* Floating bubble, not a full page: inset all around so the map stays
+     visible, but run low enough to cover the home bookmark/search buttons
+     while its rounded bottom edge still shows. */
+  top: calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 10px);
+  right: 14px;
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 10px);
+  left: 14px;
   display: flex;
   flex-direction: column;
   padding-top: 0;
+  border-radius: 28px;
   background: #fff;
-  /* Never a square card: the page keeps the device's screen rounding, so the
-     map stays visible in the corner slivers like iOS/ColorOS cards. */
+  box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
   clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
   animation: search-enter 240ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
@@ -1197,8 +1203,8 @@ body.nav-exiting-search .search-screen.search-under {
 }
 
 @keyframes search-pill-tint-open {
-  0%, 18% { opacity: 1; }
-  68%, 100% { opacity: 0; }
+  0%, 10% { opacity: 1; }
+  42%, 100% { opacity: 0; }
 }
 
 @keyframes search-pill-tint-close {
@@ -1251,13 +1257,260 @@ body.nav-exiting-search .search-screen.search-under {
 }
 
 @keyframes search-content-open {
-  0%, 34% { opacity: 0; }
+  0%, 55% { opacity: 0; }
   82%, 100% { opacity: 1; }
 }
 
 @keyframes search-content-close {
   0% { opacity: 1; }
   18%, 100% { opacity: 0; }
+}
+
+/* A/B variant: "b" opens the bubble like a keyboard sliding up from the
+   bottom instead of morphing out of the search pill. */
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) {
+  background: #fff;
+  clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
+  overflow: hidden;
+}
+
+/* In B the bubble keeps the narrower 14px side insets like variant A;
+   the home card still rides up into it. */
+html[data-search-anim="b"] .search-screen {
+  right: 14px;
+  left: 14px;
+}
+
+html[data-search-anim="b"] .search-screen.search-fresh {
+  animation: search-b-shell 460ms ease-out both;
+}
+
+html[data-search-anim="b"] .search-screen.search-fresh .search-header {
+  animation: search-b-head 460ms ease-out both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing {
+  animation: search-b-fade-out 200ms ease-in both;
+}
+
+html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill {
+  animation: search-b-pill-grow 440ms var(--search-morph-curve, cubic-bezier(0.3, 0.8, 0.3, 1)) both;
+}
+
+html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill::before {
+  animation: search-b-pill-tint 440ms ease-out both;
+}
+
+html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-label {
+  animation: search-pill-label-open 440ms ease-out both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill {
+  display: none;
+}
+
+/* The home screen's own nearby-sheet rides up to the top of the screen
+   and the search rows fade in over it, so the original card carries the
+   content swap. (morph-under suppresses home animations — the !important
+   is required.) */
+html[data-search-anim="b"] .app-shell:has(.search-screen.search-fresh) .nearby-sheet {
+  animation: search-b-home-rise 460ms cubic-bezier(0.215, 0.61, 0.355, 1) both !important;
+}
+
+html[data-search-anim="b"] .app-shell:has(.search-screen.search-closing) .nearby-sheet {
+  animation: search-b-home-drop 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both !important;
+}
+
+/* The risen card's rows are replaced, not stacked: its own content
+   fades out while the search rows fade in over the same surface. */
+html[data-search-anim="b"] .app-shell:has(.search-screen.search-fresh) .nearby-sheet > * {
+  animation: search-b-sheet-out 180ms ease-in both !important;
+}
+
+html[data-search-anim="b"] .app-shell:has(.search-screen.search-closing) .nearby-sheet > * {
+  animation: search-b-sheet-in 300ms ease-out both !important;
+}
+
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
+  animation: none;
+}
+
+html[data-search-anim="b"] .search-screen.search-fresh .search-results {
+  animation: search-b-results-in 460ms ease-out both;
+}
+
+/* The keypad alone morphs out of the pill, like variant A's bubble. */
+html[data-search-anim="b"] .search-screen.search-fresh .route-keypad {
+  animation: search-b-kbd-morph 440ms var(--search-morph-curve, cubic-bezier(0.3, 0.8, 0.3, 1)) both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
+  animation: search-b-kbd-morph-out 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19) both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-results {
+  animation: search-b-results-out 300ms ease-in both;
+}
+
+
+/* Toast confirming the search-open animation variant was toggled. */
+.anim-toast {
+  position: fixed;
+  z-index: 60;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 132px);
+  transform: translateX(-50%) translateY(8px);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.85);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.anim-toast.anim-toast-show {
+  animation: anim-toast-in 1.6s cubic-bezier(0.215, 0.61, 0.355, 1) both;
+}
+
+@keyframes anim-toast-in {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px);
+  }
+
+  15% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  75% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px);
+  }
+}
+
+@keyframes search-b-pill-grow {
+  from {
+    inset: var(--search-pill-insets);
+    border-radius: var(--search-from-radius, 36px);
+    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3);
+    opacity: 1;
+  }
+
+  80% {
+    opacity: 1;
+  }
+
+  to {
+    inset: 56% 0px 0px 0px;
+    border-radius: 24px 24px 0 0;
+    box-shadow: 0 4px 30px rgba(0, 0, 0, 0);
+    /* Stays visible: the grown pill is the white tray behind the keypad,
+       so the keyboard bubble always has a colored background. */
+    opacity: 1;
+  }
+}
+
+@keyframes search-b-pill-tint {
+  from, to { opacity: 1; }
+}
+
+@keyframes search-b-shell {
+  0%, 45% {
+    background-color: transparent;
+    box-shadow: 0 12px 40px rgba(19, 33, 35, 0);
+  }
+
+  100% {
+    background-color: #fff;
+    box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
+  }
+}
+
+@keyframes search-b-head {
+  0%, 18% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes search-b-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes search-b-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes search-b-home-rise {
+  from {
+    transform: translateY(0);
+  }
+
+  to {
+    transform: translateY(-44vh);
+  }
+}
+
+@keyframes search-b-home-drop {
+  from {
+    transform: translateY(-44vh);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes search-b-kbd-morph {
+  from {
+    clip-path: inset(72% 28% 0% 28% round 36px);
+    opacity: 0.55;
+  }
+
+  to {
+    clip-path: inset(0px 0px 0px 0px round 0px);
+    opacity: 1;
+  }
+}
+
+@keyframes search-b-kbd-morph-out {
+  from {
+    clip-path: inset(0px 0px 0px 0px round 0px);
+    opacity: 1;
+  }
+
+  to {
+    clip-path: inset(72% 28% 0% 28% round 36px);
+    opacity: 0;
+  }
+}
+
+@keyframes search-b-sheet-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes search-b-sheet-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes search-b-results-in {
+  0%, 25% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes search-b-results-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 @keyframes search-enter {
@@ -1653,7 +1906,7 @@ body.nav-exiting-search .search-screen.search-under {
 
 .route-keypad {
   flex: 0 0 auto;
-  padding: 4px 0 calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + clamp(8px, 9dvh, 70px));
+  padding: 4px 0 calc(clamp(2px, 1dvh, 10px) + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) * 0.5);
   background: #fff;
   animation: keypad-enter 250ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
@@ -1678,6 +1931,16 @@ body.nav-exiting-search .search-screen.search-under {
   .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
   .search-screen:is(.search-fresh, .search-closing) .search-morph-clip {
     animation: none;
+  }
+
+  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing),
+  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-header,
+  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-results,
+  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip,
+  html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .route-keypad,
+  html[data-search-anim="b"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet,
+  html[data-search-anim="b"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet > * {
+    animation: none !important;
   }
 
   .search-screen.search-fresh {
@@ -1748,6 +2011,22 @@ body.nav-exiting-search .search-screen.search-under {
   color: #111;
   font-size: 22px;
   font-weight: 600;
+}
+
+/* Short phones: the floating search bubble still leaves room for a few
+   result rows when the keypad compacts further. */
+@media (max-height: 640px) {
+  .keypad-digits button {
+    height: 24px;
+  }
+
+  .keypad-letters button {
+    height: 34px;
+  }
+
+  .search-results {
+    min-height: 120px;
+  }
 }
 
 .keypad-digits button.keypad-disabled {
@@ -4707,6 +4986,12 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
   animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
 }
 
+/* Route open is a card flip: the tapped card swings open in 3D while the
+   clip morph grows it out of the card's rect. */
+html[data-morph-active="route"] .route-detail {
+  animation: morph-open-flip 420ms cubic-bezier(0.25, 0.8, 0.3, 1) both;
+}
+
 /* The floating header beside a morphing journey screen just fades — a
    clipped header would regrow its back button from the tapped card. */
 html[data-morph-active="journey"] .journey-header:not(.nav-under),
@@ -4763,6 +5048,22 @@ body.morph-closing .journey-header:not(.nav-under) {
   }
 }
 
+@keyframes morph-open-flip {
+  from {
+    clip-path: inset(
+      var(--morph-from-top, 40vh) var(--morph-from-right, 0px)
+      var(--morph-from-bottom, 40vh) var(--morph-from-left, 0px)
+      round var(--morph-from-radius, 14px)
+    );
+    transform: perspective(1100px) rotateY(-38deg) scale(0.9);
+  }
+
+  to {
+    clip-path: inset(0px 0px 0px 0px round 0px);
+    transform: perspective(1100px) rotateY(0deg) scale(1);
+  }
+}
+
 @keyframes morph-close {
   from {
     clip-path: inset(0px 0px 0px 0px round 0px);
@@ -4786,6 +5087,8 @@ body.morph-closing .journey-header:not(.nav-under) {
 /* Page-transition animations added with the seamless-navigation pass: no
    motion under reduced-motion — pages simply appear/dismiss. */
 @media (prefers-reduced-motion: reduce) {
+  /* The attribute-qualified flip selector outranks .route-detail. */
+  html[data-morph-active="route"] .route-detail,
   .route-detail,
   .journey-screen,
   .sheet-backdrop,
@@ -4961,33 +5264,21 @@ body.morph-closing .journey-header:not(.nav-under) {
   background: #fff;
 }
 
-.amenity-item::after {
-  position: absolute;
-  right: 29.7px;
-  bottom: 0;
-  left: 29.7px;
-  height: 1px;
-  background: #e5e5e5;
-  content: "";
-  pointer-events: none;
-}
 
-.amenity-item:last-child::after {
-  display: none;
-}
 
 .amenity-row {
   position: relative;
   display: flex;
-  width: 100%;
+  width: auto;
   min-height: 96px;
   align-items: center;
   gap: 14px;
-  margin: 0;
-  padding: 8px 29.7px 12px;
+  margin: 7px 14px;
+  padding: 8px 16px 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: 20px;
   background: #fff;
+  box-shadow: 0 1px 10px #00000021;
   color: #101112;
   text-align: left;
   cursor: pointer;
