@@ -1953,7 +1953,7 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
 
 .route-keypad {
   flex: 0 0 auto;
-  padding: 4px 0 calc(clamp(2px, 1dvh, 10px) + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) * 0.5);
+  padding: 4px 0 calc(clamp(2px, 1dvh, 10px) + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
   background: #fff;
   animation: keypad-enter 250ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
