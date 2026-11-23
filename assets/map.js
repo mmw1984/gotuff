@@ -1992,6 +1992,13 @@
             if (!map || container.clientWidth === 0) return;
             map.resize();
             map.triggerRepaint();
+            // A fold/unfold or windowed resize flips the size class, but
+            // camera padding persists — re-apply the home insets so stale
+            // left/bottom padding can't clip the location dot.
+            if (loaded && !navActive && document.querySelector(".home-page .home-overlay")) {
+              const pad = homePadding();
+              if (pad.padding) map.setPadding(pad.padding);
+            }
           }).observe(container);
         }
         if (maplibregl.AttributionControl) {
