@@ -173,6 +173,76 @@ fn native_id(id: &str) -> &str {
     id.split_once('-').map(|(_, native)| native).unwrap_or(id)
 }
 
+/// A catalog route row resolved for a ride leg.
+struct CatalogLeg {
+    route: &'static catalog::Route,
+    /// The boarding stop also appears earlier in this direction's published
+    /// sequence (a loop visiting it twice): the live ETA feed cannot tell
+    /// which pass a vehicle is arriving for, so the wait may belong to the
+    /// other pass.
+    boarding_pass_ambiguous: bool,
+}
+
+/// The catalog route row whose published stop sequence carries `boarding`
+/// before `alighting` — the direction this leg actually travels. The pack's
+/// `td:` variants carry no bound info, so sequence order is the reliable
+/// source. When several rows still fit (shared corridors, loops that pass the
+/// same pair in both bounds), the row whose boarding→alighting span matches
+/// the leg's travelled segment count wins; remaining ties prefer the regular
+/// service ("1", not special).
+fn leg_catalog_route(
+    operator: catalog::Operator,
+    route: &str,
+    boarding: &str,
+    alighting: &str,
+    stops: usize,
+) -> Option<CatalogLeg> {
+    catalog::routes()
+        .iter()
+        .filter(|row| {
+            if row.operator != operator {
+                return false;
+            }
+            match operator {
+                catalog::Operator::Gmb => route
+                    .rsplit_once('-')
+                    .map(|(region, number)| row.region == region && row.number() == number)
+                    .unwrap_or(false),
+                _ => row.id == route,
+            }
+        })
+        .filter_map(|row| {
+            let ids: Vec<&str> = catalog::route_stops(
+                row.operator,
+                row.id.as_str(),
+                row.direction.as_str(),
+                row.service_type(),
+            )?
+            .map(|(_, stop)| stop.id.as_str())
+            .collect();
+            // Closest boarding→alighting span to the leg's travelled segment
+            // count — separates directions that share the same endpoints.
+            let (boarding_idx, span) = ids
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| *id == &boarding)
+                .flat_map(|(i, _)| {
+                    ids.iter()
+                        .enumerate()
+                        .skip(i + 1)
+                        .filter(move |(_, id)| *id == &alighting)
+                        .map(move |(j, _)| (i, j - i))
+                })
+                .min_by_key(|(_, span)| span.abs_diff(stops))?;
+            Some((row, span, ids[..boarding_idx].contains(&boarding)))
+        })
+        .min_by_key(|(row, span, _)| (span.abs_diff(stops), row.service_type() != "1", row.special))
+        .map(|(route, _, boarding_pass_ambiguous)| CatalogLeg {
+            route,
+            boarding_pass_ambiguous,
+        })
+}
+
 /// Fill empty `name_tc` fields from authoritative sources: the native
 /// catalog for KMB/Citybus/GMB and the bundled rail CSVs for MTR/Light Rail.
 /// The GTFS feed is English-first so uncovered operators keep their names.
@@ -516,12 +586,13 @@ async fn live_wait_minutes(leg: &Leg) -> Option<f64> {
         route,
         variant,
         boarding_stop,
+        alighting_stop,
+        stops,
         ..
     } = leg
     else {
         return None;
     };
-    let parts: Vec<&str> = variant.split('/').collect();
     let minutes_until = |iso: &Option<String>| {
         let eta = chrono::DateTime::parse_from_rfc3339(iso.as_deref()?).ok()?;
         Some(
@@ -533,38 +604,85 @@ async fn live_wait_minutes(leg: &Leg) -> Option<f64> {
     };
     match operator {
         Operator::Kmb => {
-            let etas = super::kmb::stop_eta(
-                native_id(&boarding_stop.id),
-                route,
-                parts.get(2).unwrap_or(&"1"),
-            )
-            .await
-            .ok()?;
-            etas.iter()
-                .find(|e| e.dir.as_deref() == parts.get(1).copied())
-                .and_then(|e| minutes_until(&e.eta))
+            let boarding = native_id(&boarding_stop.id);
+            let alighting = native_id(&alighting_stop.id);
+            let catalog_leg =
+                leg_catalog_route(catalog::Operator::Kmb, route, boarding, alighting, *stops);
+            if catalog_leg
+                .as_ref()
+                .is_some_and(|m| m.boarding_pass_ambiguous)
+            {
+                return None;
+            }
+            let service_type = catalog_leg
+                .as_ref()
+                .map(|m| m.route.service_type())
+                .unwrap_or("1");
+            let etas = super::kmb::stop_eta(boarding, route, service_type)
+                .await
+                .ok()?;
+            catalog_leg
+                .and_then(|m| {
+                    etas.iter()
+                        .find(|e| e.dir.as_deref() == Some(m.route.direction.as_str()))
+                        .and_then(|e| minutes_until(&e.eta))
+                })
                 .or_else(|| etas.first().and_then(|e| minutes_until(&e.eta)))
         }
         Operator::Citybus => {
-            let etas = ctb::etas(native_id(&boarding_stop.id), route).await.ok()?;
-            let direction = if parts.get(1) == Some(&"I") {
-                "inbound"
-            } else {
-                "outbound"
-            };
-            etas.iter()
-                .find(|e| e.dir.as_deref() == Some(direction))
-                .and_then(|e| minutes_until(&e.eta))
+            let boarding = native_id(&boarding_stop.id);
+            let alighting = native_id(&alighting_stop.id);
+            let catalog_leg =
+                leg_catalog_route(catalog::Operator::Ctb, route, boarding, alighting, *stops);
+            if catalog_leg
+                .as_ref()
+                .is_some_and(|m| m.boarding_pass_ambiguous)
+            {
+                return None;
+            }
+            let etas = ctb::etas(boarding, route).await.ok()?;
+            catalog_leg
+                .and_then(|m| {
+                    etas.iter()
+                        .find(|e| e.dir.as_deref() == Some(m.route.direction.as_str()))
+                        .and_then(|e| minutes_until(&e.eta))
+                })
                 .or_else(|| etas.first().and_then(|e| minutes_until(&e.eta)))
         }
         Operator::Gmb => {
-            let groups = gmb::stop_etas(native_id(&boarding_stop.id)).await.ok()?;
-            groups
-                .iter()
-                .find(|g| {
-                    g.route_id == parts.first().copied().unwrap_or_default()
-                        && g.route_seq == parts.get(1).copied().unwrap_or_default()
-                })
+            let boarding = native_id(&boarding_stop.id);
+            let alighting = native_id(&alighting_stop.id);
+            let (region, number) = route.rsplit_once('-')?;
+            let groups = gmb::stop_etas(boarding).await.ok()?;
+            let group =
+                match leg_catalog_route(catalog::Operator::Gmb, route, boarding, alighting, *stops)
+                {
+                    Some(m) if m.boarding_pass_ambiguous => return None,
+                    Some(m) => groups
+                        .iter()
+                        .find(|g| g.route_id == m.route.id && g.route_seq == m.route.direction),
+                    None => {
+                        // Direction unresolved — only trust a group when it is the
+                        // sole candidate for this route at the stop.
+                        let route_ids: HashSet<&str> = catalog::routes()
+                            .iter()
+                            .filter(|row| {
+                                row.operator == catalog::Operator::Gmb
+                                    && row.region == region
+                                    && row.number() == number
+                            })
+                            .map(|row| row.id.as_str())
+                            .collect();
+                        let mut hits = groups
+                            .iter()
+                            .filter(|g| route_ids.contains(g.route_id.as_str()));
+                        match (hits.next(), hits.next()) {
+                            (Some(group), None) => Some(group),
+                            _ => None,
+                        }
+                    }
+                };
+            group
                 .and_then(|g| g.eta.first())
                 .and_then(|e| minutes_until(&e.eta))
         }
@@ -1517,6 +1635,78 @@ mod tests {
 
     fn point(lat: f64) -> Coordinates {
         Coordinates { lat, lon: 114.17 }
+    }
+
+    #[test]
+    fn leg_catalog_route_resolves_direction_from_stop_order() {
+        // KMB 1 outbound (往竹園邨): its first and last published stops
+        // must resolve to direction "O", service type "1".
+        let outbound: Vec<&catalog::Stop> =
+            catalog::route_stops(catalog::Operator::Kmb, "1", "O", "1")
+                .unwrap()
+                .map(|(_, stop)| stop)
+                .collect();
+        let row = leg_catalog_route(
+            catalog::Operator::Kmb,
+            "1",
+            &outbound.first().unwrap().id,
+            &outbound.last().unwrap().id,
+            outbound.len() - 1,
+        )
+        .unwrap();
+        assert_eq!(row.route.direction, "O");
+        assert_eq!(row.route.service_type(), "1");
+        assert!(!row.boarding_pass_ambiguous);
+        // The same pair reversed can never claim the outbound direction.
+        assert_ne!(
+            leg_catalog_route(
+                catalog::Operator::Kmb,
+                "1",
+                &outbound.last().unwrap().id,
+                &outbound.first().unwrap().id,
+                outbound.len() - 1,
+            )
+            .map(|m| m.route.direction.as_str()),
+            Some("O")
+        );
+
+        // GMB HKI-1 direction 1 (catalog route_id 2006408).
+        let gmb_stops: Vec<&catalog::Stop> =
+            catalog::route_stops(catalog::Operator::Gmb, "2006408", "1", "")
+                .unwrap()
+                .map(|(_, stop)| stop)
+                .collect();
+        let gmb_row = leg_catalog_route(
+            catalog::Operator::Gmb,
+            "HKI-1",
+            &gmb_stops.first().unwrap().id,
+            &gmb_stops.last().unwrap().id,
+            gmb_stops.len() - 1,
+        )
+        .unwrap();
+        assert_eq!(gmb_row.route.id, "2006408");
+        assert_eq!(gmb_row.route.direction, "1");
+
+        // A leg boarding at a stop the direction already visited earlier in
+        // its loop is flagged: its live wait could be for the other pass.
+        if let Some(repeat) = gmb_stops.iter().enumerate().find_map(|(i, stop)| {
+            gmb_stops[..i]
+                .iter()
+                .any(|earlier| earlier.id == stop.id)
+                .then_some(i)
+        }) {
+            let span = gmb_stops.len() - 1 - repeat;
+            let m = leg_catalog_route(
+                catalog::Operator::Gmb,
+                "HKI-1",
+                &gmb_stops[repeat].id,
+                &gmb_stops.last().unwrap().id,
+                span,
+            );
+            if let Some(m) = m {
+                assert!(m.boarding_pass_ambiguous);
+            }
+        }
     }
 
     #[test]
