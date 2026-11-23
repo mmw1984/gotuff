@@ -37,6 +37,9 @@
   --home-sheet-top: 60.5vh;
   --search-pill-fill: linear-gradient(180deg, #fefefe 0%, #f2eeeb 100%);
   --search-pill-edge: inset 0 -2px 2px rgba(0, 0, 0, 0.07);
+  --search-pill-shadow: 0 4px 30px rgba(0, 0, 0, 0.3), var(--search-pill-edge);
+  --search-bubble-shadow: 0 8px 30px rgba(0, 0, 0, 0.18), var(--search-pill-edge);
+  --search-card-shadow: 0 4px 12px rgba(0, 0, 0, 0.23), var(--search-pill-edge);
   color-scheme: light;
   font-family: "Geist", "Glow Sans TC", sans-serif;
   color: #0f0f0f;
@@ -410,7 +413,7 @@ button:disabled {
   border: none;
   background: var(--search-pill-fill);
   color: #1c292b;
-  box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3), var(--search-pill-edge);
+  box-shadow: var(--search-pill-shadow);
   transition: transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
@@ -1105,7 +1108,6 @@ body.nav-exiting-search .search-screen.search-under {
   z-index: 0;
   display: block;
   pointer-events: none;
-  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.23));
 }
 
 .search-morph-pill-mask {
@@ -1137,7 +1139,7 @@ body.nav-exiting-search .search-screen.search-under {
   position: absolute;
   inset: 0;
   background: var(--search-pill-fill);
-  box-shadow: var(--search-pill-edge);
+  box-shadow: var(--search-pill-shadow);
   pointer-events: none;
 }
 
@@ -1228,13 +1230,13 @@ html:not([data-search-anim="b"]) .search-screen.search-closing .route-keypad {
 }
 
 @keyframes search-pill-fill-open {
-  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); }
-  to { inset: 0; border-radius: var(--search-to-radius, 28px); }
+  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
+  to { inset: 0; border-radius: var(--search-to-radius, 28px); box-shadow: var(--search-card-shadow); }
 }
 
 @keyframes search-pill-fill-close {
-  from { inset: 0; border-radius: var(--search-to-radius, 28px); }
-  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); }
+  from { inset: 0; border-radius: var(--search-to-radius, 28px); box-shadow: var(--search-card-shadow); }
+  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
 }
 
 @keyframes search-pill-label-open {
@@ -1341,7 +1343,7 @@ html[data-search-anim="b"] .search-screen .route-keypad {
   border-radius: 24px;
   /* Same fill as the search pill it morphs out of. */
   background: var(--search-pill-fill);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18), var(--search-pill-edge);
+  box-shadow: var(--search-bubble-shadow);
 }
 
 /* Room to scroll the last result row clear of the floating keypad. */
@@ -1421,8 +1423,18 @@ html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-labe
   animation: search-pill-label-close 300ms ease-out both;
 }
 
-html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing):has(.search-keypad-clip) .search-morph-pill {
+html[data-search-anim="b"] .search-screen.search-fresh:has(.search-keypad-clip) .search-morph-pill {
   display: none;
+}
+
+/* On close the bubble becomes the pill: its label rides along above the
+   shrinking fill so the capsule shows the search caption all the way down. */
+html[data-search-anim="b"] .search-screen.search-closing:has(.search-keypad-clip) .search-morph-pill {
+  z-index: 3;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-mask {
+  background: transparent;
 }
 
 /* The home card stays put: the search page slides up from its top edge on
@@ -1456,7 +1468,7 @@ html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .se
   z-index: 2;
   display: block;
   background: var(--search-pill-fill);
-  filter: drop-shadow(0 8px 30px rgba(0, 0, 0, 0.18));
+  box-shadow: var(--search-bubble-shadow);
   pointer-events: none;
 }
 
@@ -1554,8 +1566,8 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
    border-radius for .search-keypad-fill so the corners stay rounded on
    composited frames too. */
 @keyframes search-b-bubble-open-inset {
-  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); }
-  to { inset: var(--search-bubble-insets); border-radius: 24px; }
+  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
+  to { inset: var(--search-bubble-insets); border-radius: 24px; box-shadow: var(--search-bubble-shadow); }
 }
 
 @keyframes search-b-bubble-close-inset {
@@ -1566,8 +1578,9 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
       calc(var(--search-bubble-bottom) - var(--search-drag-delta, 0px))
       var(--search-bubble-side);
     border-radius: 24px;
+    box-shadow: var(--search-bubble-shadow);
   }
-  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); }
+  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
 }
 
 @keyframes search-b-shell-out {
@@ -1587,12 +1600,11 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 @keyframes search-b-keypad-fade {
-  /* Keys settle into the pill's spot then dissolve before the bubble
-     finishes shrinking, so they never leak past its rounded corners
-     (the clip-path keyframes interpolate without `round`). */
-  0%, 55% { opacity: 1; }
+  /* Keys dissolve early so the shrinking bubble reads as the search pill
+     (its label fades in over the top) instead of a shrinking keypad. */
+  0% { opacity: 1; }
 
-  100% { opacity: 0; }
+  25%, 100% { opacity: 0; }
 }
 
 @keyframes search-b-shell-rise {

@@ -65,15 +65,17 @@ test('A closing gradient and inset edge track the shrinking pill bounds', () => 
   const closing = 'html:not([data-search-anim="b"]) .search-screen.search-closing';
   const fill = rule('.search-morph-pill-mask::before');
   assert.match(fill, /background: var\(--search-pill-fill\);/);
-  assert.match(fill, /box-shadow: var\(--search-pill-edge\);/);
+  assert.match(fill, /box-shadow: var\(--search-pill-shadow\);/);
   assert.match(rule(`${closing} .search-morph-pill-mask::before`), /search-pill-fill-close 460ms var\(--search-morph-curve\) both;/);
-  assert.match(css, /@keyframes search-pill-fill-close\s*\{\s*from \{ inset: 0; border-radius: var\(--search-to-radius, 28px\); \}\s*to \{ inset: var\(--search-pill-insets\); border-radius: var\(--search-from-radius, 36px\); \}/);
+  assert.match(css, /@keyframes search-pill-fill-close\s*\{\s*from \{ inset: 0; border-radius: var\(--search-to-radius, 28px\); box-shadow: var\(--search-card-shadow\); \}\s*to \{ inset: var\(--search-pill-insets\); border-radius: var\(--search-from-radius, 36px\); box-shadow: var\(--search-pill-shadow\); \}/);
 });
 
 test('B carries the visible keypad inside the same clipped bubble in both directions', () => {
   const search = 'html[data-search-anim="b"] .search-screen';
   const morph = `${search}:is(.search-fresh, .search-closing)`;
-  assert.match(rule(`${morph}:has(.search-keypad-clip) .search-morph-pill`), /display: none;/);
+  assert.match(rule(`${search}.search-fresh:has(.search-keypad-clip) .search-morph-pill`), /display: none;/);
+  assert.match(rule(`${search}.search-closing:has(.search-keypad-clip) .search-morph-pill`), /z-index: 3;/);
+  assert.match(rule(`${search}.search-closing .search-morph-pill-mask`), /background: transparent;/);
   assert.match(rule(`${morph} .search-keypad-fill`), /background: var\(--search-pill-fill\);/);
   assert.match(rule(`${search}.search-fresh .search-keypad-fill`), /animation: search-b-bubble-open-inset 460ms var\(--search-morph-curve\) both;/);
   assert.match(rule(`${search}.search-closing .search-keypad-fill`), /animation: search-b-bubble-close-inset 300ms var\(--search-morph-curve\) both;/);
