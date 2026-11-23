@@ -31,6 +31,8 @@
         s.setProperty(prefix + "-radius", radius + "px");
     };
     window.__hkMorphRecord = (rect, key, target) => {
+        // A new open morph resets the done-lock so it plays for real.
+        document.documentElement.dataset.morphDone = "";
         window.__hkMorphPending = {
             top: rect.top,
             left: rect.left,
@@ -48,6 +50,33 @@
         // back-flip cleanup.
         document.documentElement.dataset.morphActive = target || "";
     };
+    // When an open morph lands, lock the page's animations: morphActive
+    // lingering (or a remount/recompute) must not replay morph-open or let
+    // the base push-in run again — either reads as the page vanishing then
+    // popping back. `data-morph-done` marks it until the next record/back.
+    document.addEventListener?.(
+        "animationend",
+        (event) => {
+            if (event.animationName !== "morph-open") return;
+            const el = event.target;
+            const target = el.matches?.(".route-detail")
+                ? "route"
+                : el.matches?.(".journey-screen.detail-screen")
+                  ? "detail"
+                  : el.matches?.(".journey-screen")
+                    ? "journey"
+                    : el.matches?.(".destination-picker")
+                      ? "picker"
+                      : el.matches?.(".walk-nav")
+                        ? "walknav"
+                        : el.matches?.(".station-sheet")
+                          ? "station"
+                          : document.documentElement.dataset.morphActive || "";
+            document.documentElement.dataset.morphDone = target;
+            document.documentElement.dataset.morphActive = "";
+        },
+        true,
+    );
     // Optional-call: the JS unit tests mock `document` without listeners.
     document.addEventListener?.(
         "click",

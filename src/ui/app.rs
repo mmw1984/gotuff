@@ -2922,6 +2922,10 @@ fn promote_morph(depth: usize) {
     }} else {{
         // A push the last tap didn't anchor: clear any stale morph target so
         // the new page plays its own entry animation, not a replayed morph.
+        // If a morph is still in flight under it, freeze that page instead of
+        // letting it fall back to a replayed push-in.
+        const done = document.documentElement.dataset.morphActive;
+        if (done) document.documentElement.dataset.morphDone = done;
         document.documentElement.dataset.morphActive = "";
     }}
 }})()"#
@@ -3138,6 +3142,7 @@ fn handle_navigation_back(
             let leaving_depth = stack.peek().len().saturating_sub(1);
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
+document.documentElement.dataset.morphDone = "";
 const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
 if (m) delete window.__hkMorphStack[{leaving_depth}];
 if (m && m.target === "{morph_target}") {{
@@ -3180,6 +3185,7 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                 document::eval(
                     r#"document.body.classList.remove("nav-exiting", "nav-exiting-search", "nav-exiting-journey", "morph-closing");
 document.documentElement.dataset.morphActive = "";
+document.documentElement.dataset.morphDone = "";
 document.body.classList.add("nav-return");
 setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 );

@@ -4698,6 +4698,22 @@ html[data-morph-active="detail"] .journey-header:not(.nav-under) {
   animation: backdrop-fade 260ms ease-out;
 }
 
+/* After an open morph lands, data-morph-done freezes the page's animation
+   clock: recomputing styles (remount, a later unanchored push clearing
+   morphActive) must not replay morph-open or the base screen-push-in —
+   the replay reads as the card vanishing then popping back. Any replayed
+   animation just completes instantly. No !important so morph-close still
+   wins on real Back exits. */
+html[data-morph-done="route"] .route-detail,
+html[data-morph-done="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
+html[data-morph-done="detail"] .journey-screen.detail-screen,
+html[data-morph-done="picker"] .destination-picker,
+html[data-morph-done="walknav"] .walk-nav,
+html[data-morph-done="station"] .sheet-backdrop > .station-sheet {
+  animation-duration: 0s;
+  animation-delay: 0s;
+}
+
 /* Closing morphs replace the slide/drop exits only when the stack kept a
    matching source record (body.morph-closing set by the back handler). */
 body.morph-closing .route-detail[data-dismissed],
