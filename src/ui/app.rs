@@ -4220,6 +4220,7 @@ fn RouteDetail(
     let mut route_load_task = use_signal(|| None::<Task>);
     let mut refresh_task = use_signal(|| None::<Task>);
     let mut expanded = use_signal(|| false);
+    let mut earlier_expanded = use_signal(|| false);
     let mut source_menu_open = use_signal(|| false);
     let mut dir_page_target = use_signal(|| None::<RouteSelection>);
     let route_for_target = route.clone();
@@ -4316,6 +4317,7 @@ fn RouteDetail(
         eta_rows.set(None);
         interchanges.set(Vec::new());
         selected_stop.set(None);
+        earlier_expanded.set(false);
         let route = route_for_load.clone();
         let initial_stop = initial_stop_for_load.clone();
         let mut route_stops = route_stops;
@@ -4767,6 +4769,49 @@ fn RouteDetail(
     let offsets = selected_index
         .map(|index| stop_offsets(&stops, index))
         .unwrap_or_default();
+    let render_stop = {
+        let selected_id = selected_id.clone();
+        let interchange_rows = interchange_rows.clone();
+        let selected_clock = selected_clock.clone();
+        move |index: usize, stop: &RouteStop| -> Element {
+            let stop_id = stop.id.clone();
+            let selected = selected_id.as_deref() == Some(stop_id.as_str());
+            let passed = selected_index.is_some_and(|current| index < current);
+            let offset = offsets.get(index).copied().flatten();
+            rsx! {
+                button {
+                    key: "{stop.sequence}-{stop.id}",
+                    class: if selected { "timeline-stop selected" } else if passed { "timeline-stop passed" } else { "timeline-stop" },
+                    onclick: move |_| {
+                        if selected_stop().as_deref() != Some(stop_id.as_str()) {
+                            haptic(Haptic::Light);
+                        }
+                        select_route_stop(
+                            selected_stop,
+                            stop_history,
+                            stop_id.clone(),
+                        );
+                    },
+                    span { class: "timeline-marker" }
+                    span { class: "timeline-name",
+                        "{stop.name(lang)}"
+                        if selected && !interchange_rows.is_empty() {
+                            span { class: "timeline-interchanges",
+                                for item in interchange_rows.iter().take(8) {
+                                    span { class: "interchange-chip", key: "{item.route}", "{item.route}" }
+                                }
+                            }
+                        }
+                    }
+                    if selected && !selected_clock.is_empty() {
+                        span { class: "timeline-sequence", "{selected_clock}" }
+                    } else if let Some(minutes) = base_minutes.zip(offset).map(|(base, off)| base + off) {
+                        span { class: "timeline-offset", "{clock_from_minutes(minutes)}" }
+                    }
+                }
+            }
+        }
+    };
     rsx! {
         button {
             class: "map-tool close",
@@ -5076,45 +5121,34 @@ fn RouteDetail(
                 div { class: if expanded() { "route-timeline expanded" } else { "route-timeline" },
                     match loaded_stops {
                         Some(Ok(ref route_stops)) => rsx! {
-                            for (index, stop) in route_stops.iter().enumerate() {
-                                {
-                                    let stop_id = stop.id.clone();
-                                    let selected = selected_id.as_deref() == Some(stop_id.as_str());
-                                    let passed = selected_index.is_some_and(|current| index < current);
-                                    let offset = offsets.get(index).copied().flatten();
-                                    rsx! {
-                                        button {
-                                            key: "{stop.sequence}-{stop.id}",
-                                            class: if selected { "timeline-stop selected" } else if passed { "timeline-stop passed" } else { "timeline-stop" },
-                                            onclick: move |_| {
-                                                if selected_stop().as_deref() != Some(stop_id.as_str()) {
-                                                    haptic(Haptic::Light);
-                                                }
-                                                select_route_stop(
-                                                    selected_stop,
-                                                    stop_history,
-                                                    stop_id.clone(),
-                                                );
-                                            },
-                                            span { class: "timeline-marker" }
-                                            span { class: "timeline-name",
-                                                "{stop.name(lang)}"
-                                                if selected && !interchange_rows.is_empty() {
-                                                    span { class: "timeline-interchanges",
-                                                        for item in interchange_rows.iter().take(8) {
-                                                            span { class: "interchange-chip", key: "{item.route}", "{item.route}" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if selected && !selected_clock.is_empty() {
-                                                span { class: "timeline-sequence", "{selected_clock}" }
-                                            } else if let Some(minutes) = base_minutes.zip(offset).map(|(base, off)| base + off) {
-                                                span { class: "timeline-offset", "{clock_from_minutes(minutes)}" }
-                                            }
+                            if selected_index.is_some_and(|current| current > 0) {
+                                // Earlier stops fold into a dropdown so a route
+                                // opened mid-way shows only what's ahead.
+                                button {
+                                    class: "timeline-earlier-toggle",
+                                    aria_expanded: earlier_expanded(),
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        earlier_expanded.toggle();
+                                    },
+                                    AssetMaskIcon { src: asset!("/assets/icons/chevron-down.svg").to_string() }
+                                    if earlier_expanded() {
+                                        {text(lang, Text::CollapseRoute)}
+                                    } else {
+                                        {text(lang, Text::FullRoute)}
+                                    }
+                                    span { class: "timeline-earlier-count", "{selected_index.unwrap_or(0)}" }
+                                }
+                                div { class: if earlier_expanded() { "timeline-earlier open" } else { "timeline-earlier" },
+                                    div { class: "timeline-earlier-in",
+                                        for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
+                                            {render_stop(index, stop)}
                                         }
                                     }
                                 }
+                            }
+                            for (index, stop) in route_stops.iter().enumerate().skip(selected_index.unwrap_or(0)) {
+                                {render_stop(index, stop)}
                             }
                         },
                         Some(Err(ref error)) => rsx! {
