@@ -4356,7 +4356,7 @@ button.favourite-card:active {
    when the sheet is pulled all the way up. */
 .journey-screen {
   --journey-sheet-compact: 42dvh;
-  --journey-top-clearance: 82px;
+  --journey-top-clearance: 58px;
   position: absolute;
   z-index: 5;
   top: calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + var(--journey-top-clearance));
@@ -4370,11 +4370,6 @@ button.favourite-card:active {
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   pointer-events: none;
-}
-
-/* The detail screen only needs room for the back button. */
-.journey-screen.detail-screen {
-  --journey-top-clearance: 58px;
 }
 
 .journey-screen::-webkit-scrollbar {
@@ -4406,24 +4401,12 @@ button.favourite-card:active {
   flex-direction: column;
   gap: 2px;
   padding: 10px 14px;
-  border-radius: 16px;
+  border-radius: 20px;
   background: rgba(255, 255, 255, 0.84);
   backdrop-filter: blur(16px) saturate(1.13);
   -webkit-backdrop-filter: blur(16px) saturate(1.13);
   box-shadow: 0 4px 20px rgba(19, 33, 35, 0.1);
   animation: journey-rise 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
-.journey-od-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow: hidden;
-  font-size: 15px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #172426;
 }
 
 .journey-od-dot {
@@ -4439,6 +4422,42 @@ button.favourite-card:active {
 
 .journey-od-dot.dest {
   background: #e73337;
+}
+
+/* The OD line lives inside the sheet heading like the other sheets'
+   titles, not floating over the map. */
+.journey-heading-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.journey-heading-od {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #68777b;
+}
+
+.journey-heading-od .journey-od-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.journey-od-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.journey-od-sep::before {
+  content: "›";
+  color: #a8b3b6;
 }
 
 .journey-sheet {
@@ -4500,9 +4519,12 @@ button.favourite-card:active {
   font-weight: 700;
 }
 
-/* The screen scrolls, so the results list is a plain flex child. */
+/* The screen scrolls, so the results list is a plain flex child. The
+   negative margins let the option rows run edge-to-edge like the nearby
+   list instead of sitting in floating cards. */
 .journey-results {
   flex: none;
+  margin: 0 -18px;
   padding-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 16px);
 }
 
@@ -4523,16 +4545,23 @@ button.favourite-card:active {
   color: #8b979a;
 }
 
+/* Options are flat rows separated by hairlines, matching .nearby-row. */
 .journey-card {
+  position: relative;
   animation: eta-enter 240ms ease-out backwards;
   display: flex;
   flex-direction: column;
-  margin-bottom: 10px;
-  border: 0;
-  border-radius: 20px;
-  background: #fff;
-  box-shadow: 0 1px 10px #00000021;
-  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.journey-card::after {
+  position: absolute;
+  right: 22px;
+  bottom: 0;
+  left: 22px;
+  height: 1px;
+  background: #e5e5e5;
+  content: "";
+  pointer-events: none;
 }
 
 /* The options arrive as a list — each card rises a beat after the last. */
@@ -4548,19 +4577,24 @@ button.favourite-card:active {
   animation-delay: 135ms;
 }
 
-.journey-card.selected {
+.journey-card.selected .journey-card-main {
   background: rgba(22, 131, 76, 0.07);
-  box-shadow: inset 0 0 0 1.5px rgba(22, 131, 76, 0.35), 0 1px 10px #00000021;
 }
 
 .journey-card-main {
   display: flex;
+  width: 100%;
   flex-direction: column;
   gap: 8px;
-  padding: 13px 15px;
+  padding: 13px 22px;
   border: none;
   background: none;
   text-align: left;
+  transition: background-color 160ms ease-out;
+}
+
+.journey-card-main:active {
+  background: #f6f6f6;
 }
 
 .journey-card-head {
@@ -4666,7 +4700,7 @@ button.favourite-card:active {
   min-height: 44px;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 15px;
+  padding: 9px 22px;
   border: none;
   border-top: 1px solid #f0ebe8;
   background: none;
@@ -4691,7 +4725,7 @@ button.favourite-card:active {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 15px;
+  padding: 9px 22px;
   border: none;
   border-top: 1px solid #f7f3f1;
   animation: journey-rise 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
@@ -4728,7 +4762,7 @@ button.favourite-card:active {
   min-height: 44px;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 15px;
+  padding: 9px 22px;
   border: none;
   border-top: 1px solid #f0ebe8;
   background: none;

@@ -1899,7 +1899,7 @@ if (window.__hkMeasurePill !== measurePill) {
         keep_eta_rows(&mut departures);
         let boosted = nearby_boost();
         if !boosted.is_empty() {
-            departures.sort_by(|a, b| row_boosted(b, &boosted).cmp(&row_boosted(a, &boosted)));
+            departures.sort_by_key(|a| std::cmp::Reverse(row_boosted(a, &boosted)));
         }
         departures
     });
@@ -7225,9 +7225,10 @@ fn JourneyScreen(
     let loading = options_guard.is_none();
     let families = journey_families(list);
     rsx! {
-        // The screen is the scroll container, so the back button and OD
-        // bubble are siblings outside it — scrolling or pulling the sheet
-        // down must never drag them off screen.
+        // The screen is the scroll container, so the back button stays a
+        // sibling outside it — scrolling or pulling the sheet down must
+        // never drag it off screen. The OD summary lives inside the sheet
+        // heading like the other sheets' titles, not floating over the map.
         header {
             class: if under { "journey-header nav-under" } else { "journey-header" },
             button {
@@ -7236,16 +7237,6 @@ fn JourneyScreen(
                 onclick: move |_| on_close.call(()),
                 BackIcon {}
             }
-            div { class: "journey-od",
-                div { class: "journey-od-row",
-                    span { class: "journey-od-dot origin" }
-                    span { "{text(lang, Text::CurrentLocation)}" }
-                }
-                div { class: "journey-od-row",
-                    span { class: "journey-od-dot dest" }
-                    span { "{dest_text}" }
-                }
-            }
         }
         section {
             class: if under { "journey-screen nav-under" } else { "journey-screen" },
@@ -7253,7 +7244,18 @@ fn JourneyScreen(
             section {
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
                 div { class: "journey-sheet-grip" }
-                div { class: "journey-sheet-heading", "{text(lang, Text::RouteOptions)}" }
+                div { class: "journey-sheet-heading",
+                    div { class: "journey-heading-copy",
+                        span { class: "journey-heading-title", "{text(lang, Text::RouteOptions)}" }
+                        span { class: "journey-heading-od",
+                            span { class: "journey-od-dot origin" }
+                            span { class: "journey-od-name", "{text(lang, Text::CurrentLocation)}" }
+                            span { class: "journey-od-sep" }
+                            span { class: "journey-od-dot dest" }
+                            span { class: "journey-od-name", "{dest_text}" }
+                        }
+                    }
+                }
                 div { class: "journey-results",
                     if loading {
                         div { class: "journey-message", "{text(lang, Text::PlanningRoute)}" }
