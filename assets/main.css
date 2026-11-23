@@ -987,19 +987,19 @@ button:disabled {
 .search-screen {
   position: absolute;
   z-index: 5;
-  /* Floating bubble, not a full page: inset all around so the map stays
-     visible, but run low enough to cover the home bookmark/search buttons
-     while its rounded bottom edge still shows. */
-  top: calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 10px);
-  right: 14px;
-  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 10px);
-  left: 14px;
+  /* The pill expands straight to a full-screen page — no floating card.
+     --search-to-radius carries the device's screen corner radius (set by
+     the pill measure eval via the HkAndroid bridge) so the expanded
+     surface lands flush with the system-rounded screen corners. */
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
   padding-top: 0;
-  border-radius: 28px;
+  border-radius: var(--search-to-radius, 28px);
   background: #fff;
-  box-shadow: 0 12px 40px rgba(19, 33, 35, 0.28);
   clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
   animation: search-enter 240ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
@@ -1270,15 +1270,52 @@ body.nav-exiting-search .search-screen.search-under {
    bottom instead of morphing out of the search pill. */
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) {
   background: #fff;
-  clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
+  clip-path: inset(0px 0px 0px 0px round var(--nearby-sheet-radius, 24px) var(--nearby-sheet-radius, 24px) 0px 0px);
   overflow: hidden;
 }
 
-/* In B the bubble keeps the narrower 14px side insets like variant A;
-   the home card still rides up into it. */
+/* In B the search surface IS the risen home card: edge-to-edge width,
+   flush with the screen bottom and rounded only at the top corners —
+   same silhouette as the nearby-sheet it grew out of. */
 html[data-search-anim="b"] .search-screen {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: var(--nearby-sheet-radius, 24px) var(--nearby-sheet-radius, 24px) 0 0;
+  clip-path: inset(0px 0px 0px 0px round var(--nearby-sheet-radius, 24px) var(--nearby-sheet-radius, 24px) 0px 0px);
+}
+
+/* The measured pill rect lives in shell coordinates; in B the morph pill
+   positions in viewport space so it lands exactly on the home pill. */
+html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill {
+  position: fixed;
+  /* Same fill as the home search pill — the pill is meant to look like it
+     continuously morphs into this keypad bubble. */
+  background: var(--search-pill-fill);
+}
+
+/* The pill grows into a floating keyboard bubble — deliberately narrower
+   than the full-width card behind it and lifted off the bottom edge. It
+   overlays the results so the rows can run continuously beneath it. */
+html[data-search-anim="b"] .search-screen .route-keypad {
+  position: absolute;
+  z-index: 2;
   right: 14px;
+  bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
   left: 14px;
+  border-radius: 24px;
+  /* Same fill as the search pill it morphs out of. */
+  background: var(--search-pill-fill);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+}
+
+/* Room to scroll the last result row clear of the floating keypad.
+   --search-kbd-h is measured once per mount (see SearchScreen). */
+html[data-search-anim="b"] .search-screen .search-results {
+  padding-bottom: calc(
+    var(--search-kbd-h, 320px) + 14px
+      + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px))
+  );
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh {
@@ -1409,17 +1446,25 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
   }
 
   to {
-    inset: 56% 0px 0px 0px;
-    border-radius: 24px 24px 0 0;
-    box-shadow: 0 4px 30px rgba(0, 0, 0, 0);
-    /* Stays visible: the grown pill is the white tray behind the keypad,
+    inset: 56% 14px calc(14px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px))) 14px;
+    border-radius: 24px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+    /* Stays visible: the grown pill is the white bubble behind the keypad,
        so the keyboard bubble always has a colored background. */
     opacity: 1;
   }
 }
 
 @keyframes search-b-pill-tint {
-  from, to { opacity: 1; }
+  from {
+    opacity: 1;
+  }
+
+  /* The pill's solid fill must lift off as it becomes the frosted keypad
+     bubble, or it would keep the rows behind it hidden. */
+  to {
+    opacity: 0;
+  }
 }
 
 @keyframes search-b-shell {
@@ -1454,14 +1499,16 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
     transform: translateY(0);
   }
 
+  /* The card's top lands exactly where the search surface's top sits,
+     so the risen sheet literally becomes the page underneath it. */
   to {
-    transform: translateY(-44vh);
+    transform: translateY(calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 10px - var(--home-sheet-top)));
   }
 }
 
 @keyframes search-b-home-drop {
   from {
-    transform: translateY(-44vh);
+    transform: translateY(calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 10px - var(--home-sheet-top)));
   }
 
   to {
@@ -1471,24 +1518,24 @@ html[data-search-anim="b"] .search-screen.search-closing .search-results {
 
 @keyframes search-b-kbd-morph {
   from {
-    clip-path: inset(72% 28% 0% 28% round 36px);
+    clip-path: inset(76% 22% 0% 22% round 30px);
     opacity: 0.55;
   }
 
   to {
-    clip-path: inset(0px 0px 0px 0px round 0px);
+    clip-path: inset(0px 0px 0px 0px round 24px);
     opacity: 1;
   }
 }
 
 @keyframes search-b-kbd-morph-out {
   from {
-    clip-path: inset(0px 0px 0px 0px round 0px);
+    clip-path: inset(0px 0px 0px 0px round 24px);
     opacity: 1;
   }
 
   to {
-    clip-path: inset(72% 28% 0% 28% round 36px);
+    clip-path: inset(76% 22% 0% 22% round 30px);
     opacity: 0;
   }
 }

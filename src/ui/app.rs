@@ -1719,10 +1719,7 @@ pub fn App() -> Element {
     // content stays mounted underneath instead of popping out and back.
     let is_home = matches!(
         displayed,
-        Screen::Home
-            | Screen::Favourites
-            | Screen::MtrStation { .. }
-            | Screen::TramStop { .. }
+        Screen::Home | Screen::Favourites | Screen::MtrStation { .. } | Screen::TramStop { .. }
     );
     // A push leaving a Home-family screen keeps the overlay mounted under
     // the morphing page so the clip visibly grows out of the tapped element
@@ -1843,6 +1840,28 @@ if (window.__hkMeasurePill !== measurePill) {
             _ => None,
         },
     };
+    // Rows shared by the home sheet and Search's default backdrop —
+    // Search fills its empty-query results with the same nearby list so
+    // the risen card visibly becomes the page.
+    let nearby_departures = use_memo(move || {
+        let enabled_modes = home_modes();
+        let mut departures =
+            api::nearby::into_rows(nearby_for_modes(&nearby_rows.read(), enabled_modes));
+        keep_eta_rows(&mut departures);
+        let boosted = nearby_boost();
+        if !boosted.is_empty() {
+            departures.sort_by(|a, b| row_boosted(b, &boosted).cmp(&row_boosted(a, &boosted)));
+        }
+        departures
+    });
+    // Same navigation target for a nearby row tapped on Home or Search.
+    let open_nearby: EventHandler<(Screen, Option<String>)> =
+        EventHandler::new(move |(target, initial)| {
+            selected_stop.set(None);
+            stop_history.set(Vec::new());
+            initial_stop.set(initial);
+            push_navigation(screen, navigation_stack, target);
+        });
     rsx! {
         style { "{critical_css}{main_css}" }
         main {
@@ -1855,21 +1874,7 @@ if (window.__hkMeasurePill !== measurePill) {
                 | Screen::MtrStation { .. }
                 | Screen::TramStop { .. } => {
                     let enabled_modes = home_modes();
-                    let mut departures =
-                        api::nearby::into_rows(nearby_for_modes(&nearby_rows.read(), enabled_modes));
-                    // 淨係有 ETA 先出現：scheduled 或 live 都計數；一個
-                    // direction page 冇 ETA 就唔好入 pager，全卡冇 ETA 就
-                    // 唔好出現 — 有數先會隨著 refresh 返嚟。
-                    keep_eta_rows(&mut departures);
-                    // Wheels' InteractionManager boost: cards for recently
-                    // tapped routes pull forward; distance still orders
-                    // the rest via the stable sort.
-                    let boosted = nearby_boost();
-                    if !boosted.is_empty() {
-                        departures.sort_by(|a, b| {
-                            row_boosted(b, &boosted).cmp(&row_boosted(a, &boosted))
-                        });
-                    }
+                    let departures = nearby_departures.read().clone();
                     let bus_routes_for_nearby = bus_routes();
                     rsx! {
                         div {
@@ -1986,455 +1991,13 @@ if (window.__hkMeasurePill !== measurePill) {
                                             }
                                         }
                                     }
-                                    for row in departures {
-                                        {
-                                            let rep_kind = row
-                                                .pages
-                                                .first()
-                                                .and_then(|page| page.kinds.first())
-                                                .cloned();
-                                            let row_key = rep_kind
-                                                .as_ref()
-                                                .map(|kind| format!("{:?}", kind))
-                                                .unwrap_or_else(|| row.route.clone());
-                                            let row_for_click = row.clone();
-                                            let row_key_for_click = row_key.clone();
-                                            let bus_routes_for_row = bus_routes_for_nearby.clone();
-                                            let active_page = nearby_page_index()
-                                                .get(&row_key)
-                                                .copied()
-                                                .unwrap_or(0);
-                                            let row_colour = match &rep_kind {
-                                                Some(api::nearby::DepartureKind::Kmb { .. }) => "#EE171F",
-                                                Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => {
-                                                    mtr::line_colour(line_code)
-                                                }
-                                                Some(api::nearby::DepartureKind::Ctb { .. }) => "#0053B9",
-                                                Some(api::nearby::DepartureKind::Gmb { .. }) => "#34C759",
-                                                _ => row.colour.as_str(),
-                                            };
-                                            // Wheels' line badge fades to a
-                                            // slightly darkened line colour.
-                                            let row_colour_dark = darken_hex(row_colour);
-                                            rsx! {
-                                                div {
-                                                    key: "{row_key}",
-                                                    class: "nearby-row",
-                                                    "data-morph-src": "route",
-                                                    "data-morph-key": "nearby-{row_key}",
-                                                    role: "button",
-                                                    tabindex: "0",
-                                                    onclick: move |_| {
-                                                        haptic(Haptic::Light);
-                                                        let active = nearby_page_index
-                                                            .read()
-                                                            .get(&row_key_for_click)
-                                                            .copied()
-                                                            .unwrap_or(0);
-                                                        let Some(page) = row_for_click
-                                                            .pages
-                                                            .get(active)
-                                                            .or_else(|| row_for_click.pages.first())
-                                                        else {
-                                                            return;
-                                                        };
-                                                        // Prefer the row's catalogue-derived joint flag (set even
-                                                        // while the partner's ETAs are still loading) over the
-                                                        // page's raw kind count.
-                                                        let joint = row_for_click
-                                                            .joint_colour
-                                                            .is_some()
-                                                            || page.kinds.len() > 1;
-                                                        let Some(kind) = page.kinds.first() else { return };
-                                                        // Wheels' InteractionManager: each tap counts
-                                                        // toward pulling this route's card forward.
-                                                        let viewed = match kind {
-                                                            api::nearby::DepartureKind::Kmb {
-                                                                route, service_type, ..
-                                                            } => store::ViewedRoute {
-                                                                transport: store::TransportFilter::Bus,
-                                                                id: format!("KMB|{route}|{service_type}"),
-                                                            },
-                                                            api::nearby::DepartureKind::Ctb { route, .. } => {
-                                                                store::ViewedRoute {
-                                                                    transport: store::TransportFilter::Bus,
-                                                                    id: format!("CTB|{route}|"),
-                                                                }
-                                                            }
-                                                            api::nearby::DepartureKind::Gmb { region, .. } => {
-                                                                store::ViewedRoute {
-                                                                    transport: store::TransportFilter::Minibus,
-                                                                    id: format!("{region}|{}", row_for_click.route),
-                                                                }
-                                                            }
-                                                            api::nearby::DepartureKind::Mtr { line_code, .. } => {
-                                                                store::ViewedRoute {
-                                                                    transport: store::TransportFilter::Mtr,
-                                                                    id: line_code.clone(),
-                                                                }
-                                                            }
-                                                            api::nearby::DepartureKind::Lrt { route, .. } => {
-                                                                store::ViewedRoute {
-                                                                    transport: store::TransportFilter::Lrt,
-                                                                    id: route.clone(),
-                                                                }
-                                                            }
-                                                            api::nearby::DepartureKind::Tram { .. } => {
-                                                                store::ViewedRoute {
-                                                                    transport: store::TransportFilter::Tram,
-                                                                    id: "TRAM".into(),
-                                                                }
-                                                            }
-                                                        };
-                                                        nearby_boost.write().insert(viewed.clone());
-                                                        record_route_view(viewed);
-                                                        match kind {
-                                                        api::nearby::DepartureKind::Kmb {
-                                                            stop_id,
-                                                            route,
-                                                            bound,
-                                                            service_type,
-                                                        } => {
-                                                            let route = bus_routes_for_row.iter()
-                                                                .find(|candidate| candidate.company == BusCompany::Kmb
-                                                                    && candidate.route == *route
-                                                                    && candidate.direction == *bound
-                                                                    && candidate.service_type == *service_type)
-                                                                .cloned()
-                                                                .unwrap_or_else(|| BusRoute {
-                                                                    route: route.clone(),
-                                                                    company: BusCompany::Kmb,
-                                                                    direction: bound.clone(),
-                                                                    service_type: service_type.clone(),
-                                                                    origin: page.stop_name.clone(),
-                                                                    destination: page.destination.clone(),
-                                                                    origin_en: String::new(),
-                                                                    destination_en: String::new(),
-                                                                    joint,
-                                                                });
-                                                            selected_stop.set(None);
-                                                            stop_history.set(Vec::new());
-                                                            initial_stop.set(
-                                                                (!stop_id.is_empty()).then(|| stop_id.clone()),
-                                                            );
-                                                            push_navigation(
-                                                                screen,
-                                                                navigation_stack,
-                                                                Screen::Route(RouteSelection::Bus(route)),
-                                                            );
-                                                        }
-                                                        api::nearby::DepartureKind::Mtr {
-                                                            line_code,
-                                                            station_code,
-                                                            direction,
-                                                        } => {
-                                                            selected_stop.set(None);
-                                                            stop_history.set(Vec::new());
-                                                            initial_stop.set(
-                                                                (!station_code.is_empty())
-                                                                    .then(|| station_code.clone()),
-                                                            );
-                                                            push_navigation(
-                                                                screen,
-                                                                navigation_stack,
-                                                                Screen::Route(RouteSelection::Rail {
-                                                                    code: line_code.clone(),
-                                                                    light_rail: false,
-                                                                    direction: if direction == "UP" {
-                                                                        2
-                                                                    } else {
-                                                                        1
-                                                                    },
-                                                                }),
-                                                            );
-                                                        }
-                                                        api::nearby::DepartureKind::Ctb { stop_id, route, direction } => {
-                                                            let direction = bus_direction_code(direction);
-                                                            let route = bus_routes_for_row.iter()
-                                                                .find(|candidate| candidate.company == BusCompany::Ctb
-                                                                    && candidate.route == *route
-                                                                    && candidate.direction == direction)
-                                                                .cloned()
-                                                                .unwrap_or_else(|| BusRoute {
-                                                                    route: route.clone(),
-                                                                    company: BusCompany::Ctb,
-                                                                    direction: direction.to_owned(),
-                                                                    service_type: String::new(),
-                                                                    origin: page.stop_name.clone(),
-                                                                    destination: page.destination.clone(),
-                                                                    origin_en: String::new(),
-                                                                    destination_en: String::new(),
-                                                                    joint,
-                                                                });
-                                                            selected_stop.set(None);
-                                                            stop_history.set(Vec::new());
-                                                            initial_stop.set(Some(stop_id.clone()));
-                                                            push_navigation(
-                                                                screen,
-                                                                navigation_stack,
-                                                                Screen::Route(RouteSelection::Bus(route)),
-                                                            );
-                                                        }
-                                                        api::nearby::DepartureKind::Gmb { stop_id, route_id, route_seq, region } => {
-                                                            // Build the full direction list from bundled
-                                                            // variants — a single-element `alternatives`
-                                                            // hides the 對頭線 switch entirely.
-                                                            let summary = gmb::RouteSummary {
-                                                                region: region.clone(),
-                                                                route_code: row_for_click.route.clone(),
-                                                                route_id: route_id.clone(),
-                                                            };
-                                                            let options = gmb_options(
-                                                                &summary,
-                                                                catalog::gmb_variants(
-                                                                    region,
-                                                                    &row_for_click.route,
-                                                                ),
-                                                            );
-                                                            let choice = options
-                                                                .iter()
-                                                                .find(|option| {
-                                                                    option.route_id == *route_id
-                                                                        && option.route_seq == *route_seq
-                                                                })
-                                                                .cloned()
-                                                                .unwrap_or_else(|| GmbOption {
-                                                                    region: region.clone(),
-                                                                    route_code: row_for_click.route.clone(),
-                                                                    route_id: route_id.clone(),
-                                                                    route_seq: route_seq.clone(),
-                                                                    origin: page.stop_name.clone(),
-                                                                    destination: page.destination.clone(),
-                                                                    description: String::new(),
-                                                                    show_variant: false,
-                                                                });
-                                                            let alternatives = if options.is_empty() {
-                                                                vec![choice.clone()]
-                                                            } else {
-                                                                options
-                                                            };
-                                                            selected_stop.set(None);
-                                                            stop_history.set(Vec::new());
-                                                            initial_stop.set(Some(stop_id.clone()));
-                                                            push_navigation(
-                                                                screen,
-                                                                navigation_stack,
-                                                                Screen::Route(RouteSelection::Gmb {
-                                                                    alternatives,
-                                                                    choice,
-                                                                }),
-                                                            );
-                                                        }
-                                                        api::nearby::DepartureKind::Lrt {
-                                                            station_id,
-                                                            route,
-                                                            destination,
-                                                            ..
-                                                        } => {
-                                                            let stop_id = station_id.parse::<u32>().ok();
-                                                            let lrt_route = api::rail_data::light_rail_route(route);
-                                                            let direction = lrt_route
-                                                                .map(|r| {
-                                                                    let contains = |d: &api::rail_data::LightRailDirection| {
-                                                                        stop_id.is_some_and(|id| {
-                                                                            api::rail_data::light_rail_stops_on_route(
-                                                                                route, d.direction,
-                                                                            )
-                                                                            .iter()
-                                                                            .any(|stop| stop.id == id)
-                                                                        })
-                                                                    };
-                                                                    r.directions
-                                                                        .iter()
-                                                                        .find(|d| {
-                                                                            contains(d)
-                                                                                && api::rail_data::light_rail_stops_on_route(
-                                                                                    route, d.direction,
-                                                                                )
-                                                                                .last()
-                                                                                .is_some_and(|term| {
-                                                                                    term.name_zh == *destination
-                                                                                        || term.name_en == *destination
-                                                                                })
-                                                                        })
-                                                                        .or_else(|| r.directions.iter().find(|d| contains(d)))
-                                                                        .or_else(|| r.directions.first())
-                                                                        .map(|d| d.direction)
-                                                                        .unwrap_or(1)
-                                                                })
-                                                                .unwrap_or(1);
-                                                            selected_stop.set(None);
-                                                            stop_history.set(Vec::new());
-                                                            initial_stop.set(
-                                                                (!station_id.is_empty())
-                                                                    .then(|| station_id.clone()),
-                                                            );
-                                                            push_navigation(
-                                                                screen,
-                                                                navigation_stack,
-                                                                Screen::Route(RouteSelection::Rail {
-                                                                    code: route.clone(),
-                                                                    light_rail: true,
-                                                                    direction,
-                                                                }),
-                                                            );
-                                                        }
-                                                        api::nearby::DepartureKind::Tram { stop_code, direction } => {
-                                                            selected_stop.set(None);
-                                                            stop_history.set(Vec::new());
-                                                            initial_stop.set(
-                                                                (!stop_code.is_empty())
-                                                                    .then(|| stop_code.clone()),
-                                                            );
-                                                            push_navigation(
-                                                                screen,
-                                                                navigation_stack,
-                                                                Screen::Route(RouteSelection::Tram {
-                                                                    direction: if direction == "westbound" {
-                                                                        tram::Direction::Westbound
-                                                                    } else {
-                                                                        tram::Direction::Eastbound
-                                                                    },
-                                                                }),
-                                                            );
-                                                        }
-                                                        }
-                                                    },
-                                                    div {
-                                                        class: "nearby-pager",
-                                                        "data-row-key": "{row_key}",
-                                                        for (page_index, page) in row.pages.iter().enumerate() {
-                                                            div {
-                                                                key: "{row_key}-{page_index}",
-                                                                class: "nearby-page",
-                                                                match &rep_kind {
-                                                        Some(api::nearby::DepartureKind::Kmb { .. })
-                                                        | Some(api::nearby::DepartureKind::Ctb { .. })
-                                                        | Some(api::nearby::DepartureKind::Gmb { .. }) => {
-                                                            // Wheels paints joint route numbers as a
-                                                            // diagonal two-agency split (primary 0–49.5%,
-                                                            // coop 50.5–100%) clipped to the glyphs.
-                                                            let number_style = if row.joint_colour.is_some() {
-                                                                "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent;"
-                                                            } else {
-                                                                ""
-                                                            };
-                                                            rsx! {
-                                                                strong {
-                                                                    class: "nearby-route-number",
-                                                                    style: "color: {row_colour}; {number_style}",
-                                                                    "{row.route}"
-                                                                }
-                                                            }
-                                                        },
-                                                        Some(api::nearby::DepartureKind::Lrt { .. }) => rsx! {
-                                                            div { class: "nearby-line-info",
-                                                                style: "color: {row_colour};",
-                                                                img {
-                                                                    class: "nearby-mtr-mark",
-                                                                    src: asset!("/assets/logos/mtr.svg"),
-                                                                    alt: "MTR"
-                                                                }
-                                                                span {
-                                                                    class: "nearby-line-pill",
-                                                                    style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                                                    span { "{row.route}" }
-                                                                }
-                                                            }
-                                                        },
-                                                        Some(api::nearby::DepartureKind::Mtr { .. }) => rsx! {
-                                                            div { class: "nearby-line-info",
-                                                                style: "color: {row_colour};",
-                                                                img {
-                                                                    class: "nearby-mtr-mark",
-                                                                    src: asset!("/assets/logos/mtr.svg"),
-                                                                    alt: "MTR"
-                                                                }
-                                                                span {
-                                                                    class: "nearby-line-pill",
-                                                                    style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                                                    span { "{mtr::line_name(&row.route)}" }
-                                                                }
-                                                            }
-                                                        },
-                                                        Some(api::nearby::DepartureKind::Tram { .. }) => rsx! {
-                                                            div { class: "nearby-line-info",
-                                                                style: "color: {row_colour};",
-                                                                img {
-                                                                    class: "nearby-mtr-mark",
-                                                                    src: asset!("/assets/icons/tram.svg"),
-                                                                    alt: "電車"
-                                                                }
-                                                                span {
-                                                                    class: "nearby-line-pill",
-                                                                    style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                                                    span { "電車" }
-                                                                }
-                                                            }
-                                                        },
-                                                        None => rsx! { span {} },
-                                                                }
-                                                                div { class: "nearby-description",
-                                                                    span { class: "nearby-destination",
-                                                                        ArrivalArrowIcon {}
-                                                                        span { class: "nearby-destination-text", "{page.destination}" }
-                                                                    }
-                                                                    strong { "{page.stop_name}" }
-                                                                }
-                                                                div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
-                                                                    if let Some(minutes) = page.minutes {
-                                                                        div { class: "nearby-eta-wrap",
-                                                                            if !page.scheduled {
-                                                                                span {
-                                                                                    class: "nearby-signal",
-                                                                                    style: "color: {row_colour};",
-                                                                                    AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
-                                                                                }
-                                                                            }
-                                                                            strong {
-                                                                            class: "nearby-eta-num",
-                                                                            {
-                                                                                let label = minutes.to_string();
-                                                                                let len = label.chars().count();
-                                                                                let digits = label
-                                                                                    .chars()
-                                                                                    .enumerate()
-                                                                                    .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
-                                                                                    .collect::<Vec<_>>();
-                                                                                rsx! {
-                                                                                    for (i, ch, delay) in digits {
-                                                                                        span {
-                                                                                            key: "{i}-{ch}",
-                                                                                            class: "eta-digit",
-                                                                                            style: "animation-delay: {delay}ms;",
-                                                                                            "{ch}"
-                                                                                        }
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        }
-                                                                        span { "分鐘" }
-                                                                    } else {
-                                                                        span { class: "nearby-no-eta", "—" }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    if row.pages.len() > 1 {
-                                                        div { class: "nearby-page-dots",
-                                                            for dot_index in 0..row.pages.len() {
-                                                                span {
-                                                                    key: "dot-{dot_index}",
-                                                                    class: if dot_index == active_page { "nearby-page-dot active" } else { "nearby-page-dot" }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                    NearbyRows {
+                                        rows: departures.clone(),
+                                        morph_ns: "nearby",
+                                        bus_routes: bus_routes_for_nearby.clone(),
+                                        page_index: nearby_page_index,
+                                        boost: nearby_boost,
+                                        on_navigate: open_nearby,
                                     }
                                 }
                                 if nearby_sheet_expanded() {
@@ -2801,8 +2364,12 @@ t.classList.add('anim-toast-show');"#,
                     gmb_detail_cache,
                     gmb_loading,
                     fresh: SEARCH_JUST_OPENED() && search_mode.is_some(),
-                    closing: SEARCH_CLOSING() && search_mode.is_none() && under_search_page.is_none(),
-                    under: under_search_page.is_some(),
+                    // Once armed, keep `search-closing` for the whole window:
+                    // a transient stack/screen flip mid-close (the pop races a
+                    // re-render) must replay the fade, not drop the class and
+                    // flash the fully opaque page for a frame or two.
+                    closing: SEARCH_CLOSING(),
+                    under: under_search_page.is_some() && !SEARCH_CLOSING(),
                     on_close: move |_| request_navigation_back(),
                     on_open: move |route| {
                         selected_stop.set(None);
@@ -2843,6 +2410,11 @@ t.classList.add('anim-toast-show');"#,
                             },
                         );
                     },
+                    nearby_rows: nearby_departures.read().clone(),
+                    nearby_page_index,
+                    nearby_boost,
+                    bus_routes: bus_routes(),
+                    on_nearby_navigate: open_nearby,
                 }
             }
             if onboarded() == Some(false) {
@@ -2899,10 +2471,7 @@ fn area_label(name_tc: &str, name_en: &str) -> String {
 fn is_home_family(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Home
-            | Screen::Favourites
-            | Screen::MtrStation { .. }
-            | Screen::TramStop { .. }
+        Screen::Home | Screen::Favourites | Screen::MtrStation { .. } | Screen::TramStop { .. }
     )
 }
 
@@ -3121,9 +2690,9 @@ fn handle_navigation_back(
             }
             Screen::WalkNavigation(_) => Some((".walk-nav", "data-closing")),
             Screen::PickDestination => Some((".destination-picker", "data-closing")),
-            Screen::MtrStation { .. }
-            | Screen::TramStop { .. }
-            | Screen::Favourites => Some((".sheet-backdrop", "data-closing")),
+            Screen::MtrStation { .. } | Screen::TramStop { .. } | Screen::Favourites => {
+                Some((".sheet-backdrop", "data-closing"))
+            }
             Screen::Toilets | Screen::Water => Some((".amenity-screen", "data-closing")),
             Screen::Home | Screen::Search(_) => None,
         };
@@ -3325,6 +2894,570 @@ fn row_boosted(row: &api::nearby::NearbyRow, boosted: &HashSet<store::ViewedRout
     })
 }
 
+fn nearby_row_key(row: &api::nearby::NearbyRow) -> String {
+    row.pages
+        .first()
+        .and_then(|page| page.kinds.first())
+        .map(|kind| format!("{:?}", kind))
+        .unwrap_or_else(|| row.route.clone())
+}
+
+/// Tapping a nearby row — from the home sheet's cards or the search page's
+/// result rows — counts toward the route's boost and opens its screen.
+fn open_nearby_row(
+    row: api::nearby::NearbyRow,
+    row_key: String,
+    page_index: Signal<std::collections::BTreeMap<String, usize>>,
+    bus_routes: Arc<[BusRoute]>,
+    mut boost: Signal<HashSet<store::ViewedRoute>>,
+    on_navigate: EventHandler<(Screen, Option<String>)>,
+) {
+    haptic(Haptic::Light);
+    let active = page_index.read().get(&row_key).copied().unwrap_or(0);
+    let Some(page) = row.pages.get(active).or_else(|| row.pages.first()) else {
+        return;
+    };
+    // Prefer the row's catalogue-derived joint flag (set even
+    // while the partner's ETAs are still loading) over the
+    // page's raw kind count.
+    let joint = row.joint_colour.is_some() || page.kinds.len() > 1;
+    let Some(kind) = page.kinds.first() else {
+        return;
+    };
+    // Wheels' InteractionManager: each tap counts
+    // toward pulling this route's card forward.
+    let viewed = match kind {
+        api::nearby::DepartureKind::Kmb {
+            route,
+            service_type,
+            ..
+        } => store::ViewedRoute {
+            transport: store::TransportFilter::Bus,
+            id: format!("KMB|{route}|{service_type}"),
+        },
+        api::nearby::DepartureKind::Ctb { route, .. } => store::ViewedRoute {
+            transport: store::TransportFilter::Bus,
+            id: format!("CTB|{route}|"),
+        },
+        api::nearby::DepartureKind::Gmb { region, .. } => store::ViewedRoute {
+            transport: store::TransportFilter::Minibus,
+            id: format!("{region}|{}", row.route),
+        },
+        api::nearby::DepartureKind::Mtr { line_code, .. } => store::ViewedRoute {
+            transport: store::TransportFilter::Mtr,
+            id: line_code.clone(),
+        },
+        api::nearby::DepartureKind::Lrt { route, .. } => store::ViewedRoute {
+            transport: store::TransportFilter::Lrt,
+            id: route.clone(),
+        },
+        api::nearby::DepartureKind::Tram { .. } => store::ViewedRoute {
+            transport: store::TransportFilter::Tram,
+            id: "TRAM".into(),
+        },
+    };
+    boost.write().insert(viewed.clone());
+    record_route_view(viewed);
+    match kind {
+        api::nearby::DepartureKind::Kmb {
+            stop_id,
+            route,
+            bound,
+            service_type,
+        } => {
+            let route = bus_routes
+                .iter()
+                .find(|candidate| {
+                    candidate.company == BusCompany::Kmb
+                        && candidate.route == *route
+                        && candidate.direction == *bound
+                        && candidate.service_type == *service_type
+                })
+                .cloned()
+                .unwrap_or_else(|| BusRoute {
+                    route: route.clone(),
+                    company: BusCompany::Kmb,
+                    direction: bound.clone(),
+                    service_type: service_type.clone(),
+                    origin: page.stop_name.clone(),
+                    destination: page.destination.clone(),
+                    origin_en: String::new(),
+                    destination_en: String::new(),
+                    joint,
+                });
+            on_navigate.call((
+                Screen::Route(RouteSelection::Bus(route)),
+                (!stop_id.is_empty()).then(|| stop_id.clone()),
+            ));
+        }
+        api::nearby::DepartureKind::Mtr {
+            line_code,
+            station_code,
+            direction,
+        } => {
+            on_navigate.call((
+                Screen::Route(RouteSelection::Rail {
+                    code: line_code.clone(),
+                    light_rail: false,
+                    direction: if direction == "UP" { 2 } else { 1 },
+                }),
+                (!station_code.is_empty()).then(|| station_code.clone()),
+            ));
+        }
+        api::nearby::DepartureKind::Ctb {
+            stop_id,
+            route,
+            direction,
+        } => {
+            let direction = bus_direction_code(direction);
+            let route = bus_routes
+                .iter()
+                .find(|candidate| {
+                    candidate.company == BusCompany::Ctb
+                        && candidate.route == *route
+                        && candidate.direction == direction
+                })
+                .cloned()
+                .unwrap_or_else(|| BusRoute {
+                    route: route.clone(),
+                    company: BusCompany::Ctb,
+                    direction: direction.to_owned(),
+                    service_type: String::new(),
+                    origin: page.stop_name.clone(),
+                    destination: page.destination.clone(),
+                    origin_en: String::new(),
+                    destination_en: String::new(),
+                    joint,
+                });
+            on_navigate.call((
+                Screen::Route(RouteSelection::Bus(route)),
+                Some(stop_id.clone()),
+            ));
+        }
+        api::nearby::DepartureKind::Gmb {
+            stop_id,
+            route_id,
+            route_seq,
+            region,
+        } => {
+            // Build the full direction list from bundled
+            // variants — a single-element `alternatives`
+            // hides the 對頭線 switch entirely.
+            let summary = gmb::RouteSummary {
+                region: region.clone(),
+                route_code: row.route.clone(),
+                route_id: route_id.clone(),
+            };
+            let options = gmb_options(&summary, catalog::gmb_variants(region, &row.route));
+            let choice = options
+                .iter()
+                .find(|option| option.route_id == *route_id && option.route_seq == *route_seq)
+                .cloned()
+                .unwrap_or_else(|| GmbOption {
+                    region: region.clone(),
+                    route_code: row.route.clone(),
+                    route_id: route_id.clone(),
+                    route_seq: route_seq.clone(),
+                    origin: page.stop_name.clone(),
+                    destination: page.destination.clone(),
+                    description: String::new(),
+                    show_variant: false,
+                });
+            let alternatives = if options.is_empty() {
+                vec![choice.clone()]
+            } else {
+                options
+            };
+            on_navigate.call((
+                Screen::Route(RouteSelection::Gmb {
+                    alternatives,
+                    choice,
+                }),
+                Some(stop_id.clone()),
+            ));
+        }
+        api::nearby::DepartureKind::Lrt {
+            station_id,
+            route,
+            destination,
+            ..
+        } => {
+            let stop_id = station_id.parse::<u32>().ok();
+            let lrt_route = api::rail_data::light_rail_route(route);
+            let direction = lrt_route
+                .map(|r| {
+                    let contains = |d: &api::rail_data::LightRailDirection| {
+                        stop_id.is_some_and(|id| {
+                            api::rail_data::light_rail_stops_on_route(route, d.direction)
+                                .iter()
+                                .any(|stop| stop.id == id)
+                        })
+                    };
+                    r.directions
+                        .iter()
+                        .find(|d| {
+                            contains(d)
+                                && api::rail_data::light_rail_stops_on_route(route, d.direction)
+                                    .last()
+                                    .is_some_and(|term| {
+                                        term.name_zh == *destination || term.name_en == *destination
+                                    })
+                        })
+                        .or_else(|| r.directions.iter().find(|d| contains(d)))
+                        .or_else(|| r.directions.first())
+                        .map(|d| d.direction)
+                        .unwrap_or(1)
+                })
+                .unwrap_or(1);
+            on_navigate.call((
+                Screen::Route(RouteSelection::Rail {
+                    code: route.clone(),
+                    light_rail: true,
+                    direction,
+                }),
+                (!station_id.is_empty()).then(|| station_id.clone()),
+            ));
+        }
+        api::nearby::DepartureKind::Tram {
+            stop_code,
+            direction,
+        } => {
+            on_navigate.call((
+                Screen::Route(RouteSelection::Tram {
+                    direction: if direction == "westbound" {
+                        tram::Direction::Westbound
+                    } else {
+                        tram::Direction::Eastbound
+                    },
+                }),
+                (!stop_code.is_empty()).then(|| stop_code.clone()),
+            ));
+        }
+    }
+}
+
+/// One swipeable nearby-departure card: identical markup to the home
+/// sheet's rows so the same list can render inside Search as the page's
+/// default content.
+#[component]
+fn NearbyRows(
+    rows: Vec<api::nearby::NearbyRow>,
+    morph_ns: &'static str,
+    bus_routes: Arc<[BusRoute]>,
+    page_index: Signal<std::collections::BTreeMap<String, usize>>,
+    boost: Signal<HashSet<store::ViewedRoute>>,
+    /// Emitted with the screen the tapped row opens and the stop to
+    /// pre-select on it.
+    on_navigate: EventHandler<(Screen, Option<String>)>,
+) -> Element {
+    rsx! {
+        for row in rows {
+            {
+                let rep_kind = row
+                    .pages
+                    .first()
+                    .and_then(|page| page.kinds.first())
+                    .cloned();
+                let row_key = nearby_row_key(&row);
+                let row_for_click = row.clone();
+                let row_key_for_click = row_key.clone();
+                let bus_routes_for_row = bus_routes.clone();
+                let active_page = page_index()
+                    .get(&row_key)
+                    .copied()
+                    .unwrap_or(0);
+                let row_colour = match &rep_kind {
+                    Some(api::nearby::DepartureKind::Kmb { .. }) => "#EE171F",
+                    Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => {
+                        mtr::line_colour(line_code)
+                    }
+                    Some(api::nearby::DepartureKind::Ctb { .. }) => "#0053B9",
+                    Some(api::nearby::DepartureKind::Gmb { .. }) => "#34C759",
+                    _ => row.colour.as_str(),
+                };
+                // Wheels' line badge fades to a
+                // slightly darkened line colour.
+                let row_colour_dark = darken_hex(row_colour);
+                rsx! {
+                    div {
+                        key: "{row_key}",
+                        class: "nearby-row",
+                        "data-morph-src": "route",
+                        "data-morph-key": "{morph_ns}-{row_key}",
+                        role: "button",
+                        tabindex: "0",
+                        onclick: move |_| {
+                            open_nearby_row(
+                                row_for_click.clone(),
+                                row_key_for_click.clone(),
+                                page_index,
+                                bus_routes_for_row.clone(),
+                                boost,
+                                on_navigate,
+                            );
+                        },
+                        div {
+                            class: "nearby-pager",
+                            "data-row-key": "{row_key}",
+                            for (page_index, page) in row.pages.iter().enumerate() {
+                                div {
+                                    key: "{row_key}-{page_index}",
+                                    class: "nearby-page",
+                                    match &rep_kind {
+                            Some(api::nearby::DepartureKind::Kmb { .. })
+                            | Some(api::nearby::DepartureKind::Ctb { .. })
+                            | Some(api::nearby::DepartureKind::Gmb { .. }) => {
+                                // Wheels paints joint route numbers as a
+                                // diagonal two-agency split (primary 0–49.5%,
+                                // coop 50.5–100%) clipped to the glyphs.
+                                let number_style = if row.joint_colour.is_some() {
+                                    "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent;"
+                                } else {
+                                    ""
+                                };
+                                rsx! {
+                                    strong {
+                                        class: "nearby-route-number",
+                                        style: "color: {row_colour}; {number_style}",
+                                        "{row.route}"
+                                    }
+                                }
+                            },
+                            Some(api::nearby::DepartureKind::Lrt { .. }) => rsx! {
+                                div { class: "nearby-line-info",
+                                    style: "color: {row_colour};",
+                                    img {
+                                        class: "nearby-mtr-mark",
+                                        src: asset!("/assets/logos/mtr.svg"),
+                                        alt: "MTR"
+                                    }
+                                    span {
+                                        class: "nearby-line-pill",
+                                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                        span { "{row.route}" }
+                                    }
+                                }
+                            },
+                            Some(api::nearby::DepartureKind::Mtr { .. }) => rsx! {
+                                div { class: "nearby-line-info",
+                                    style: "color: {row_colour};",
+                                    img {
+                                        class: "nearby-mtr-mark",
+                                        src: asset!("/assets/logos/mtr.svg"),
+                                        alt: "MTR"
+                                    }
+                                    span {
+                                        class: "nearby-line-pill",
+                                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                        span { "{mtr::line_name(&row.route)}" }
+                                    }
+                                }
+                            },
+                            Some(api::nearby::DepartureKind::Tram { .. }) => rsx! {
+                                div { class: "nearby-line-info",
+                                    style: "color: {row_colour};",
+                                    img {
+                                        class: "nearby-mtr-mark",
+                                        src: asset!("/assets/icons/tram.svg"),
+                                        alt: "電車"
+                                    }
+                                    span {
+                                        class: "nearby-line-pill",
+                                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                        span { "電車" }
+                                    }
+                                }
+                            },
+                            None => rsx! { span {} },
+                                    }
+                                    div { class: "nearby-description",
+                                        span { class: "nearby-destination",
+                                            ArrivalArrowIcon {}
+                                            span { class: "nearby-destination-text", "{page.destination}" }
+                                        }
+                                        strong { "{page.stop_name}" }
+                                    }
+                                    div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
+                                        if let Some(minutes) = page.minutes {
+                                            div { class: "nearby-eta-wrap",
+                                                if !page.scheduled {
+                                                    span {
+                                                        class: "nearby-signal",
+                                                        style: "color: {row_colour};",
+                                                        AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
+                                                    }
+                                                }
+                                                strong {
+                                                class: "nearby-eta-num",
+                                                {
+                                                    let label = minutes.to_string();
+                                                    let len = label.chars().count();
+                                                    let digits = label
+                                                        .chars()
+                                                        .enumerate()
+                                                        .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
+                                                        .collect::<Vec<_>>();
+                                                    rsx! {
+                                                        for (i, ch, delay) in digits {
+                                                            span {
+                                                                key: "{i}-{ch}",
+                                                                class: "eta-digit",
+                                                                style: "animation-delay: {delay}ms;",
+                                                                "{ch}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            }
+                                            span { "分鐘" }
+                                        } else {
+                                            span { class: "nearby-no-eta", "—" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if row.pages.len() > 1 {
+                            div { class: "nearby-page-dots",
+                                for dot_index in 0..row.pages.len() {
+                                    span {
+                                        key: "dot-{dot_index}",
+                                        class: if dot_index == active_page { "nearby-page-dot active" } else { "nearby-page-dot" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The search page's empty-query default: nearby departures rendered as
+/// `route-result` buttons so the backdrop matches what a search returns.
+#[component]
+fn NearbyResultRows(
+    rows: Vec<api::nearby::NearbyRow>,
+    morph_ns: &'static str,
+    bus_routes: Arc<[BusRoute]>,
+    page_index: Signal<std::collections::BTreeMap<String, usize>>,
+    boost: Signal<HashSet<store::ViewedRoute>>,
+    on_navigate: EventHandler<(Screen, Option<String>)>,
+) -> Element {
+    rsx! {
+        for row in rows {
+            {
+                let rep_kind = row
+                    .pages
+                    .first()
+                    .and_then(|page| page.kinds.first())
+                    .cloned();
+                let row_key = nearby_row_key(&row);
+                let row_for_click = row.clone();
+                let row_key_for_click = row_key.clone();
+                let bus_routes_for_row = bus_routes.clone();
+                let joint = row.joint_colour.is_some();
+                let (background, number, number_class, label) = match &rep_kind {
+                    Some(api::nearby::DepartureKind::Kmb { .. }) => (
+                        if joint {
+                            "linear-gradient(to bottom, rgba(255,255,255,0.16), rgba(0,0,0,0.22)), linear-gradient(to bottom right, #1E5CA8 49.5%, #EE171F 50.5%)".to_owned()
+                        } else {
+                            "linear-gradient(180deg, #EE171F, #D6141B)".to_owned()
+                        },
+                        row.route.clone(),
+                        "result-number",
+                        if joint { "九巴 | 城巴" } else { "九巴" },
+                    ),
+                    Some(api::nearby::DepartureKind::Ctb { .. }) => (
+                        "linear-gradient(180deg, #1E5CA8, #1A5297)".to_owned(),
+                        row.route.clone(),
+                        "result-number",
+                        "城巴",
+                    ),
+                    Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => {
+                        let colour = mtr::line_colour(line_code);
+                        (
+                            format!(
+                                "linear-gradient(180deg, {colour}, {})",
+                                darken_hex(colour)
+                            ),
+                            mtr::line_name(line_code).to_owned(),
+                            "result-number rail",
+                            "MTR",
+                        )
+                    }
+                    Some(api::nearby::DepartureKind::Lrt { .. }) => (
+                        "linear-gradient(180deg, #CDA410, #B6930E)".to_owned(),
+                        row.route.clone(),
+                        "result-number",
+                        "輕鐵",
+                    ),
+                    Some(api::nearby::DepartureKind::Gmb { .. }) => (
+                        "linear-gradient(180deg, #34C759, #2EB350)".to_owned(),
+                        row.route.clone(),
+                        "result-number",
+                        "綠van",
+                    ),
+                    Some(api::nearby::DepartureKind::Tram { .. }) => (
+                        "linear-gradient(180deg, #00693E, #005E37)".to_owned(),
+                        "電車".to_owned(),
+                        "result-number",
+                        "電車",
+                    ),
+                    None => (
+                        format!(
+                            "linear-gradient(180deg, {}, {})",
+                            row.colour,
+                            darken_hex(&row.colour)
+                        ),
+                        row.route.clone(),
+                        "result-number",
+                        "",
+                    ),
+                };
+                let mut termini: Vec<String> = Vec::new();
+                for page in &row.pages {
+                    if !page.destination.is_empty() && !termini.contains(&page.destination) {
+                        termini.push(page.destination.clone());
+                    }
+                }
+                termini.sort();
+                let direction = match termini.len() {
+                    0 => row.stop_name.clone(),
+                    1 => format!("往 {}", termini[0]),
+                    _ => format!("{} ⇔ {}", termini[0], termini[1]),
+                };
+                rsx! {
+                    button {
+                        key: "{row_key}",
+                        class: "route-result",
+                        "data-morph-src": "route",
+                        "data-morph-key": "{morph_ns}-{row_key}",
+                        style: "background: {background};",
+                        onclick: move |_| {
+                            open_nearby_row(
+                                row_for_click.clone(),
+                                row_key_for_click.clone(),
+                                page_index,
+                                bus_routes_for_row.clone(),
+                                boost,
+                                on_navigate,
+                            );
+                        },
+                        span { class: "{number_class}", "{number}" }
+                        span { class: "result-detail",
+                            strong { "{label}" }
+                            span { class: "result-direction", "{direction}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn SearchScreen(
     mode: SearchMode,
@@ -3342,6 +3475,11 @@ fn SearchScreen(
     on_rail_open: EventHandler<(String, bool)>,
     on_map_pick: EventHandler<()>,
     on_place: EventHandler<(f64, f64, String)>,
+    nearby_rows: Vec<api::nearby::NearbyRow>,
+    nearby_page_index: Signal<std::collections::BTreeMap<String, usize>>,
+    nearby_boost: Signal<HashSet<store::ViewedRoute>>,
+    bus_routes: Arc<[BusRoute]>,
+    on_nearby_navigate: EventHandler<(Screen, Option<String>)>,
 ) -> Element {
     let mut query = use_signal(String::new);
     let mut keyboard_enabled = use_signal(|| false);
@@ -3368,6 +3506,22 @@ fn SearchScreen(
     use_effect(move || {
         SEARCH_REVEALED();
         recent_routes.restart();
+    });
+    // The B-variant keypad floats over the results, so the list needs to
+    // know the bubble's real height to pad its tail — CSS can't compute it
+    // (it depends on clamped dvh rows), measure once after mount.
+    use_effect(move || {
+        document::eval(
+            r#"requestAnimationFrame(() => {
+                const k = document.querySelector('.search-screen .route-keypad');
+                if (k) {
+                    k.closest('.search-morph-clip')?.style.setProperty(
+                        '--search-kbd-h',
+                        k.offsetHeight + 'px'
+                    );
+                }
+            });"#,
+        );
     });
     let default_index = Arc::clone(&route_index);
     let default_entries = use_memo(move || {
@@ -3663,6 +3817,16 @@ fn SearchScreen(
                                 }
                             }
                         }
+                    }
+                }
+                if current.is_empty() && !nearby_rows.is_empty() {
+                    NearbyResultRows {
+                        rows: nearby_rows.clone(),
+                        morph_ns: "search-nearby",
+                        bus_routes: bus_routes.clone(),
+                        page_index: nearby_page_index,
+                        boost: nearby_boost,
+                        on_navigate: on_nearby_navigate,
                     }
                 }
             }
@@ -5915,7 +6079,10 @@ async fn light_rail_open_target(station_id: &str, stop_id: u32) -> Option<(Strin
                 else {
                     continue;
                 };
-                if best.as_ref().is_none_or(|(_, _, soonest)| minutes < *soonest) {
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, _, soonest)| minutes < *soonest)
+                {
                     best = Some((entry.route_no.clone(), direction, minutes));
                 }
             }
@@ -5939,8 +6106,7 @@ fn light_rail_direction(code: &str, stop_id: u32) -> u8 {
                 .directions
                 .iter()
                 .find(|direction| {
-                    direction.stops.contains(&stop_id)
-                        && direction.stops.last() != Some(&stop_id)
+                    direction.stops.contains(&stop_id) && direction.stops.last() != Some(&stop_id)
                 })
                 .or_else(|| {
                     route
