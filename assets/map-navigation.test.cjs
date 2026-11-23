@@ -89,8 +89,10 @@ test('route bottom padding follows the journey sheet when present', () => {
 test('regular width pads the right edge by the side column instead', () => {
   const { window, elements } = harness();
   window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  // Sheet floats inset from the right edge (safe area + margin) — the
+  // padding must cover the gap to the map's right edge too.
   elements['.route-sheet'] = {
-    getBoundingClientRect: () => ({ left: 388, right: 800, top: 0, bottom: 600, height: 600 }),
+    getBoundingClientRect: () => ({ left: 388, right: 760, top: 0, bottom: 600, height: 600 }),
   };
   const padding = window.routePadding();
   assert.equal(padding.right, 448);

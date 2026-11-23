@@ -1554,9 +1554,11 @@
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     if (wide) {
       // Regular width: the sheet is a trailing column — pad the right edge.
+      // Measure from the sheet's left edge to the map's right edge so the
+      // --rw-panel-inset gap (safe-area + margin) is covered too.
       const covered =
         rect && rect.height > 0
-          ? Math.max(0, Math.min(rect.right, mapRect.right) - Math.max(rect.left, mapRect.left))
+          ? Math.max(0, mapRect.right - Math.max(rect.left, mapRect.left))
           : 0;
       return { top: 90, right: Math.min(covered + 36, mapRect.width * 0.6), bottom: 48, left: 48 };
     }
