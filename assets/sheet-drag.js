@@ -29,6 +29,16 @@
         );
         s.setProperty(prefix + "-left", rect.left - sr.left + "px");
         s.setProperty(prefix + "-radius", radius + "px");
+        // Pivot of the flip: the source rect's centre in shell coords, so the
+        // page swings around the card's own axis instead of the screen's.
+        s.setProperty(
+            prefix + "-cx",
+            rect.left - sr.left + rect.width / 2 + "px",
+        );
+        s.setProperty(
+            prefix + "-cy",
+            rect.top - sr.top + rect.height / 2 + "px",
+        );
     };
     window.__hkMorphRecord = (rect, key, target) => {
         // A new open morph resets the done-lock so it plays for real.
@@ -81,17 +91,138 @@
         },
         true,
     );
+    // --- Whole-sheet flip ---------------------------------------------------
+    // Tapping a route row flips the entire bottom-sheet card it lives in: the
+    // card slides to the route sheet's resting height while turning over
+    // front-to-back, its back face reading as the route detail sheet, and the
+    // pushed page mounts underneath. rAF-driven so height + rotation move as
+    // ONE spring motion, and so `.morph-under`'s `animation: none !important`
+    // cannot freeze it (it only kills CSS animations).
+    window.__hkMorphFlipCancel = () => {
+        const f = window.__hkMorphFlip;
+        window.__hkMorphFlip = null;
+        if (!f) return;
+        f.dead = true;
+        f.wrap?.remove();
+        if (f.sheet) f.sheet.style.visibility = "";
+    };
+    const springCurve = (t) => 1 - Math.exp(-6.2 * t) * Math.cos(8.5 * t);
+    const flipRouteCard = (src) => {
+        window.__hkMorphFlipCancel();
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        const sheet = src.closest(".nearby-sheet");
+        if (!sheet) return; // non-sheet morph sources: page morph alone
+        const rec = window.__hkMorphPending;
+        const shell = document.querySelector(".app-shell") || document.body;
+        const sr = shell.getBoundingClientRect();
+        const r0 = sheet.getBoundingClientRect();
+
+        // Sample the tapped row's colour and labels so the back face reads as
+        // that route's detail sheet.
+        const numEl =
+            src.querySelector(".nearby-route-number") ||
+            src.querySelector(".nearby-line-pill");
+        const colour = numEl ? getComputedStyle(numEl).color : "#888";
+        const label = numEl?.textContent?.trim() || "";
+        const dest =
+            src.querySelector(".nearby-destination-text")?.textContent?.trim() ||
+            "";
+
+        const wrap = document.createElement("div");
+        wrap.className = "morph-flip-ghost";
+        const x0 = r0.left - sr.left;
+        const y0 = r0.top - sr.top;
+        wrap.style.cssText = `left:${x0}px;top:${y0}px;width:${r0.width}px;height:${r0.height}px;`;
+        const front = document.createElement("div");
+        front.className = "front";
+        const frontClone = sheet.cloneNode(true);
+        // Inside the ghost the sheet's --home-sheet-top anchor doesn't apply —
+        // it must sit flush at the face's top edge.
+        frontClone.style.top = "0";
+        front.appendChild(frontClone);
+        const back = document.createElement("div");
+        back.className = "back";
+        const mini = document.createElement("div");
+        mini.className = "mini";
+        mini.style.background = colour;
+        const b = document.createElement("b");
+        b.textContent = label;
+        const sm = document.createElement("small");
+        sm.textContent = dest;
+        mini.append(b, sm);
+        const lines = document.createElement("div");
+        lines.className = "lines";
+        for (let i = 0; i < 4; i++) lines.appendChild(document.createElement("i"));
+        back.append(mini, lines);
+        wrap.append(front, back);
+        shell.appendChild(wrap);
+        sheet.style.visibility = "hidden";
+
+        const f = { sheet, wrap, dead: false };
+        window.__hkMorphFlip = f;
+        // The route sheet rests at top: calc(100vh - --route-sheet-compact),
+        // compact = 43vh — the card slides to that height, not fullscreen.
+        const ty = sr.height * 0.57;
+        const t0 = performance.now();
+        const DUR = 660;
+        const step = (now) => {
+            if (f.dead) return;
+            const t = Math.min(1, (now - t0) / DUR);
+            const p = springCurve(t);
+            wrap.style.left = x0 * (1 - p) + "px";
+            wrap.style.top = y0 + (ty - y0) * p + "px";
+            wrap.style.width = r0.width + (sr.width - r0.width) * p + "px";
+            wrap.style.height =
+                r0.height + (sr.height - ty - r0.height) * p + "px";
+            wrap.style.transform = `perspective(1200px) rotateY(${-180 * p}deg)`;
+            if (t < 1) {
+                requestAnimationFrame(step);
+                return;
+            }
+            // Drop the ghost only once the pushed page has actually mounted —
+            // removing it early would flash the hidden sheet's slot.
+            const dropWhenReady = () => {
+                if (f.dead) return;
+                if (document.querySelector(".route-detail")) {
+                    requestAnimationFrame(() => requestAnimationFrame(drop));
+                } else {
+                    setTimeout(dropWhenReady, 60);
+                }
+            };
+            const drop = () => {
+                if (!f.dead) wrap.remove();
+            };
+            dropWhenReady();
+            // A tap that led nowhere (record never promoted): put the sheet
+            // back instead of leaving it hidden behind a finished ghost.
+            setTimeout(() => {
+                if (
+                    window.__hkMorphFlip === f &&
+                    window.__hkMorphPending === rec
+                ) {
+                    window.__hkMorphFlipCancel();
+                }
+            }, 450);
+        };
+        requestAnimationFrame(step);
+    };
+
     // Optional-call: the JS unit tests mock `document` without listeners.
     document.addEventListener?.(
         "click",
         (event) => {
             const src = event.target.closest?.("[data-morph-src]");
             if (!src) return;
+            const target = src.getAttribute("data-morph-src");
+            const key = src.getAttribute("data-morph-key");
             window.__hkMorphRecord(
                 src.getBoundingClientRect(),
-                src.getAttribute("data-morph-key"),
-                src.getAttribute("data-morph-src"),
+                key,
+                target,
             );
+            if (target === "route") {
+                flipRouteCard(src);
+            }
         },
         true,
     );

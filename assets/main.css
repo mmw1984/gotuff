@@ -5046,7 +5046,9 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
 }
 
 /* Route open is a card flip: the tapped card swings open in 3D while the
-   clip morph grows it out of the card's rect. */
+   clip morph grows it out of the card's rect. On home the visible flip is
+   played by the whole-sheet ghost in sheet-drag.js; this stays as the
+   fallback (and the open used by non-sheet morph sources). */
 html[data-morph-active="route"] .route-detail {
   animation: morph-open-flip 420ms cubic-bezier(0.25, 0.8, 0.3, 1) both;
 }
@@ -5121,6 +5123,74 @@ body.morph-closing .journey-header:not(.nav-under) {
     clip-path: inset(0px 0px 0px 0px round 0px);
     transform: perspective(1100px) rotateY(0deg) scale(1);
   }
+}
+
+/* Whole-sheet flip ghost (sheet-drag.js flipRouteCard): a clone of
+   .nearby-sheet on the front, a detail-sheet lookalike on the back. */
+.morph-flip-ghost {
+  position: absolute;
+  z-index: 60;
+  transform-style: preserve-3d;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.morph-flip-ghost .front,
+.morph-flip-ghost .back {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  backface-visibility: hidden;
+  border-radius: 24px 24px 0 0;
+}
+
+.morph-flip-ghost .front {
+  background: #fff;
+}
+
+.morph-flip-ghost .front > .nearby-sheet {
+  z-index: 0;
+  height: 100%;
+}
+
+.morph-flip-ghost .back {
+  transform: rotateY(180deg);
+  background: #fff;
+  box-shadow: 0 -4px 22px rgba(19, 33, 35, 0.12);
+}
+
+.morph-flip-ghost .mini {
+  display: flex;
+  min-height: 88px;
+  margin: 14px 18px 10px;
+  flex-direction: column;
+  justify-content: center;
+  padding: 12px 16px;
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(19, 33, 35, 0.2);
+  color: #fff;
+}
+
+.morph-flip-ghost .mini b {
+  font-size: 22px;
+  line-height: 1.1;
+}
+
+.morph-flip-ghost .mini small {
+  margin-top: 3px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.morph-flip-ghost .lines {
+  padding: 6px 30px;
+}
+
+.morph-flip-ghost .lines i {
+  display: block;
+  height: 1px;
+  margin: 24px 0;
+  background: #e5e5e5;
 }
 
 @keyframes morph-close {
