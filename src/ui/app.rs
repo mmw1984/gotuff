@@ -1899,7 +1899,7 @@ if (window.__hkMeasurePill !== measurePill) {
         keep_eta_rows(&mut departures);
         let boosted = nearby_boost();
         if !boosted.is_empty() {
-            departures.sort_by(|a, b| row_boosted(b, &boosted).cmp(&row_boosted(a, &boosted)));
+            departures.sort_by_key(|a| std::cmp::Reverse(row_boosted(a, &boosted)));
         }
         departures
     });
@@ -4974,11 +4974,29 @@ fn RouteDetail(
             let stop_id = stop.id.clone();
             let selected = selected_id.as_deref() == Some(stop_id.as_str());
             let passed = selected_index.is_some_and(|current| index < current);
+            // Connector gradient: the line stays semi-transparent over the
+            // passed section (fading in gently from the route's origin),
+            // ramps up through the selected stop, and holds full route
+            // colour for the stops ahead. Passed rows render at 45%
+            // opacity, so their colour stops are pre-compensated to land
+            // at the same effective mix.
+            let (line_a, line_b) = match selected_index {
+                Some(current) if index < current => {
+                    let steps = current as f64;
+                    let a = (15.0 + 29.0 * index as f64 / steps) / 0.45;
+                    let b = (15.0 + 29.0 * (index + 1) as f64 / steps) / 0.45;
+                    (a.min(100.0), b.min(100.0))
+                }
+                Some(current) if index == current => (44.0, 100.0),
+                Some(current) if index > current => (100.0, 100.0),
+                _ => (44.0, 44.0),
+            };
             let offset = offsets.get(index).copied().flatten();
             rsx! {
                 button {
                     key: "{stop.sequence}-{stop.id}",
                     class: if selected { "timeline-stop selected" } else if passed { "timeline-stop passed" } else { "timeline-stop" },
+                    style: "--line-a: color-mix(in srgb, var(--route-color) {line_a}%, white); --line-b: color-mix(in srgb, var(--route-color) {line_b}%, white);",
                     onclick: move |_| {
                         if selected_stop().as_deref() != Some(stop_id.as_str()) {
                             haptic(Haptic::Light);
