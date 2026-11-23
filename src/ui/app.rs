@@ -1899,7 +1899,7 @@ if (window.__hkMeasurePill !== measurePill) {
         keep_eta_rows(&mut departures);
         let boosted = nearby_boost();
         if !boosted.is_empty() {
-            departures.sort_by(|a, b| row_boosted(b, &boosted).cmp(&row_boosted(a, &boosted)));
+            departures.sort_by_key(|a| std::cmp::Reverse(row_boosted(a, &boosted)));
         }
         departures
     });
@@ -4966,6 +4966,7 @@ fn RouteDetail(
     let offsets = selected_index
         .map(|index| stop_offsets(&stops, index))
         .unwrap_or_default();
+    let total = stops.len();
     let render_stop = {
         let selected_id = selected_id.clone();
         let interchange_rows = interchange_rows.clone();
@@ -4974,11 +4975,34 @@ fn RouteDetail(
             let stop_id = stop.id.clone();
             let selected = selected_id.as_deref() == Some(stop_id.as_str());
             let passed = selected_index.is_some_and(|current| index < current);
+            // Connector gradient: the line fades in from the route's origin,
+            // peaks at the selected stop, then eases back toward the terminus.
+            // Passed rows keep the dimmed look on text/markers only so the
+            // line itself can carry the full-colour ramp.
+            let (line_a, line_b) = match selected_index {
+                Some(current) => {
+                    let ahead = (total.saturating_sub(current + 1)).max(1) as f64;
+                    let peak = |i: usize| -> f64 {
+                        if i <= current {
+                            if current == 0 {
+                                100.0
+                            } else {
+                                8.0 + 92.0 * i as f64 / current as f64
+                            }
+                        } else {
+                            (100.0 - 56.0 * (i - current) as f64 / ahead).max(4.0)
+                        }
+                    };
+                    (peak(index), peak(index + 1))
+                }
+                None => (44.0, 44.0),
+            };
             let offset = offsets.get(index).copied().flatten();
             rsx! {
                 button {
                     key: "{stop.sequence}-{stop.id}",
                     class: if selected { "timeline-stop selected" } else if passed { "timeline-stop passed" } else { "timeline-stop" },
+                    style: "--line-a: color-mix(in srgb, var(--route-color) {line_a}%, white); --line-b: color-mix(in srgb, var(--route-color) {line_b}%, white);",
                     onclick: move |_| {
                         if selected_stop().as_deref() != Some(stop_id.as_str()) {
                             haptic(Haptic::Light);

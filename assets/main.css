@@ -3228,7 +3228,13 @@ body.nav-return .walk-nav {
   bottom: 0;
   left: 19px;
   width: 3px;
-  background: color-mix(in srgb, var(--route-color, #EE171F) 44%, white);
+  /* --line-a/--line-b are set per stop in Rust so the connector fades in
+     from the route's origin, peaks at the selected stop, then eases back. */
+  background: linear-gradient(
+    to bottom,
+    var(--line-a, color-mix(in srgb, var(--route-color, #EE171F) 44%, white)),
+    var(--line-b, color-mix(in srgb, var(--route-color, #EE171F) 44%, white))
+  );
   content: "";
 }
 
@@ -3295,7 +3301,12 @@ body.nav-return .walk-nav {
   font-variant-numeric: tabular-nums;
 }
 
-.timeline-stop.passed {
+/* Passed rows look dimmed through their content only — the connector
+   (::before) stays full-strength so it can carry the colour ramp. */
+.timeline-stop.passed .timeline-marker,
+.timeline-stop.passed .timeline-name,
+.timeline-stop.passed .timeline-offset,
+.timeline-stop.passed::after {
   opacity: 0.45;
 }
 
