@@ -5834,6 +5834,13 @@ body.morph-closing .journey-header:not(.nav-under) {
     max-width: calc(var(--rw-panel-w) - 36px);
   }
 
+  /* The 67px compact route number is wider than the column on narrow
+     regular widths (e.g. a 720px foldable inner), where one-word names
+     like "Disneyland" cannot wrap — scale it with the panel instead. */
+  .route-map-label strong {
+    font-size: clamp(34px, calc(var(--rw-panel-w) / 7), 67px);
+  }
+
   .live-source-chip {
     position: fixed;
     top: auto;
