@@ -4966,7 +4966,6 @@ fn RouteDetail(
     let offsets = selected_index
         .map(|index| stop_offsets(&stops, index))
         .unwrap_or_default();
-    let total = stops.len();
     let render_stop = {
         let selected_id = selected_id.clone();
         let interchange_rows = interchange_rows.clone();
@@ -4975,27 +4974,22 @@ fn RouteDetail(
             let stop_id = stop.id.clone();
             let selected = selected_id.as_deref() == Some(stop_id.as_str());
             let passed = selected_index.is_some_and(|current| index < current);
-            // Connector gradient: the line fades in from the route's origin,
-            // peaks at the selected stop, then eases back toward the terminus.
-            // Passed rows keep the dimmed look on text/markers only so the
-            // line itself can carry the full-colour ramp.
+            // Connector gradient: the line stays semi-transparent over the
+            // passed section (fading in gently from the route's origin),
+            // ramps up through the selected stop, and holds full route
+            // colour for the stops ahead. Passed rows render at 45%
+            // opacity, so their colour stops are pre-compensated to land
+            // at the same effective mix.
             let (line_a, line_b) = match selected_index {
-                Some(current) => {
-                    let ahead = (total.saturating_sub(current + 1)).max(1) as f64;
-                    let peak = |i: usize| -> f64 {
-                        if i <= current {
-                            if current == 0 {
-                                100.0
-                            } else {
-                                8.0 + 92.0 * i as f64 / current as f64
-                            }
-                        } else {
-                            (100.0 - 56.0 * (i - current) as f64 / ahead).max(4.0)
-                        }
-                    };
-                    (peak(index), peak(index + 1))
+                Some(current) if index < current => {
+                    let steps = current as f64;
+                    let a = (15.0 + 29.0 * index as f64 / steps) / 0.45;
+                    let b = (15.0 + 29.0 * (index + 1) as f64 / steps) / 0.45;
+                    (a.min(100.0), b.min(100.0))
                 }
-                None => (44.0, 44.0),
+                Some(current) if index == current => (44.0, 100.0),
+                Some(current) if index > current => (100.0, 100.0),
+                _ => (44.0, 44.0),
             };
             let offset = offsets.get(index).copied().flatten();
             rsx! {

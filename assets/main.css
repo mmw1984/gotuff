@@ -3301,12 +3301,7 @@ body.nav-return .walk-nav {
   font-variant-numeric: tabular-nums;
 }
 
-/* Passed rows look dimmed through their content only — the connector
-   (::before) stays full-strength so it can carry the colour ramp. */
-.timeline-stop.passed .timeline-marker,
-.timeline-stop.passed .timeline-name,
-.timeline-stop.passed .timeline-offset,
-.timeline-stop.passed::after {
+.timeline-stop.passed {
   opacity: 0.45;
 }
 
