@@ -7374,7 +7374,7 @@ fn JourneyScreen(
                                                 } else {
                                                     "{i18n::similar_options(lang, members.len())}"
                                                 }
-                                                ChevronRightIcon {}
+                                                AssetMaskIcon { src: asset!("/assets/icons/chevron-down.svg").to_string() }
                                             }
                                         }
                                         if family_open {

@@ -4363,7 +4363,6 @@ button.favourite-card:active {
   right: 0;
   bottom: 0;
   left: 0;
-  border-radius: 24px 24px 0 0;
   animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
   overflow-y: auto;
   overscroll-behavior: none;
@@ -4406,7 +4405,7 @@ button.favourite-card:active {
   backdrop-filter: blur(16px) saturate(1.13);
   -webkit-backdrop-filter: blur(16px) saturate(1.13);
   box-shadow: 0 4px 20px rgba(19, 33, 35, 0.1);
-  animation: journey-rise 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: journey-rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 .journey-od-dot {
@@ -4505,7 +4504,7 @@ button.favourite-card:active {
   justify-content: space-between;
   gap: 14px;
   padding: 2px 4px 12px;
-  animation: journey-rise 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: eta-enter 240ms ease-out backwards;
   color: #172426;
 }
 
@@ -4598,6 +4597,7 @@ button.favourite-card:active {
 
 .journey-card-main:active {
   background: #f6f6f6;
+  transform: scale(0.985);
 }
 
 .journey-card-head {
@@ -4708,7 +4708,8 @@ button.favourite-card:active {
   color: #9aa4a6;
 }
 
-/* Secondary action rows match the timeline's expander toggles. */
+/* Secondary action rows match the timeline's expander toggles: grey text,
+   chevron-down flipping up on open, same transition curve. */
 .journey-family-toggle {
   display: flex;
   min-height: 44px;
@@ -4721,18 +4722,25 @@ button.favourite-card:active {
   font-size: 16px;
   font-weight: 600;
   text-align: left;
+  transition: background-color 160ms ease-out;
   color: #546264;
 }
 
+.journey-family-toggle:active,
+.journey-detail-link:active,
+.journey-sibling:active {
+  background: #f6f6f6;
+}
+
 .journey-family-toggle .asset-mask-icon {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   flex: 0 0 auto;
-  transition: transform 200ms ease;
+  transition: transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
 .journey-family-toggle[aria-expanded="true"] .asset-mask-icon {
-  transform: rotate(90deg);
+  transform: rotate(180deg);
 }
 
 .journey-sibling {
@@ -4742,12 +4750,12 @@ button.favourite-card:active {
   padding: 9px 22px;
   border: none;
   border-top: 1px solid #f7f3f1;
-  animation: journey-rise 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: eta-enter 240ms ease-out backwards;
   background: none;
   font-size: 15px;
   font-weight: 600;
   text-align: left;
-  transition: background-color 180ms ease;
+  transition: background-color 160ms ease-out;
 }
 
 .journey-sibling.selected {
@@ -5228,7 +5236,7 @@ button.favourite-card:active {
 }
 
 .walk-nav-start:active {
-  transform: scale(0.97);
+  transform: scale(0.94);
 }
 
 @keyframes nav-card-in {
