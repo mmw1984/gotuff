@@ -5818,27 +5818,27 @@ body.morph-closing .journey-header:not(.nav-under) {
     right: var(--rw-free-r);
   }
 
-  /* Route chrome keeps its compact split — the label at the map's
-     leading bottom corner, the ETA-source chip at the trailing one —
-     so the two can never collide. The chip sits inside .route-detail,
-     which IS the column here, so it is fixed-anchored into the free
-     area beside it instead. */
+  /* Route chrome keeps its compact split — label at the sheet's leading
+     top corner, ETA-source chip at the trailing one — except the sheet
+     is the column card here, so both sit just above its top edge. The
+     chip is inside .route-detail, which IS the column, so it is
+     fixed-anchored to the viewport to reach the card top. */
   .route-map-label {
     right: auto;
-    left: var(--rw-free-l);
-    bottom: calc(var(--rw-inset-b) + 8px);
-    /* Long line names wrap inside the free area instead of running
-       under the column. */
-    max-width: calc(
-      100vw - var(--rw-inset-r) - var(--rw-panel-w) - var(--rw-free-l)
+    left: calc(
+      100vw - var(--rw-inset-r) - var(--rw-panel-w) + 18px
     );
+    bottom: calc(var(--route-sheet-compact) + 8px);
+    /* Long line names wrap inside the column instead of running past
+       the viewport edge. */
+    max-width: calc(var(--rw-panel-w) - 36px);
   }
 
   .live-source-chip {
     position: fixed;
     top: auto;
-    right: var(--rw-free-r);
-    bottom: calc(var(--rw-inset-b) + 8px);
+    right: calc(var(--rw-inset-r) + 14px);
+    bottom: calc(var(--route-sheet-compact) + 8px);
   }
 
   /* ---------- Floating sheets adopt the column box ---------- */
