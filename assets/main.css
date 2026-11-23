@@ -4986,10 +4986,13 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
   animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
 }
 
-/* Route open is a card flip: the tapped card swings open in 3D while the
-   clip morph grows it out of the card's rect. */
+/* Route open is a card flip: the tapped card lifts and turns edge-on
+   (sheet-drag.js flipRouteCard), then the page keeps the rotation going —
+   swinging in from the other side of the card's own axis while the clip
+   morph grows it out of the card's rect. */
 html[data-morph-active="route"] .route-detail {
-  animation: morph-open-flip 420ms cubic-bezier(0.25, 0.8, 0.3, 1) both;
+  animation: morph-open-flip 460ms linear(0,0.036 4%,0.127 7%,0.253 11%,0.395 15%,0.54 18%,0.676 22%,0.797 25%,0.898 29%,0.979 33%,1.039 36%,1.08 40%,1.104 44%,1.115 47%,1.115 51%,1.107 55%,1.094 58%,1.078 62%,1.061 65%,1.045 69%,1.03 73%,1.017 76%,1.007 80%,0.998 84%,0.993 87%,0.989 91%,0.987 95%,0.987 98%) both;
+  transform-origin: var(--morph-from-cx, 50vw) var(--morph-from-cy, 50vh);
 }
 
 /* The floating header beside a morphing journey screen just fades — a
@@ -5017,11 +5020,20 @@ html[data-morph-done="station"] .sheet-backdrop > .station-sheet {
 
 /* Closing morphs replace the slide/drop exits only when the stack kept a
    matching source record (body.morph-closing set by the back handler). */
-body.morph-closing .route-detail[data-dismissed],
 body.morph-closing .journey-screen[data-dismissed] {
   transform: none;
   transition: none;
   animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
+}
+
+/* Route close mirrors the open flip: the page folds back edge-on while
+   shrinking into the card rect, and the card un-flips underneath
+   (sheet-drag.js __hkMorphFlipBack). */
+body.morph-closing .route-detail[data-dismissed] {
+  transform: none;
+  transition: none;
+  animation: morph-close-flip 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
+  transform-origin: var(--morph-to-cx, 50vw) var(--morph-to-cy, 50vh);
 }
 
 body.morph-closing .destination-picker[data-closing],
@@ -5055,12 +5067,34 @@ body.morph-closing .journey-header:not(.nav-under) {
       var(--morph-from-bottom, 40vh) var(--morph-from-left, 0px)
       round var(--morph-from-radius, 14px)
     );
-    transform: perspective(1100px) rotateY(-38deg) scale(0.9);
+    transform: perspective(1100px) rotateY(84deg) scale(0.92);
   }
 
   to {
     clip-path: inset(0px 0px 0px 0px round 0px);
     transform: perspective(1100px) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes morph-close-flip {
+  from {
+    clip-path: inset(0px 0px 0px 0px round 0px);
+    transform: perspective(1100px) rotateY(0deg) scale(1);
+    opacity: 1;
+  }
+
+  78% {
+    opacity: 1;
+  }
+
+  to {
+    clip-path: inset(
+      var(--morph-to-top, 40vh) var(--morph-to-right, 0px)
+      var(--morph-to-bottom, 40vh) var(--morph-to-left, 0px)
+      round var(--morph-to-radius, 14px)
+    );
+    transform: perspective(1100px) rotateY(80deg) scale(0.92);
+    opacity: 0.2;
   }
 }
 

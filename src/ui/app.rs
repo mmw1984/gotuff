@@ -3171,6 +3171,9 @@ if (m && m.target === "{morph_target}") {{
     const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
     const rect = src ? src.getBoundingClientRect() : m;
     window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, m.height <= 44 ? m.height / 2 : 14);
+    // The flipped-open card swings back down into its slot as the page
+    // folds onto it.
+    window.__hkMorphFlipBack && window.__hkMorphFlipBack(src);
     document.body.classList.add("morph-closing");
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
@@ -3208,6 +3211,7 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                     r#"document.body.classList.remove("nav-exiting", "nav-exiting-search", "nav-exiting-journey", "morph-closing");
 document.documentElement.dataset.morphActive = "";
 document.documentElement.dataset.morphDone = "";
+window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();
 document.body.classList.add("nav-return");
 setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 );
@@ -3238,6 +3242,8 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
         }
         entries.last().cloned().unwrap_or(Screen::Home)
     };
+    // A card still parked edge-on from an earlier tap snaps back.
+    document::eval("window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();");
     screen.set(final_next.clone());
     refit_revealed_page(&final_next, &leaving_screen);
     if (leaving_route && !matches!(final_next, Screen::Route(_)))

@@ -29,6 +29,16 @@
         );
         s.setProperty(prefix + "-left", rect.left - sr.left + "px");
         s.setProperty(prefix + "-radius", radius + "px");
+        // Pivot of the flip: the source rect's centre in shell coords, so the
+        // page swings around the card's own axis instead of the screen's.
+        s.setProperty(
+            prefix + "-cx",
+            rect.left - sr.left + rect.width / 2 + "px",
+        );
+        s.setProperty(
+            prefix + "-cy",
+            rect.top - sr.top + rect.height / 2 + "px",
+        );
     };
     window.__hkMorphRecord = (rect, key, target) => {
         // A new open morph resets the done-lock so it plays for real.
@@ -81,17 +91,179 @@
         },
         true,
     );
+    // --- Tapped-card flip --------------------------------------------------
+    // The card the user touched lifts and turns edge-on in place while the
+    // pushed page keeps the same rotation going (rotateY 88→0) and grows out
+    // of the card's rect — what visibly flips is the tapped card, not an
+    // anonymous page swinging in. WAAPI, not CSS: `.home-overlay.morph-under`
+    // suppresses CSS animations/transitions but cannot cancel WAAPI ones.
+    window.__hkMorphFlipCancel = () => {
+        const f = window.__hkMorphFlip;
+        window.__hkMorphFlip = null;
+        if (f) f.anim.cancel();
+    };
+    window.__hkMorphFlipBack = (el) => {
+        const f = window.__hkMorphFlip;
+        if (!f || (el && f.el !== el)) return;
+        window.__hkMorphFlip = null;
+        if (!f.el.isConnected) return;
+        // Reverse replays lift + flip backwards: the card swings back down
+        // into its slot while the page shrinks onto it.
+        f.reversed = true;
+        f.anim.reverse();
+        f.anim.finished.then(() => f.anim.cancel()).catch(() => {});
+    };
+    const flipFrames = [
+        {
+            transform:
+                "perspective(1100px) translateY(0px) rotateY(0deg) scale(1)",
+            boxShadow: "0 0 0 rgba(19, 33, 35, 0)",
+            offset: 0,
+        },
+        {
+            transform:
+                "perspective(1100px) translateY(-8px) rotateY(-30deg) scale(1.03)",
+            boxShadow: "0 14px 32px rgba(19, 33, 35, 0.22)",
+            offset: 0.45,
+        },
+        {
+            transform:
+                "perspective(1100px) translateY(-16px) rotateY(-88deg) scale(1.05)",
+            boxShadow: "0 24px 48px rgba(19, 33, 35, 0.3)",
+            offset: 1,
+        },
+    ];
+    const flipRouteCard = (src) => {
+        window.__hkMorphFlipCancel();
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        const rec = window.__hkMorphPending;
+        const f = { el: src, reversed: false, anim: null };
+        try {
+            // Apple's non-linear spring — the same linear() curve the sheet
+            // uses for its reveal bounce.
+            f.anim = src.animate(flipFrames, {
+                duration: 340,
+                easing: springEasing,
+                fill: "forwards",
+            });
+        } catch {
+            f.anim = src.animate(flipFrames, {
+                duration: 300,
+                easing: "cubic-bezier(0.3, 0.7, 0.3, 1)",
+                fill: "forwards",
+            });
+        }
+        window.__hkMorphFlip = f;
+        f.anim.finished
+            .then(() => {
+                // The record was never promoted (tap that led nowhere, or a
+                // push older than the 800ms window): settle the card back
+                // instead of leaving it edge-on forever.
+                setTimeout(() => {
+                    if (
+                        window.__hkMorphFlip === f &&
+                        window.__hkMorphPending === rec
+                    ) {
+                        window.__hkMorphFlipBack();
+                    }
+                }, 400);
+            })
+            .catch(() => {});
+    };
+
+    // Mid-list cards scroll up to the anchor first, THEN flip: the tap is
+    // swallowed, the scroller springs the card to its top inset, and only
+    // then is the morph recorded at the settled rect, the card flipped and
+    // the click replayed so the route page opens from there.
+    const springCurve = (t) => 1 - Math.exp(-6.2 * t) * Math.cos(8.5 * t);
+    const scrollParent = (el) => {
+        for (let p = el.parentElement; p; p = p.parentElement) {
+            if (p.scrollHeight > p.clientHeight + 2) {
+                const s = getComputedStyle(p);
+                if (s.overflowY === "auto" || s.overflowY === "scroll") {
+                    return p;
+                }
+            }
+        }
+        return null;
+    };
+    const springScrollTo = (sc, target, done) => {
+        const start = sc.scrollTop;
+        const dist = target - start;
+        if (
+            Math.abs(dist) < 4 ||
+            matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+            sc.scrollTop = target;
+            done();
+            return;
+        }
+        const t0 = performance.now();
+        const dur = Math.min(480, 260 + Math.abs(dist) * 0.3);
+        const step = (now) => {
+            const t = Math.min(1, (now - t0) / dur);
+            sc.scrollTop = start + dist * springCurve(t);
+            if (t < 1) {
+                requestAnimationFrame(step);
+            } else {
+                sc.scrollTop = target;
+                done();
+            }
+        };
+        requestAnimationFrame(step);
+    };
+    let suppressMorph = false;
     // Optional-call: the JS unit tests mock `document` without listeners.
     document.addEventListener?.(
         "click",
         (event) => {
             const src = event.target.closest?.("[data-morph-src]");
-            if (!src) return;
+            if (!src || suppressMorph) return;
+            const target = src.getAttribute("data-morph-src");
+            const key = src.getAttribute("data-morph-key");
+            if (
+                target === "route" &&
+                !matchMedia("(prefers-reduced-motion: reduce)").matches
+            ) {
+                const sc = scrollParent(src);
+                if (sc) {
+                    const r = src.getBoundingClientRect();
+                    const sr = sc.getBoundingClientRect();
+                    const delta = r.top - sr.top - 12;
+                    if (Math.abs(delta) > 10) {
+                        // Hold the tap: Dioxus and the other listeners only
+                        // see the replayed click once the card has landed.
+                        event.preventDefault();
+                        event.stopImmediatePropagation();
+                        springScrollTo(sc, sc.scrollTop + delta, () => {
+                            if (!src.isConnected) return;
+                            suppressMorph = true;
+                            try {
+                                window.__hkMorphRecord(
+                                    src.getBoundingClientRect(),
+                                    key,
+                                    target,
+                                );
+                                flipRouteCard(src);
+                                src.dispatchEvent(
+                                    new MouseEvent("click", { bubbles: true }),
+                                );
+                            } finally {
+                                suppressMorph = false;
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
             window.__hkMorphRecord(
                 src.getBoundingClientRect(),
-                src.getAttribute("data-morph-key"),
-                src.getAttribute("data-morph-src"),
+                key,
+                target,
             );
+            if (target === "route") {
+                flipRouteCard(src);
+            }
         },
         true,
     );
