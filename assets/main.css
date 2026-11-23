@@ -3240,6 +3240,12 @@ body.nav-return .walk-nav {
   bottom: 50%;
 }
 
+/* The last folded stop isn't the route's end — its line must keep going
+   into the visible list below. */
+.timeline-earlier-in .timeline-stop:last-child::before {
+  bottom: 0;
+}
+
 .timeline-marker {
   z-index: 1;
   width: 16px;
