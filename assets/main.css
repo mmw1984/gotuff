@@ -5881,6 +5881,17 @@ body.morph-closing .journey-header:not(.nav-under) {
     left: calc((100vw - var(--rw-inset-r) - var(--rw-panel-w)) / 2);
   }
 
+  /* Compact dissolve gradients exist to blend the map into a bottom
+     sheet. The column carries its own shadow, so they read as a stray
+     white wash here — drop them. */
+  .route-detail::before {
+    opacity: 0;
+  }
+
+  .journey-sheet {
+    box-shadow: 0 -4px 22px rgba(19, 33, 35, 0.12);
+  }
+
   .onboarding-page {
     padding-inline: max(28px, calc(50% - 270px));
   }
