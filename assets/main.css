@@ -5827,6 +5827,11 @@ body.morph-closing .journey-header:not(.nav-under) {
     right: auto;
     left: var(--rw-free-l);
     bottom: calc(var(--rw-inset-b) + 8px);
+    /* Long line names wrap inside the free area instead of running
+       under the column. */
+    max-width: calc(
+      100vw - var(--rw-inset-r) - var(--rw-panel-w) - var(--rw-free-l)
+    );
   }
 
   .live-source-chip {
@@ -5869,6 +5874,11 @@ body.morph-closing .journey-header:not(.nav-under) {
   .pick-bar {
     max-width: 560px;
     margin-inline: auto;
+  }
+
+  /* Transient toast centres on the free map area, not the viewport. */
+  .anim-toast {
+    left: calc((100vw - var(--rw-inset-r) - var(--rw-panel-w)) / 2);
   }
 
   .onboarding-page {
