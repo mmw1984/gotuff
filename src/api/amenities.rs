@@ -13,10 +13,18 @@ use serde::Deserialize;
 
 const TOILETS_URL: &str =
     "https://d1j9v58xka.execute-api.ap-southeast-1.amazonaws.com/prod/toiletGroups";
-const FOUNTAINS_URL: &str = "https://waterforfree.org/app-api/fountains";
+const FOUNTAINS_URL: &str = "https://waterforfree.org/app-api/fountains/v2";
 
-// The toiletGroups endpoint returns the 100 venue groups nearest to a
-// queried position, so the cache is keyed on a ~1 km coordinate grid.
+// Radius the official ToiletBuddy app passes as `maxDistance` for its
+// "nearby" queries (metres). We widen it by ~800 m to cover the cache-grid
+// rounding below: the API measures from the rounded cell centre, so the
+// wider request keeps every toilet within 1.5 km of the true position —
+// including when the user stands near a cell corner.
+const TOILET_NEARBY_M: u32 = 2300;
+
+// The toiletGroups endpoint ignores latitude/longitude unless maxDistance
+// is also sent (it then returns groups within that radius). The cache is
+// keyed on a ~1 km coordinate grid.
 type ToiletGrid = HashMap<(i64, i64), Vec<ToiletGroup>>;
 static TOILET_CACHE: LazyLock<Mutex<ToiletGrid>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static FOUNTAIN_CACHE: LazyLock<Mutex<Option<Vec<Fountain>>>> = LazyLock::new(|| Mutex::new(None));
@@ -452,71 +460,65 @@ pub fn venue_label(code: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// Fetch toilet venue groups near `location`. The API caps each query at the
-/// 100 groups nearest its `latitude`/`longitude` point, so we fan out to a
-/// centre point plus four ~1.1 km diagonal offsets and merge by group id —
-/// roughly tripling coverage around the user for a handful of extra requests.
+/// Fetch toilet venue groups near `location`, mirroring the official
+/// ToiletBuddy app: `latitude`, `longitude` and `maxDistance` (metres).
+/// Without `maxDistance` the API ignores the coordinates entirely and
+/// returns a fixed set of 100 groups around Central — so a bare
+/// lat/lng query shows toilets nowhere near the user.
 pub async fn toilet_groups(location: Option<(f64, f64)>) -> Result<Vec<ToiletGroup>, String> {
     let (lat, lng) = location.unwrap_or((22.3193, 114.1694));
     let key = ((lat * 100.0).round() as i64, (lng * 100.0).round() as i64);
     if let Some(cached) = TOILET_CACHE.lock().unwrap().get(&key) {
         return Ok(cached.clone());
     }
-    // Send only ~1 km precision — enough for the API's nearest-100 results
-    // without disclosing the exact device position.
+    // Send only ~1 km precision — enough for a 1.5 km radius query without
+    // disclosing the exact device position.
     let lat = key.0 as f64 / 100.0;
     let lng = key.1 as f64 / 100.0;
-    const OFFSET: f64 = 0.01; // ~1.1 km
-    let points = [
-        (lat, lng),
-        (lat + OFFSET, lng + OFFSET),
-        (lat + OFFSET, lng - OFFSET),
-        (lat - OFFSET, lng + OFFSET),
-        (lat - OFFSET, lng - OFFSET),
-    ];
-    let mut merged: Vec<ToiletGroup> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut first_error: Option<String> = None;
-    for (qlat, qlng) in points {
-        let url = format!("{TOILETS_URL}?latitude={qlat}&longitude={qlng}");
-        match super::get_json::<ToiletGroupsResp>(&url).await {
-            Ok(resp) => {
-                for g in resp.groups {
-                    if seen.insert(g.id.clone()) {
-                        merged.push(g);
-                    }
-                }
-            }
-            Err(e) => {
-                first_error.get_or_insert(e);
-            }
-        }
-    }
-    if merged.is_empty() {
-        return Err(first_error.unwrap_or_else(|| "no toilet groups returned".to_string()));
-    }
-    TOILET_CACHE.lock().unwrap().insert(key, merged.clone());
-    Ok(merged)
+    let url = format!("{TOILETS_URL}?latitude={lat}&longitude={lng}&maxDistance={TOILET_NEARBY_M}");
+    let groups = super::get_json::<ToiletGroupsResp>(&url).await?.groups;
+    TOILET_CACHE.lock().unwrap().insert(key, groups.clone());
+    Ok(groups)
 }
 
-pub async fn fountains() -> Result<Vec<Fountain>, String> {
-    if let Some(cached) = FOUNTAIN_CACHE.lock().unwrap().clone() {
-        return Ok(cached);
-    }
-    // Water for Free occasionally returns a record whose schema drifts
-    // (e.g. a field with an unexpected type): decode the body as raw JSON
-    // first, then per record, so one bad row cannot fail the whole list
-    // with "error decoding response body".
-    let body = super::get_response(FOUNTAINS_URL)
-        .await?
-        .text()
-        .await
-        .map_err(|error| format!("資料格式錯誤：{error}"))?;
-    let rows: Vec<Fountain> = match serde_json::from_str(&body) {
-        Ok(rows) => rows,
+/// Server-side keyword search across every toilet group, matching the
+/// official app's `searchToiletGroups` (`/toiletGroups?keyword=…`). Nearby
+/// queries only cover ~1.5 km, so searching distant places must go through
+/// this instead of filtering the nearby list. The response is capped at
+/// 100 rows and `offset` is ignored.
+pub async fn search_toilet_groups(keyword: &str) -> Result<Vec<ToiletGroup>, String> {
+    let keyword = urlencoding::encode(keyword);
+    let url = format!("{TOILETS_URL}?keyword={keyword}");
+    let resp = super::get_json::<ToiletGroupsResp>(&url).await?;
+    Ok(resp.groups)
+}
+
+/// Groups in a 3-letter district code (e.g. `TST`, `MKD`, `CWD`) via the
+/// official app's `districts=` filter. The `keyword=` index never sees
+/// district codes, so code searches must go through this instead — a
+/// `keyword=TST` query returns nothing even though `districts=TST` finds
+/// K11 Musea and friends.
+pub async fn toilet_groups_in_district(code: &str) -> Result<Vec<ToiletGroup>, String> {
+    let url = format!("{TOILETS_URL}?districts={code}");
+    let resp = super::get_json::<ToiletGroupsResp>(&url).await?;
+    Ok(resp.groups)
+}
+
+/// localStorage mirror of the fountains payload so the list paints
+/// instantly on cold starts instead of waiting on the ~3 MB download.
+/// Stale entries are fine — a successful fetch always rewrites it.
+const FOUNTAINS_STORE_KEY: &str = "hk-transit:fountains:v2";
+
+/// Decode the raw fountains body, tolerating a record whose schema drifts
+/// (e.g. a field with an unexpected type) by dropping just that row — one
+/// bad record cannot fail the whole list with "error decoding response
+/// body".
+fn parse_fountains(body: &str) -> Result<Vec<Fountain>, String> {
+    match serde_json::from_str::<Vec<Fountain>>(body) {
+        Ok(rows) => Ok(rows),
         Err(first_error) => {
             let items: Vec<serde_json::Value> =
-                serde_json::from_str(&body).map_err(|_| format!("資料格式錯誤：{first_error}"))?;
+                serde_json::from_str(body).map_err(|_| format!("資料格式錯誤：{first_error}"))?;
             let total = items.len();
             let rows: Vec<Fountain> = items
                 .into_iter()
@@ -528,9 +530,42 @@ pub async fn fountains() -> Result<Vec<Fountain>, String> {
             if rows.is_empty() && total > 0 {
                 return Err(format!("資料格式錯誤：{first_error}"));
             }
-            rows
+            Ok(rows)
         }
-    };
+    }
+}
+
+/// The last synced fountains snapshot, if this device has fetched before.
+/// Reads localStorage (and primes the in-memory cache) — used so the water
+/// screen can paint instantly while the network refresh runs.
+pub async fn fountains_cached() -> Option<Vec<Fountain>> {
+    if let Some(cached) = FOUNTAIN_CACHE.lock().unwrap().clone() {
+        return Some(cached);
+    }
+    use crate::store::StorageBackend;
+    let body = crate::store::LocalStorage
+        .get(FOUNTAINS_STORE_KEY)
+        .await
+        .ok()??;
+    let rows = parse_fountains(&body).ok()?;
     *FOUNTAIN_CACHE.lock().unwrap() = Some(rows.clone());
+    Some(rows)
+}
+
+/// Always hits the network — `fountains_cached` paints the saved snapshot
+/// instantly, and if this short-circuited on FOUNTAIN_CACHE the snapshot
+/// would never refresh.
+pub async fn fountains() -> Result<Vec<Fountain>, String> {
+    let body = super::get_response(FOUNTAINS_URL)
+        .await?
+        .text()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))?;
+    let rows = parse_fountains(&body)?;
+    *FOUNTAIN_CACHE.lock().unwrap() = Some(rows.clone());
+    // Fire-and-forget persist; a quota error just means next launch
+    // fetches again.
+    use crate::store::StorageBackend;
+    drop(crate::store::LocalStorage.set(FOUNTAINS_STORE_KEY, &body));
     Ok(rows)
 }

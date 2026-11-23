@@ -2715,6 +2715,162 @@ body.nav-return .walk-nav {
   animation: backdrop-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
+/* Spot detail page — same layout grammar as .route-detail: the map shows
+   above a white sheet, with the spot's name overlaid at the map's lower
+   edge and a coloured summary card on top of the sheet. */
+.amenity-spot {
+  --spot-sheet: 45vh;
+  position: absolute;
+  z-index: 6;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  pointer-events: none;
+  animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.amenity-spot::-webkit-scrollbar {
+  display: none;
+}
+
+.amenity-spot::before {
+  position: absolute;
+  top: calc(100vh - var(--spot-sheet) - 130px);
+  right: 0;
+  left: 0;
+  height: calc(var(--spot-sheet) + 130px);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0), #fff 130px);
+  content: "";
+  pointer-events: none;
+}
+
+.amenity-spot[data-closing] {
+  transform: translateY(105%) !important;
+  transition: transform 220ms cubic-bezier(0.4, 0, 0.7, 0.3) !important;
+}
+
+/* Finder kept mounted (hidden) under a spot page so Back restores the
+   query and scroll position instantly. */
+.amenity-screen.under-spot {
+  visibility: hidden;
+}
+
+/* .amenity-spot is pointer-events:none so the map pans; the close button
+   opts back in like the sheet does. */
+.amenity-spot .map-tool.close {
+  pointer-events: auto;
+}
+
+.amenity-spot-label {
+  position: fixed;
+  z-index: 0;
+  right: 90px;
+  bottom: calc(var(--spot-sheet) + 10px);
+  left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #172325;
+  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.9);
+  animation: route-label-in 360ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms backwards;
+  pointer-events: none;
+}
+
+.amenity-spot-kind {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.amenity-spot-kind .asset-mask-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.amenity-spot-label strong {
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+}
+
+.amenity-spot-sheet {
+  position: absolute;
+  z-index: 1;
+  top: calc(100vh - var(--spot-sheet));
+  right: 0;
+  left: 0;
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  padding: 6px 18px 40px;
+  border-radius: 24px 24px 0 0;
+  background: #fff;
+  box-shadow: 0 -4px 22px rgba(19, 33, 35, 0.12);
+  pointer-events: auto;
+  will-change: transform;
+}
+
+.amenity-spot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 12px;
+  padding: 14px 16px;
+  border-radius: 15px;
+  background: var(--spot-colour);
+  color: #fff;
+  box-shadow: 0 1px 10px rgba(0, 0, 0, 0.13);
+}
+
+.amenity-spot-card-name {
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.amenity-spot-card-sub {
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.amenity-spot-detail {
+  padding: 0 9.7px;
+}
+
+.amenity-field-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.amenity-field-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: #f3f4f4;
+  font-size: 13px;
+  font-weight: 600;
+  color: #172426;
+  white-space: nowrap;
+}
+
+.amenity-field-chip .asset-mask-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.amenity-chip .asset-mask-icon {
+  width: 14px;
+  height: 14px;
+}
+
 @keyframes screen-push-in {
   from {
     transform: translateY(112%);
@@ -5435,7 +5591,10 @@ body.morph-closing .journey-header:not(.nav-under) {
    hidden while either screen is up. */
 .app-shell:has(> .amenity-screen) .home-overlay,
 .app-shell:has(> .amenity-screen) .home-actions,
-.app-shell:has(> .amenity-screen) .home-bottom-glass {
+.app-shell:has(> .amenity-screen) .home-bottom-glass,
+.app-shell:has(> .amenity-spot) .home-overlay,
+.app-shell:has(> .amenity-spot) .home-actions,
+.app-shell:has(> .amenity-spot) .home-bottom-glass {
   display: none;
 }
 
@@ -5568,25 +5727,34 @@ body.morph-closing .journey-header:not(.nav-under) {
   background: #fff;
 }
 
-
-
+/* Flat ETA-list rows (like `.nearby-row`) — full-bleed, hairline divider,
+   no card. Every row reserves the same right/rating column so un-rated
+   rows keep the same widths as rated ones. */
 .amenity-row {
   position: relative;
   display: flex;
-  width: auto;
-  min-height: 96px;
+  width: 100%;
+  min-height: 84px;
   align-items: center;
   gap: 14px;
-  margin: 7px 14px;
-  padding: 8px 16px 12px;
+  padding: 12px 29.7px;
   border: 0;
-  border-radius: 20px;
   background: #fff;
-  box-shadow: 0 1px 10px #00000021;
   color: #101112;
   text-align: left;
   cursor: pointer;
   transition: background-color 160ms ease-out;
+}
+
+.amenity-row::after {
+  position: absolute;
+  right: 29.7px;
+  bottom: 0;
+  left: 29.7px;
+  height: 1px;
+  background: #e5e5e5;
+  content: "";
+  pointer-events: none;
 }
 
 .amenity-row:active {
@@ -5623,9 +5791,11 @@ body.morph-closing .journey-header:not(.nav-under) {
 
 .amenity-rating {
   flex: 0 0 auto;
+  min-width: 3.4em;
   color: #a06d00;
   font-size: 12px;
   font-weight: 700;
+  text-align: right;
 }
 
 .amenity-sub.address {
@@ -5670,6 +5840,9 @@ body.morph-closing .journey-header:not(.nav-under) {
 }
 
 .amenity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
   padding: 2px 7px;
   border-radius: 100px;
@@ -5707,29 +5880,30 @@ body.morph-closing .journey-header:not(.nav-under) {
 .amenity-right {
   display: flex;
   flex: 0 0 auto;
+  min-width: 76px;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
 .amenity-dist {
+  min-width: 52px;
   color: #16834c;
   font-size: 14px;
   font-weight: 700;
+  text-align: right;
 }
 
+/* Rows navigate into a spot page — the chevron points right, not down. */
 .amenity-chev {
   display: flex;
   align-items: center;
   color: #9aa4a5;
-  transition: transform 240ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  transform: rotate(-90deg);
 }
 .amenity-chev .asset-mask-icon {
   width: 20px;
   height: 20px;
-}
-
-.amenity-chev.open {
-  transform: rotate(180deg);
 }
 
 /* Seamless expand: grid-rows animates 0fr → 1fr like the route sheets. */
@@ -5787,12 +5961,69 @@ body.morph-closing .journey-header:not(.nav-under) {
   font-size: 11.5px;
 }
 
+/* Toilets grouped by kind into collapsible sections — flat ETA-style
+   rows, no cards. */
+.amenity-groups {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.amenity-group {
+  border-top: 1px solid #eceff0;
+}
+
+.amenity-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 4px;
+  cursor: pointer;
+  list-style: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.amenity-group-head::-webkit-details-marker {
+  display: none;
+}
+
+.amenity-group-icon .asset-mask-icon {
+  width: 20px;
+  height: 20px;
+  color: #0f9d58;
+}
+
+.amenity-group-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #172426;
+}
+
+.amenity-group-count {
+  font-size: 12px;
+  color: #8a9496;
+}
+
+.amenity-group-chev,
+.amenity-toilet-chev {
+  margin-left: auto;
+  color: #8a9496;
+  transition: transform 160ms ease;
+}
+
+.amenity-group-chev .asset-mask-icon,
+.amenity-toilet-chev .asset-mask-icon {
+  width: 18px;
+  height: 18px;
+}
+
+details.amenity-group[open] > .amenity-group-head .amenity-group-chev,
+details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
+  transform: rotate(180deg);
+}
+
 .amenity-toilet {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-left: 3px solid #0f9d58;
-  border-radius: 8px;
-  background: #f7faf8;
+  border-top: 1px solid #f1f4f4;
 }
 
 .amenity-toilet-head {
@@ -5800,12 +6031,23 @@ body.morph-closing .journey-header:not(.nav-under) {
   flex-wrap: wrap;
   align-items: center;
   gap: 7px;
-  margin-bottom: 6px;
+  padding: 10px 4px;
+  cursor: pointer;
+  list-style: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.amenity-toilet-head::-webkit-details-marker {
+  display: none;
 }
 
 .amenity-toilet-head strong {
   font-size: 13.5px;
   color: #172426;
+}
+
+.amenity-toilet-body {
+  padding: 0 4px 10px;
 }
 
 .amenity-facilities {

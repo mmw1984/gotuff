@@ -18,7 +18,7 @@ use crate::{
     store::{self, Favourite},
 };
 
-use super::amenities::{self, AmenityKind, AmenityScreen};
+use super::amenities::{self, AmenityKind, AmenityScreen, AmenitySpotScreen};
 use super::map::{self, MapEvent, MapPin, MapView};
 use super::tram::TramStopSheet;
 use crate::api::tram;
@@ -136,6 +136,8 @@ enum Screen {
     Favourites,
     Toilets,
     Water,
+    /// The amenity a list row tapped into — rendered like a route detail.
+    AmenitySpot(Box<amenities::AmenitySpot>),
 }
 
 /// Everything walking navigation needs from the latest device fix. One signal
@@ -184,6 +186,7 @@ fn camera_owned_by_screen(screen: &Screen) -> bool {
             // a location fix must not yank the camera back to the user.
             | Screen::Toilets
             | Screen::Water
+            | Screen::AmenitySpot(_)
     )
 }
 
@@ -1913,6 +1916,18 @@ if (window.__hkMeasurePill !== measurePill) {
             initial_stop.set(initial);
             push_navigation(screen, navigation_stack, target);
         });
+    // Kind of the spot page currently pushed over an amenity finder (if
+    // any) — the finders render outside the match below so the same
+    // instance survives opening a spot: it stays mounted (hidden)
+    // underneath and its query/results/scroll are intact when Back
+    // reveals it, like Search's keep-alive.
+    let spot_kind = match &displayed {
+        Screen::AmenitySpot(spot) => match &**spot {
+            amenities::AmenitySpot::Toilet(_) => Some(AmenityKind::Toilet),
+            amenities::AmenitySpot::Water(_) => Some(AmenityKind::Water),
+        },
+        _ => None,
+    };
     rsx! {
         style { "{critical_css}{main_css}" }
         main {
@@ -2201,25 +2216,39 @@ t.classList.add('anim-toast-show');"#;
                 },
                 _ => rsx! {},
             }
+            if matches!(displayed, Screen::Toilets) || spot_kind == Some(AmenityKind::Toilet) {
+                AmenityScreen {
+                    kind: AmenityKind::Toilet,
+                    lang: language(),
+                    location: device_location_available().then_some(device_location()),
+                    on_close: move |_| request_navigation_back(),
+                    on_open: move |spot| {
+                        push_navigation(screen, navigation_stack, Screen::AmenitySpot(Box::new(spot)));
+                    },
+                    under: spot_kind == Some(AmenityKind::Toilet),
+                }
+            }
+            if matches!(displayed, Screen::Water) || spot_kind == Some(AmenityKind::Water) {
+                AmenityScreen {
+                    kind: AmenityKind::Water,
+                    lang: language(),
+                    location: device_location_available().then_some(device_location()),
+                    on_close: move |_| request_navigation_back(),
+                    on_open: move |spot| {
+                        push_navigation(screen, navigation_stack, Screen::AmenitySpot(Box::new(spot)));
+                    },
+                    under: spot_kind == Some(AmenityKind::Water),
+                }
+            }
             match displayed {
                 Screen::Home
                 | Screen::Favourites
                 | Screen::MtrStation { .. }
                 | Screen::TramStop { .. } => rsx! {},
-                // Search renders below the match so the same instance survives
-                // the close morph — the real page shrinks into the pill
-                // instead of a second copy being drawn.
-                Screen::Toilets => rsx! {
-                    AmenityScreen {
-                        kind: AmenityKind::Toilet,
-                        lang: language(),
-                        location: device_location_available().then_some(device_location()),
-                        on_close: move |_| request_navigation_back(),
-                    }
-                },
-                Screen::Water => rsx! {
-                    AmenityScreen {
-                        kind: AmenityKind::Water,
+                Screen::Toilets | Screen::Water => rsx! {},
+                Screen::AmenitySpot(spot) => rsx! {
+                    AmenitySpotScreen {
+                        spot: (*spot).clone(),
                         lang: language(),
                         location: device_location_available().then_some(device_location()),
                         on_close: move |_| request_navigation_back(),
@@ -2757,6 +2786,7 @@ fn handle_navigation_back(
                 Some((".sheet-backdrop", "data-closing"))
             }
             Screen::Toilets | Screen::Water => Some((".amenity-screen", "data-closing")),
+            Screen::AmenitySpot(_) => Some((".amenity-spot", "data-closing")),
             Screen::Home | Screen::Search(_) => None,
         };
         if let Some((selector, attr)) = exit {
@@ -2856,15 +2886,18 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 if matches!(final_next, Screen::Home | Screen::Favourites) {
                     document::eval("window.dispatchEvent(new Event('hk-spring-back'));");
                 }
-                screen.set(final_next.clone());
-                refit_revealed_page(&final_next, &leaving_screen);
                 if (leaving_route && !matches!(final_next, Screen::Route(_)))
                     || (leaving_journey && !matches!(final_next, Screen::Journey { .. }))
                 {
+                    // Clear BEFORE the flip: the revealed page redraws its
+                    // own pins on show, so a post-flip clear would erase
+                    // them (e.g. Home station pins after a route exit).
                     selected_stop.set(None);
                     stop_history.set(Vec::new());
                     map::clear();
                 }
+                screen.set(final_next.clone());
+                refit_revealed_page(&final_next, &leaving_screen);
                 *NAV_EXITING.write() = false;
             });
             return;
@@ -2882,8 +2915,6 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
     };
     // A sheet still parked below the viewport from an earlier tap slides back.
     document::eval("window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();");
-    screen.set(final_next.clone());
-    refit_revealed_page(&final_next, &leaving_screen);
     if (leaving_route && !matches!(final_next, Screen::Route(_)))
         || (leaving_journey && !matches!(final_next, Screen::Journey { .. }))
     {
@@ -2891,6 +2922,8 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
         stop_history.set(Vec::new());
         map::clear();
     }
+    screen.set(final_next.clone());
+    refit_revealed_page(&final_next, &leaving_screen);
 }
 
 fn mode_enabled(filter: Option<HomeMode>, mode: HomeMode) -> bool {
@@ -8220,7 +8253,7 @@ pub(crate) fn BackIcon() -> Element {
 }
 
 #[component]
-fn CloseIcon() -> Element {
+pub(crate) fn CloseIcon() -> Element {
     let src = asset!("/assets/icons/close.svg").to_string();
     rsx! {
         AssetMaskIcon { src }
