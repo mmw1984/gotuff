@@ -5677,15 +5677,14 @@ body.morph-closing .journey-header:not(.nav-under) {
    Regular-width size class — iPad, iPhone Duo inner display, Android
    tablet. Following Apple's Duo/iPad guidance: two size classes
    (compact outer display / regular inner display), chrome anchored to
-   the leading edge so nothing interactive sits under the centre hinge,
-   and the bottom sheets become a leading side column over the map.
+   the trailing edge so nothing interactive sits under the centre hinge,
+   and the bottom sheets become a trailing side column over the map.
    Compact widths (phones, Duo outer display) are untouched above.
    ===================================================================== */
 @media (min-width: 600px) and (min-height: 480px) {
   :root {
     --rw-panel-w: min(400px, 46vw);
-    --rw-panel-left: calc(12px + var(--sal, 0px));
-    --rw-panel-edge: calc(12px + var(--sal, 0px) + var(--rw-panel-w));
+    --rw-panel-inset: calc(12px + var(--sar, 0px));
     --rw-panel-top: calc(
       max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 12px
     );
@@ -5694,7 +5693,7 @@ body.morph-closing .journey-header:not(.nav-under) {
     );
   }
 
-  /* ---------- Home: the bottom sheet becomes the leading panel ----------
+  /* ---------- Home: the bottom sheet becomes the trailing panel ----------
      fixed (not absolute): any scroll offset the overlay carried over from
      compact mode can't shift the panel. */
   .home-overlay {
@@ -5704,8 +5703,8 @@ body.morph-closing .journey-header:not(.nav-under) {
   .mode-chips {
     position: fixed;
     top: var(--rw-panel-top);
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
     max-width: var(--rw-panel-w);
     padding-inline: 8px;
@@ -5714,9 +5713,9 @@ body.morph-closing .journey-header:not(.nav-under) {
   .nearby-sheet {
     position: fixed;
     top: calc(var(--rw-panel-top) + var(--home-chip-height) + 22px);
-    right: auto;
+    left: auto;
     bottom: var(--rw-panel-bottom);
-    left: var(--rw-panel-left);
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
     min-height: 0;
     height: auto;
@@ -5730,87 +5729,92 @@ body.morph-closing .journey-header:not(.nav-under) {
   }
 
   .home-actions {
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
   }
 
   .home-bottom-glass {
-    right: auto;
-    width: calc(var(--rw-panel-left) + var(--rw-panel-w));
+    left: auto;
+    right: 0;
+    width: calc(var(--rw-panel-inset) + var(--rw-panel-w));
   }
 
+  /* Locate sits at the free map area's top-right corner — beside the
+     panel, mirroring its compact position on the far edge. */
   .home-locate {
     position: fixed;
     top: var(--rw-panel-top);
-    right: calc(16px + var(--sar, 0px));
+    right: calc(var(--rw-panel-inset) + var(--rw-panel-w) + 14px);
   }
 
   .home-map-watermark {
     position: fixed;
     top: calc(var(--rw-panel-top) + 4px);
-    left: calc(var(--rw-panel-edge) + 18px);
-  }
-
-  .home-page .map-root .maplibregl-ctrl-top-left {
-    left: calc(var(--rw-panel-edge) + 8px);
+    left: calc(16px + var(--sal, 0px));
   }
 
   .nearby-scroll-top {
-    right: calc(18px + var(--sar, 0px));
+    left: calc(18px + var(--sal, 0px));
+    right: auto;
   }
 
   /* ---------- Route detail / journey: sheets in the same column ---------- */
 
   .route-detail {
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
   }
 
   .route-detail::after {
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
   }
 
   .map-tool.close {
-    right: auto;
-    left: calc(var(--rw-panel-edge) - 54px);
+    left: auto;
+    right: calc(var(--rw-panel-inset) + 8px);
+  }
+
+  .route-map-tools {
+    right: calc(var(--rw-panel-inset) + var(--rw-panel-w) + 14px);
   }
 
   .route-map-label {
-    left: calc(var(--rw-panel-edge) + 16px);
+    left: auto;
+    right: calc(var(--rw-panel-inset) + var(--rw-panel-w) + 16px);
   }
 
   .journey-screen {
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
   }
 
   .journey-header {
-    right: auto;
-    left: calc(var(--rw-panel-left) + 4px);
+    left: auto;
+    right: calc(var(--rw-panel-inset) + 4px);
     width: calc(var(--rw-panel-w) - 8px);
   }
 
-  /* ---------- Search: same leading column, morph keeps working ----------
+  /* ---------- Search: same trailing column, morph keeps working ----------
      the --search-from-* vars are measured from the pill's live rect, so
      the pill→bubble morph adapts to the panel geometry by itself. */
   .search-screen {
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
   }
 
-  /* ---------- Station / favourites sheets: floating leading panel ---------- */
+  /* ---------- Station / favourites sheets: floating trailing panel ---------- */
 
   .sheet-backdrop {
     align-items: flex-start;
-    justify-content: flex-start;
-    padding: var(--rw-panel-top) 12px var(--rw-panel-bottom)
-      var(--rw-panel-left);
+    justify-content: flex-end;
+    padding: var(--rw-panel-top) var(--rw-panel-inset)
+      var(--rw-panel-bottom) 12px;
   }
 
   .station-sheet,
@@ -5830,21 +5834,22 @@ body.morph-closing .journey-header:not(.nav-under) {
   /* ---------- Amenities (toilets / water points) ---------- */
 
   .amenity-topbar {
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
   }
 
   .amenity-sheet {
-    right: auto;
-    left: var(--rw-panel-left);
+    left: auto;
+    right: var(--rw-panel-inset);
     width: var(--rw-panel-w);
   }
 
   /* ---------- Walking navigation ---------- */
 
   .walk-nav-instruction {
-    right: auto;
+    left: auto;
+    right: calc(14px + var(--sar, 0px));
     width: min(460px, calc(100vw - 28px));
   }
 

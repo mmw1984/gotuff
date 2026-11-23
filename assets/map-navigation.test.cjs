@@ -86,17 +86,17 @@ test('route bottom padding follows the journey sheet when present', () => {
   assert.equal(window.routePadding().bottom, 276);
 });
 
-test('regular width pads the left edge by the side column instead', () => {
+test('regular width pads the right edge by the side column instead', () => {
   const { window, elements } = harness();
   window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
   elements['.route-sheet'] = {
-    getBoundingClientRect: () => ({ left: 12, right: 412, top: 0, bottom: 600, height: 600 }),
+    getBoundingClientRect: () => ({ left: 388, right: 800, top: 0, bottom: 600, height: 600 }),
   };
   const padding = window.routePadding();
-  assert.equal(padding.left, 436);
+  assert.equal(padding.right, 448);
   assert.equal(padding.bottom, 48);
   delete elements['.route-sheet'];
-  assert.equal(window.routePadding().left, 36);
+  assert.equal(window.routePadding().right, 36);
 });
 
 test('missing Home overlays use bounded fallbacks; other screens do not change camera padding', () => {

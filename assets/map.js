@@ -110,7 +110,7 @@
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     let top = Math.min(48, height * 0.15);
     let bottom = 0;
-    let left = 0;
+    let right = 0;
     for (const selector of [".search-header", ".mode-chips", ".nearby-sheet"]) {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       if (!rect || rect.height <= 0) {
@@ -121,17 +121,17 @@
       if (selector === ".search-header") {
         top = Math.max(top, Math.min(bounds.bottom, rect.bottom) - bounds.top);
       } else if (wide) {
-        // Regular width: the chips/sheet form a leading side column — pad
-        // the left edge so the camera centres in the remaining map area.
-        left = Math.max(left, Math.min(bounds.right, rect.right) - bounds.left);
+        // Regular width: the chips/sheet form a trailing side column — pad
+        // the right edge so the camera centres in the remaining map area.
+        right = Math.max(right, bounds.right - Math.max(bounds.left, rect.left));
       } else {
         bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
       }
     }
-    if (height - top - bottom < 120 || bounds.width - left < 160) {
+    if (height - top - bottom < 120 || bounds.width - right < 160) {
       return { padding: { top: 0, bottom: 0, left: 0, right: 0 }, retainPadding: false };
     }
-    return { padding: { top, bottom, left, right: 0 }, retainPadding: false };
+    return { padding: { top, bottom, left: 0, right }, retainPadding: false };
   }
 
   let backTarget = null;
@@ -1553,12 +1553,12 @@
     const mapRect = map.getContainer().getBoundingClientRect();
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     if (wide) {
-      // Regular width: the sheet is a leading column — pad the left edge.
+      // Regular width: the sheet is a trailing column — pad the right edge.
       const covered =
         rect && rect.height > 0
           ? Math.max(0, Math.min(rect.right, mapRect.right) - Math.max(rect.left, mapRect.left))
           : 0;
-      return { top: 90, right: 48, bottom: 48, left: Math.min(covered + 36, mapRect.width * 0.6) };
+      return { top: 90, right: Math.min(covered + 36, mapRect.width * 0.6), bottom: 48, left: 48 };
     }
     if (!rect || rect.height <= 0) {
       return { top: 90, right: 48, bottom: 180, left: 48 };
