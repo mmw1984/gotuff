@@ -5231,7 +5231,6 @@ button.favourite-card:active {
    shrinks the page into the rect the element occupies in the revealed
    layer. Targets: route list rows, journey option cards, station pins, the
    pick bar and the walk-nav start button. */
-html[data-morph-active="route"] .route-detail,
 html[data-morph-active="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
 html[data-morph-active="detail"] .journey-screen.detail-screen,
 html[data-morph-active="picker"] .destination-picker,
@@ -5240,12 +5239,11 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
   animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
 }
 
-/* Route open is a card flip: the tapped card swings open in 3D while the
-   clip morph grows it out of the card's rect. On home the visible flip is
-   played by the whole-sheet ghost in sheet-drag.js; this stays as the
-   fallback (and the open used by non-sheet morph sources). */
+/* Route open mirrors its exit: the home sheet slides down out (driven by
+   sheet-drag.js) while the detail pushes up from the bottom — same motion
+   pair as the dismiss, reversed. No clip morph on this target. */
 html[data-morph-active="route"] .route-detail {
-  animation: morph-open-flip 420ms cubic-bezier(0.25, 0.8, 0.3, 1) both;
+  animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 /* The floating header beside a morphing journey screen just fades — a
@@ -5253,6 +5251,16 @@ html[data-morph-active="route"] .route-detail {
 html[data-morph-active="journey"] .journey-header:not(.nav-under),
 html[data-morph-active="detail"] .journey-header:not(.nav-under) {
   animation: backdrop-fade 260ms ease-out;
+}
+
+/* While a route-open sheet slide is being reversed (sheet-drag.js adds
+   morph-sheet-return for the ~900ms return window), the spring-back reveal
+   must not restart the sheet at 140px mid-slide — the rAF slide owns the
+   transform. The mode pills move as part of the sheet, so their chip-pop
+   stagger is held off too; the rest of the chrome still springs. */
+body.morph-sheet-return .nearby-sheet,
+body.morph-sheet-return .mode-chip {
+  animation: none !important;
 }
 
 /* After an open morph lands, data-morph-done freezes the page's animation
@@ -5302,90 +5310,6 @@ body.morph-closing .journey-header:not(.nav-under) {
   to {
     clip-path: inset(0px 0px 0px 0px round 0px);
   }
-}
-
-@keyframes morph-open-flip {
-  from {
-    clip-path: inset(
-      var(--morph-from-top, 40vh) var(--morph-from-right, 0px)
-      var(--morph-from-bottom, 40vh) var(--morph-from-left, 0px)
-      round var(--morph-from-radius, 14px)
-    );
-    transform: perspective(1100px) rotateY(-38deg) scale(0.9);
-  }
-
-  to {
-    clip-path: inset(0px 0px 0px 0px round 0px);
-    transform: perspective(1100px) rotateY(0deg) scale(1);
-  }
-}
-
-/* Whole-sheet flip ghost (sheet-drag.js flipRouteCard): a clone of
-   .nearby-sheet on the front, a detail-sheet lookalike on the back. */
-.morph-flip-ghost {
-  position: absolute;
-  z-index: 60;
-  transform-style: preserve-3d;
-  pointer-events: none;
-  will-change: transform;
-}
-
-.morph-flip-ghost .front,
-.morph-flip-ghost .back {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  backface-visibility: hidden;
-  border-radius: 24px 24px 0 0;
-}
-
-.morph-flip-ghost .front {
-  background: #fff;
-}
-
-.morph-flip-ghost .front > .nearby-sheet {
-  z-index: 0;
-  height: 100%;
-}
-
-.morph-flip-ghost .back {
-  transform: rotateY(180deg);
-  background: #fff;
-  box-shadow: 0 -4px 22px rgba(19, 33, 35, 0.12);
-}
-
-.morph-flip-ghost .mini {
-  display: flex;
-  min-height: 88px;
-  margin: 14px 18px 10px;
-  flex-direction: column;
-  justify-content: center;
-  padding: 12px 16px;
-  border-radius: 14px;
-  box-shadow: 0 4px 14px rgba(19, 33, 35, 0.2);
-  color: #fff;
-}
-
-.morph-flip-ghost .mini b {
-  font-size: 22px;
-  line-height: 1.1;
-}
-
-.morph-flip-ghost .mini small {
-  margin-top: 3px;
-  font-size: 12px;
-  opacity: 0.85;
-}
-
-.morph-flip-ghost .lines {
-  padding: 6px 30px;
-}
-
-.morph-flip-ghost .lines i {
-  display: block;
-  height: 1px;
-  margin: 24px 0;
-  background: #e5e5e5;
 }
 
 @keyframes morph-close {

@@ -69,7 +69,11 @@
         (event) => {
             if (
                 event.animationName !== "morph-open" &&
-                event.animationName !== "morph-open-flip"
+                event.animationName !== "morph-open-flip" &&
+                !(
+                    event.animationName === "screen-push-in" &&
+                    event.target.matches?.(".route-detail")
+                )
             )
                 return;
             const el = event.target;
@@ -91,110 +95,169 @@
         },
         true,
     );
-    // --- Whole-sheet flip ---------------------------------------------------
-    // Tapping a route row flips the entire bottom-sheet card it lives in: the
-    // card slides to the route sheet's resting height while turning over
-    // front-to-back, its back face reading as the route detail sheet, and the
-    // pushed page mounts underneath. rAF-driven so height + rotation move as
-    // ONE spring motion, and so `.morph-under`'s `animation: none !important`
-    // cannot freeze it (it only kills CSS animations).
-    window.__hkMorphFlipCancel = () => {
-        const f = window.__hkMorphFlip;
-        window.__hkMorphFlip = null;
-        if (!f) return;
-        f.dead = true;
-        f.wrap?.remove();
-        if (f.sheet) f.sheet.style.visibility = "";
+    // --- Sheet slide-out on route open --------------------------------------
+    // Tapping a route row dismisses the home bottom sheet downward — the same
+    // direction the route sheet exits — while the pushed page slides up over
+    // it, so open and close read as the same swap in reverse. rAF-driven so
+    // `.morph-under`'s `animation/transition: none !important` can't freeze
+    // it.
+    //
+    // On close the sheet stays parked below until the closing page has fully
+    // cleared the sheet region, then the whole sheet slides up — showing the
+    // card underneath mid-exit read as "card already there, then a pop".
+    // handle_navigation_back calls this twice on an animated exit landing on
+    // a home-family screen: "hold" while the exit plays (keep the live sheet
+    // parked below), then the bare call after the flip releases the slide-up.
+    // Non-morph paths (immediate flip, a tap that led nowhere) call it bare
+    // once and slide up right away.
+    //
+    // The home overlay unmounts ~450ms after the push (keep_home_under), so
+    // the parked element is usually detached by the time Back runs: both
+    // phases re-anchor to the `.nearby-sheet` the overlay remounts, which may
+    // land a few frames after each call. The spring-back reveal is suppressed
+    // on the sheet while the slide owns its transform.
+    const liveSheet = (f) =>
+        f.sheet && f.sheet.isConnected
+            ? f.sheet
+            : document.querySelector(".nearby-sheet");
+    // The mode pills sit on the sheet's top edge — they belong to it, so
+    // every park/slide moves them as one piece.
+    const liveParts = (f) => {
+        const parts = [];
+        const sheet = liveSheet(f);
+        if (sheet) {
+            parts.push(sheet);
+            f.sheet = sheet;
+        }
+        const chips =
+            f.chips && f.chips.isConnected
+                ? f.chips
+                : document.querySelector(".mode-chips");
+        if (chips) {
+            parts.push(chips);
+            f.chips = chips;
+        }
+        return parts;
     };
-    const springCurve = (t) => 1 - Math.exp(-6.2 * t) * Math.cos(8.5 * t);
-    const flipRouteCard = (src) => {
+    const moveParts = (f, off) => {
+        for (const el of liveParts(f)) {
+            el.style.visibility = "";
+            el.style.transform = `translateY(${off}px)`;
+        }
+    };
+    window.__hkMorphFlipCancel = (mode) => {
+        const f = window.__hkMorphFlip;
+        if (mode === "hold") {
+            // Keep every remount of the sheet parked below the viewport while
+            // the closing page owns the region — the flip's follow-up call
+            // releases the slide-up. This arms for ANY home-family landing
+            // (station/journey returns show the same bare-region-then-rise),
+            // not just route morphs: without a parked record the offset is
+            // measured off the live sheet. Safety: release on its own after
+            // ~1.5s.
+            const rec =
+                f || (window.__hkMorphFlip = { sheet: null, offset: 0 });
+            rec.holding = true;
+            const t0 = performance.now();
+            const park = (now) => {
+                if (!rec.holding) return;
+                const sheet = liveSheet(rec);
+                if (sheet) {
+                    if (!rec.offset) {
+                        rec.offset =
+                            sheet.getBoundingClientRect().height + 32;
+                    }
+                    moveParts(rec, rec.offset);
+                }
+                if (now - t0 < 1500) {
+                    requestAnimationFrame(park);
+                } else {
+                    window.__hkMorphFlipCancel();
+                }
+            };
+            requestAnimationFrame(park);
+            return;
+        }
+        if (!f) return;
+        const from = f.offset || 0;
+        if (from <= 0) {
+            window.__hkMorphFlip = null;
+            f.dead = true;
+            f.holding = false;
+            for (const el of [f.sheet, f.chips]) {
+                if (el) {
+                    el.style.visibility = "";
+                    el.style.transform = "";
+                }
+            }
+            return;
+        }
+        window.__hkMorphFlip = null;
+        f.dead = true;
+        f.holding = false;
+        // The flip's spring-back reveal would restart the remounted sheet at
+        // 140px mid-return — hold it off while this return runs. The ticket
+        // keeps an earlier return's timeout from clearing a later return's
+        // suppression when two returns land inside one window.
+        const ticket = (window.__hkMorphSheetReturnN =
+            (window.__hkMorphSheetReturnN || 0) + 1);
+        document.body.classList.add("morph-sheet-return");
+        setTimeout(() => {
+            if (window.__hkMorphSheetReturnN === ticket) {
+                document.body.classList.remove("morph-sheet-return");
+            }
+        }, 900);
+        const t0 = performance.now();
+        const DUR = 300;
+        const ease = (t) => 1 - Math.pow(1 - t, 3);
+        const back = (now) => {
+            const sheet = liveSheet(f);
+            if (!sheet) {
+                // The returning Home hasn't remounted yet — keep looking a
+                // beat, then let it land on its own rather than strand it.
+                if (now - t0 < 800) requestAnimationFrame(back);
+                return;
+            }
+            f.sheet = sheet;
+            const t = Math.min(1, (now - t0) / DUR);
+            const off = from * (1 - ease(t));
+            moveParts(f, off);
+            if (t < 1) {
+                requestAnimationFrame(back);
+            } else {
+                for (const el of [f.sheet, f.chips]) {
+                    if (el) el.style.transform = "";
+                }
+            }
+        };
+        requestAnimationFrame(back);
+    };
+    const slideRouteSheetOut = (src) => {
         window.__hkMorphFlipCancel();
         if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
         const sheet = src.closest(".nearby-sheet");
         if (!sheet) return; // non-sheet morph sources: page morph alone
         const rec = window.__hkMorphPending;
-        const shell = document.querySelector(".app-shell") || document.body;
-        const sr = shell.getBoundingClientRect();
-        const r0 = sheet.getBoundingClientRect();
-
-        // Sample the tapped row's colour and labels so the back face reads as
-        // that route's detail sheet.
-        const numEl =
-            src.querySelector(".nearby-route-number") ||
-            src.querySelector(".nearby-line-pill");
-        const colour = numEl ? getComputedStyle(numEl).color : "#888";
-        const label = numEl?.textContent?.trim() || "";
-        const dest =
-            src.querySelector(".nearby-destination-text")?.textContent?.trim() ||
-            "";
-
-        const wrap = document.createElement("div");
-        wrap.className = "morph-flip-ghost";
-        const x0 = r0.left - sr.left;
-        const y0 = r0.top - sr.top;
-        wrap.style.cssText = `left:${x0}px;top:${y0}px;width:${r0.width}px;height:${r0.height}px;`;
-        const front = document.createElement("div");
-        front.className = "front";
-        const frontClone = sheet.cloneNode(true);
-        // Inside the ghost the sheet's --home-sheet-top anchor doesn't apply —
-        // it must sit flush at the face's top edge.
-        frontClone.style.top = "0";
-        front.appendChild(frontClone);
-        const back = document.createElement("div");
-        back.className = "back";
-        const mini = document.createElement("div");
-        mini.className = "mini";
-        mini.style.background = colour;
-        const b = document.createElement("b");
-        b.textContent = label;
-        const sm = document.createElement("small");
-        sm.textContent = dest;
-        mini.append(b, sm);
-        const lines = document.createElement("div");
-        lines.className = "lines";
-        for (let i = 0; i < 4; i++) lines.appendChild(document.createElement("i"));
-        back.append(mini, lines);
-        wrap.append(front, back);
-        shell.appendChild(wrap);
-        sheet.style.visibility = "hidden";
-
-        const f = { sheet, wrap, dead: false };
+        const distance = sheet.getBoundingClientRect().height + 32;
+        const f = { sheet, dead: false, offset: 0 };
         window.__hkMorphFlip = f;
-        // The route sheet rests at top: calc(100vh - --route-sheet-compact),
-        // compact = 43vh — the card slides to that height, not fullscreen.
-        const ty = sr.height * 0.57;
         const t0 = performance.now();
-        const DUR = 660;
+        const DUR = 320;
+        const ease = (t) => 1 - Math.pow(1 - t, 3);
         const step = (now) => {
             if (f.dead) return;
             const t = Math.min(1, (now - t0) / DUR);
-            const p = springCurve(t);
-            wrap.style.left = x0 * (1 - p) + "px";
-            wrap.style.top = y0 + (ty - y0) * p + "px";
-            wrap.style.width = r0.width + (sr.width - r0.width) * p + "px";
-            wrap.style.height =
-                r0.height + (sr.height - ty - r0.height) * p + "px";
-            wrap.style.transform = `perspective(1200px) rotateY(${-180 * p}deg)`;
+            f.offset = distance * ease(t);
+            moveParts(f, f.offset);
             if (t < 1) {
                 requestAnimationFrame(step);
                 return;
             }
-            // Drop the ghost only once the pushed page has actually mounted —
-            // removing it early would flash the hidden sheet's slot.
-            const dropWhenReady = () => {
-                if (f.dead) return;
-                if (document.querySelector(".route-detail")) {
-                    requestAnimationFrame(() => requestAnimationFrame(drop));
-                } else {
-                    setTimeout(dropWhenReady, 60);
-                }
-            };
-            const drop = () => {
-                if (!f.dead) wrap.remove();
-            };
-            dropWhenReady();
+            // Park it just off-screen under the pushed page; cancel slides it
+            // back up from here rather than popping it into view.
+            sheet.style.visibility = "hidden";
             // A tap that led nowhere (record never promoted): put the sheet
-            // back instead of leaving it hidden behind a finished ghost.
+            // back instead of leaving it missing under the home page.
             setTimeout(() => {
                 if (
                     window.__hkMorphFlip === f &&
@@ -202,7 +265,7 @@
                 ) {
                     window.__hkMorphFlipCancel();
                 }
-            }, 450);
+            }, 400);
         };
         requestAnimationFrame(step);
     };
@@ -221,7 +284,7 @@
                 target,
             );
             if (target === "route") {
-                flipRouteCard(src);
+                slideRouteSheetOut(src);
             }
         },
         true,

@@ -2792,18 +2792,21 @@ fn handle_navigation_back(
                 _ => "",
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
+            let home_landing = is_home_family(&peek_next);
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
 document.documentElement.dataset.morphDone = "";
 const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
 if (m) delete window.__hkMorphStack[{leaving_depth}];
+// Landing on home: the sheet region must stay empty while the closing page
+// owns it — park the sheet for the whole exit; the flip's follow-up call
+// releases the slide-up. Holds for every home landing (route, station,
+// journey and friends), with or without a parked record.
+window.__hkMorphFlipCancel && window.__hkMorphFlipCancel({home_landing} ? "hold" : undefined);
 if (m && m.target === "{morph_target}") {{
     const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
     const rect = src ? src.getBoundingClientRect() : m;
     window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, m.height <= 44 ? m.height / 2 : 14);
-    // The sheet stayed hidden under its flip ghost while the page was
-    // open — restore it now, the closing page covers the swap back.
-    window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();
     document.body.classList.add("morph-closing");
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
@@ -2821,7 +2824,10 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                     .map(|event| event.kind == "wait")
                     .unwrap_or(false);
                 if wait {
-                    Delay::new(Duration::from_millis(210)).await;
+                    // Outlast the longest marked exit — morph-close is 240ms,
+                    // the slide-down transition 220ms — so the page isn't cut
+                    // before its final frame.
+                    Delay::new(Duration::from_millis(240)).await;
                 }
                 // Pop and flip together — recomputing the landing page so a
                 // second back press during the exit can't strand the stack,
@@ -2872,7 +2878,7 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
         }
         entries.last().cloned().unwrap_or(Screen::Home)
     };
-    // A card still parked edge-on from an earlier tap snaps back.
+    // A sheet still parked below the viewport from an earlier tap slides back.
     document::eval("window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();");
     screen.set(final_next.clone());
     refit_revealed_page(&final_next, &leaving_screen);
