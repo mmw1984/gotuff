@@ -107,25 +107,31 @@
     if (!document.querySelector(".home-page .home-overlay")) return {};
     const bounds = map.getContainer().getBoundingClientRect();
     const height = bounds.height;
+    const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     let top = Math.min(48, height * 0.15);
     let bottom = 0;
+    let left = 0;
     for (const selector of [".search-header", ".mode-chips", ".nearby-sheet"]) {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       if (!rect || rect.height <= 0) {
-        if (selector === ".nearby-sheet") bottom = Math.max(bottom, height * 0.35);
+        if (selector === ".nearby-sheet" && !wide) bottom = Math.max(bottom, height * 0.35);
         continue;
       }
       if (rect.top >= bounds.bottom || rect.bottom <= bounds.top) continue;
-      if (selector !== ".search-header") {
-        bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
-      } else {
+      if (selector === ".search-header") {
         top = Math.max(top, Math.min(bounds.bottom, rect.bottom) - bounds.top);
+      } else if (wide) {
+        // Regular width: the chips/sheet form a leading side column — pad
+        // the left edge so the camera centres in the remaining map area.
+        left = Math.max(left, Math.min(bounds.right, rect.right) - bounds.left);
+      } else {
+        bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
       }
     }
-    if (height - top - bottom < 120) {
+    if (height - top - bottom < 120 || bounds.width - left < 160) {
       return { padding: { top: 0, bottom: 0, left: 0, right: 0 }, retainPadding: false };
     }
-    return { padding: { top, bottom, left: 0, right: 0 }, retainPadding: false };
+    return { padding: { top, bottom, left, right: 0 }, retainPadding: false };
   }
 
   let backTarget = null;
@@ -1526,7 +1532,7 @@
     const bounds = new maplibregl.LngLatBounds();
     coordinates.forEach((coordinate) => bounds.extend(coordinate));
     map.fitBounds(bounds, {
-      padding: { top: 90, right: 48, bottom: routeBottomPadding(), left: 48 },
+      padding: routePadding(),
       maxZoom: 15,
       pitch: 0,
       bearing: 0,
@@ -1535,22 +1541,33 @@
   }
 
   // The route or journey sheet can cover nearly half the screen — a fixed
-  // bottom pad pushes the far end of the line (and any live markers on it)
-  // under the sheet. Pad by the sheet's real height so the whole route
-  // stays visible.
-  function routeBottomPadding() {
+  // pad pushes the far end of the line (and any live markers on it) under
+  // the sheet. Pad by the sheet's real extent so the whole route stays
+  // visible: below the sheet on compact widths, beside it on regular.
+  function routePadding() {
     const sheet =
       document.querySelector(".journey-sheet") ||
       document.querySelector(".route-sheet") ||
       document.querySelector(".amenity-sheet");
     const rect = sheet?.getBoundingClientRect();
-    if (!rect || rect.height <= 0) return 180;
     const mapRect = map.getContainer().getBoundingClientRect();
+    const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+    if (wide) {
+      // Regular width: the sheet is a leading column — pad the left edge.
+      const covered =
+        rect && rect.height > 0
+          ? Math.max(0, Math.min(rect.right, mapRect.right) - Math.max(rect.left, mapRect.left))
+          : 0;
+      return { top: 90, right: 48, bottom: 48, left: Math.min(covered + 36, mapRect.width * 0.6) };
+    }
+    if (!rect || rect.height <= 0) {
+      return { top: 90, right: 48, bottom: 180, left: 48 };
+    }
     const covered = Math.max(
       0,
       mapRect.bottom - Math.max(rect.top, mapRect.top),
     );
-    return Math.min(covered + 36, mapRect.height * 0.6);
+    return { top: 90, right: 48, bottom: Math.min(covered + 36, mapRect.height * 0.6), left: 48 };
   }
 
   // Walking navigation camera: the arrow sits in the lower third, so the

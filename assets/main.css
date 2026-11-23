@@ -5672,3 +5672,192 @@ body.morph-closing .journey-header:not(.nav-under) {
     transition: none;
   }
 }
+
+/* =====================================================================
+   Regular-width size class — iPad, iPhone Duo inner display, Android
+   tablet. Following Apple's Duo/iPad guidance: two size classes
+   (compact outer display / regular inner display), chrome anchored to
+   the leading edge so nothing interactive sits under the centre hinge,
+   and the bottom sheets become a leading side column over the map.
+   Compact widths (phones, Duo outer display) are untouched above.
+   ===================================================================== */
+@media (min-width: 600px) and (min-height: 480px) {
+  :root {
+    --rw-panel-w: min(400px, 46vw);
+    --rw-panel-left: calc(12px + var(--sal, 0px));
+    --rw-panel-edge: calc(12px + var(--sal, 0px) + var(--rw-panel-w));
+    --rw-panel-top: calc(
+      max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 12px
+    );
+    --rw-panel-bottom: calc(
+      max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)) + 12px
+    );
+  }
+
+  /* ---------- Home: the bottom sheet becomes the leading panel ----------
+     fixed (not absolute): any scroll offset the overlay carried over from
+     compact mode can't shift the panel. */
+  .home-overlay {
+    overflow: hidden;
+  }
+
+  .mode-chips {
+    position: fixed;
+    top: var(--rw-panel-top);
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+    max-width: var(--rw-panel-w);
+    padding-inline: 8px;
+  }
+
+  .nearby-sheet {
+    position: fixed;
+    top: calc(var(--rw-panel-top) + var(--home-chip-height) + 22px);
+    right: auto;
+    bottom: var(--rw-panel-bottom);
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+    min-height: 0;
+    height: auto;
+    overflow-y: auto;
+    border-radius: var(--nearby-sheet-radius, 24px);
+    box-shadow: 0 8px 30px rgba(19, 33, 35, 0.16);
+  }
+
+  .nearby-sheet-handle {
+    display: none;
+  }
+
+  .home-actions {
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+  }
+
+  .home-bottom-glass {
+    right: auto;
+    width: calc(var(--rw-panel-left) + var(--rw-panel-w));
+  }
+
+  .home-locate {
+    position: fixed;
+    top: var(--rw-panel-top);
+    right: calc(16px + var(--sar, 0px));
+  }
+
+  .home-map-watermark {
+    position: fixed;
+    top: calc(var(--rw-panel-top) + 4px);
+    left: calc(var(--rw-panel-edge) + 18px);
+  }
+
+  .home-page .map-root .maplibregl-ctrl-top-left {
+    left: calc(var(--rw-panel-edge) + 8px);
+  }
+
+  .nearby-scroll-top {
+    right: calc(18px + var(--sar, 0px));
+  }
+
+  /* ---------- Route detail / journey: sheets in the same column ---------- */
+
+  .route-detail {
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+  }
+
+  .route-detail::after {
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+  }
+
+  .map-tool.close {
+    right: auto;
+    left: calc(var(--rw-panel-edge) - 54px);
+  }
+
+  .route-map-label {
+    left: calc(var(--rw-panel-edge) + 16px);
+  }
+
+  .journey-screen {
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+  }
+
+  .journey-header {
+    right: auto;
+    left: calc(var(--rw-panel-left) + 4px);
+    width: calc(var(--rw-panel-w) - 8px);
+  }
+
+  /* ---------- Search: same leading column, morph keeps working ----------
+     the --search-from-* vars are measured from the pill's live rect, so
+     the pill→bubble morph adapts to the panel geometry by itself. */
+  .search-screen {
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+  }
+
+  /* ---------- Station / favourites sheets: floating leading panel ---------- */
+
+  .sheet-backdrop {
+    align-items: flex-start;
+    justify-content: flex-start;
+    padding: var(--rw-panel-top) 12px var(--rw-panel-bottom)
+      var(--rw-panel-left);
+  }
+
+  .station-sheet,
+  .favourites-sheet {
+    width: var(--rw-panel-w);
+    max-width: var(--rw-panel-w);
+    height: auto;
+    max-height: 100%;
+    border-radius: 24px;
+    box-shadow: 0 12px 40px rgba(18, 32, 34, 0.2);
+  }
+
+  .favourites-sheet {
+    height: 100%;
+  }
+
+  /* ---------- Amenities (toilets / water points) ---------- */
+
+  .amenity-topbar {
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+  }
+
+  .amenity-sheet {
+    right: auto;
+    left: var(--rw-panel-left);
+    width: var(--rw-panel-w);
+  }
+
+  /* ---------- Walking navigation ---------- */
+
+  .walk-nav-instruction {
+    right: auto;
+    width: min(460px, calc(100vw - 28px));
+  }
+
+  /* ---------- Destination picker ---------- */
+
+  .pick-bar {
+    max-width: 560px;
+    margin-inline: auto;
+  }
+
+  /* ---------- Onboarding ---------- */
+
+  .onboarding-page {
+    padding-inline: max(28px, calc(50% - 270px));
+  }
+}

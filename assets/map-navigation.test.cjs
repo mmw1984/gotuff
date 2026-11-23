@@ -16,10 +16,10 @@ function harness() {
   };
   let source = readFileSync(`${__dirname}/map.js`, 'utf8');
   source = source.replace('function pointFeature(item)', `window.padding = homePadding;
-    window.routeBottomPadding = routeBottomPadding;
+    window.routePadding = routePadding;
     loaded = true;
     map = {
-      getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600 }) }),
+      getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }) }),
       stop: () => camera.calls.push('stop'),
       setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
       getZoom: () => 15,
@@ -77,13 +77,26 @@ test('route framing clears retained Home padding before single-stop and route fi
 test('route bottom padding follows the journey sheet when present', () => {
   const { window, elements } = harness();
   // No sheet in the DOM: bounded fallback.
-  assert.equal(window.routeBottomPadding(), 180);
+  assert.equal(window.routePadding().bottom, 180);
   // Route sheet keeps the existing behaviour: covered height plus 36px.
   elements['.route-sheet'] = { getBoundingClientRect: () => ({ top: 420, bottom: 600, height: 180 }) };
-  assert.equal(window.routeBottomPadding(), 216);
+  assert.equal(window.routePadding().bottom, 216);
   // A journey sheet wins over the route sheet when both are mounted.
   elements['.journey-sheet'] = { getBoundingClientRect: () => ({ top: 360, bottom: 600, height: 240 }) };
-  assert.equal(window.routeBottomPadding(), 276);
+  assert.equal(window.routePadding().bottom, 276);
+});
+
+test('regular width pads the left edge by the side column instead', () => {
+  const { window, elements } = harness();
+  window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  elements['.route-sheet'] = {
+    getBoundingClientRect: () => ({ left: 12, right: 412, top: 0, bottom: 600, height: 600 }),
+  };
+  const padding = window.routePadding();
+  assert.equal(padding.left, 436);
+  assert.equal(padding.bottom, 48);
+  delete elements['.route-sheet'];
+  assert.equal(window.routePadding().left, 36);
 });
 
 test('missing Home overlays use bounded fallbacks; other screens do not change camera padding', () => {
