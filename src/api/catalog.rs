@@ -195,6 +195,22 @@ pub fn direction_destination(
         .map(|row| row.destination.as_str())
 }
 
+/// English counterpart of [`direction_destination`]; empty when the feed
+/// carries no English name.
+pub fn direction_destination_en(
+    operator: Operator,
+    number: &str,
+    direction: &str,
+) -> Option<&'static str> {
+    routes()
+        .iter()
+        .filter(|row| {
+            row.operator == operator && row.number() == number && row.direction == direction
+        })
+        .min_by_key(|row| (row.service_type() != "1", row.special))
+        .map(|row| row.destination_en.as_str())
+}
+
 pub fn gmb_variants(region: &str, number: &str) -> &'static [gmb::RouteVariant] {
     GMB_VARIANTS
         .get(region)

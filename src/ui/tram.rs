@@ -5,6 +5,7 @@ use futures::future::join_all;
 use futures_timer::Delay;
 
 use crate::api::tram::{self, Departure, Direction, Stop};
+use crate::i18n::{display_name, text, Lang, Text};
 
 use super::app::{darken_hex, format_route_minutes, DirectionArrowIcon, LiveEtaIcon};
 use super::map::{self, MapStop};
@@ -26,7 +27,7 @@ fn not_found(error: &str) -> bool {
 type Predictions = Vec<(Direction, Result<Vec<Departure>, String>)>;
 
 #[component]
-pub(super) fn TramStopSheet(code: String, on_close: EventHandler<()>) -> Element {
+pub(super) fn TramStopSheet(code: String, lang: Lang, on_close: EventHandler<()>) -> Element {
     let mut stops = use_signal(|| None::<Arc<Vec<Stop>>>);
     let mut predictions = use_signal(|| None::<Predictions>);
     let request_code = code.clone();
@@ -68,8 +69,10 @@ pub(super) fn TramStopSheet(code: String, on_close: EventHandler<()>) -> Element
     let station = metadata
         .as_ref()
         .and_then(|stops| stops.iter().find(|stop| mobile_code(&stop.code) == code));
-    let name = station.map(|stop| stop.name_tc.as_str()).unwrap_or(&code);
     let english = station.map(|stop| stop.name_en.as_str()).unwrap_or("");
+    let name = station
+        .map(|stop| display_name(lang, &stop.name_tc, &stop.name_en).into_owned())
+        .unwrap_or_else(|| code.clone());
     rsx! {
         div { class: "sheet-backdrop", onclick: move |_| on_close.call(()),
             section {
@@ -82,48 +85,52 @@ pub(super) fn TramStopSheet(code: String, on_close: EventHandler<()>) -> Element
                             span {
                                 class: "line-badge",
                                 style: "background-color: {TRACK_COLOUR}; background-image: linear-gradient(180deg, {TRACK_COLOUR} 0%, {darken_hex(TRACK_COLOUR)} 100%);",
-                                "電車"
+                                "{text(lang, Text::Tram)}"
                             }
                         }
                         h2 { "{name}" }
-                        p { "{english} · {code}" }
+                        if lang == Lang::En {
+                            p { "{code}" }
+                        } else {
+                            p { "{english} · {code}" }
+                        }
                     }
                     button {
                         class: "sheet-icon close",
-                        aria_label: "關閉",
+                        aria_label: "{text(lang, Text::Close)}",
                         onclick: move |_| on_close.call(()),
                         "×"
                     }
                 }
                 div { class: "mtr-directions",
                     match predictions() {
-                        None => rsx! { div { class: "sheet-message", "載入班次…" } },
+                        None => rsx! { div { class: "sheet-message", "{text(lang, Text::LoadingDepartures)}" } },
                         Some(groups) => rsx! {
                             if groups.iter().all(|(_, result)| matches!(result, Err(error) if not_found(error))) {
-                                div { class: "sheet-message", "暫時未有班次" }
+                                div { class: "sheet-message", "{text(lang, Text::NoDepartures)}" }
                             }
                             for (direction, result) in groups {
                                 if !matches!(&result, Err(error) if not_found(error)) {
                                     section { class: "mtr-direction",
                                         h3 {
                                             DirectionArrowIcon { up: direction == Direction::Eastbound }
-                                            if direction == Direction::Eastbound { "往東" } else { "往西" }
+                                            if direction == Direction::Eastbound { "{text(lang, Text::Eastbound)}" } else { "{text(lang, Text::Westbound)}" }
                                         }
                                         match result {
                                             Ok(rows) => rsx! {
-                                                if rows.is_empty() { div { class: "sheet-message", "暫時未有班次" } }
+                                                if rows.is_empty() { div { class: "sheet-message", "{text(lang, Text::NoDepartures)}" } }
                                                 for row in rows.iter().take(3) {
                                                     div {
                                                         class: "train-card",
                                                         style: "--line-color: {TRACK_COLOUR};",
                                                         div { class: "train-icon", DirectionArrowIcon { up: direction == Direction::Eastbound } }
                                                         div { class: "train-name",
-                                                            "{row.destination_tc}"
-                                                            if row.scheduled { small { "預定班次" } }
+                                                            "{display_name(lang, &row.destination_tc, &row.destination_en)}"
+                                                            if row.scheduled { small { "{text(lang, Text::ScheduledDeparture)}" } }
                                                         }
                                                         div { class: "train-eta",
                                                             strong { "{format_route_minutes(row.minutes_until)}" }
-                                                            span { "分鐘" }
+                                                            span { "{text(lang, Text::MinutesUnit)}" }
                                                             if !row.scheduled { LiveEtaIcon {} }
                                                         }
                                                     }

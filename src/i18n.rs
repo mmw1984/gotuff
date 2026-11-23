@@ -2,6 +2,8 @@
 
 #![allow(dead_code, reason = "the UI will adopt this API in a follow-up")]
 
+use std::borrow::Cow;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     #[default]
@@ -139,16 +141,101 @@ translations! {
     OnboardingDisclaimerTitle => "免責聲明", "Disclaimer";
     OnboardingDisclaimerBody => "班次時間由營辦商提供，僅供參考，實際到站時間可能有誤差。", "Arrival times are provided by transport operators and are for reference only. Actual arrival times may vary.";
     OnboardingStart => "開始使用", "Start using";
+
+    HomeMark => "港", "HK";
+    BrandShort => "港行", "HK Transit";
+    Locate => "定位", "Locate";
+    Metro => "地鐵", "MTR";
+    GreenVan => "綠van", "GMB";
+    Tram => "電車", "Tram";
+    TramEastTerminus => "筲箕灣", "Shau Kei Wan";
+    TramWestTerminus => "堅尼地城", "Kennedy Town";
+    TramEndpoints => "堅尼地城 ⇔ 筲箕灣", "Kennedy Town ⇔ Shau Kei Wan";
+    Toilets => "廁所", "Toilets";
+    WaterPoints => "水機", "Water";
+    NoNearbyDepartures => "附近暫時未有班次", "No departures nearby";
+    BackToTop => "返回頂部", "Back to top";
+    FavouriteAction => "收藏", "Favourite";
+    SaveThisStop => "收藏此站", "Save this stop";
+    SaveStation => "收藏車站", "Save station";
+    Home => "屋企", "Home";
+    Work => "公司", "Work";
+    QuickPlaceGo => "撳去", "Go";
+    SetToCurrentLocation => "以當前位置設定", "Set to current location";
+    SplashAnimationSetting => "開場動畫設定", "Splash animation setting";
+    PickDestination => "選擇目的地", "Choose destination";
+    Nearby => "鄰近", "Nearby";
+    AimMapCentre => "對準地圖中心揀位置", "Aim the map centre at the place";
+    MapPickedLocation => "地圖所選位置", "Map-picked location";
+    MoveMapToPin => "移動地圖，將圖釘對準目的地", "Move the map so the pin sits on the destination";
+    PlanRoute => "規劃路線", "Plan route";
+    PlanRouteHere => "規劃去呢度嘅路線", "Plan a route here";
+    SearchRoutesOrPlaces => "揾路線或者地方…", "Search routes or places…";
+    PickDestinationOnMap => "從地圖中選擇目的地", "Choose destination on the map";
+    PickDestinationOnMapHint => "在地圖上揀選你想去嘅地方", "Pick where you want to go on the map";
+    ShowMoreRoutes => "顯示更多路線", "Show more routes";
+    UseKeyboard => "使用鍵盤", "Use keyboard";
+    Delete => "刪除", "Delete";
+    LoadFailedRetry => "載入失敗・點擊重試", "Couldn't load · tap to retry";
+    LoadingRoute => "載入路線…", "Loading route…";
+    NoRouteStops => "暫時未有路線站點", "No stops found for this route";
+    Relocate => "重新定位", "Re-centre";
+    AutoSource => "自動", "Auto";
+    PickBoardingStop => "選擇上車站", "Choose a boarding stop";
+    OppositeDirection => "對頭線", "Opposite direction";
+    HongKong => "香港", "Hong Kong";
+    Upbound => "上行", "Up";
+    Downbound => "下行", "Down";
+    LoadingDepartures => "載入班次…", "Loading departures…";
+    Origin => "起點", "Origin";
+    Destination => "目的地", "Destination";
+    EndPoint => "終點", "Terminus";
+    CurrentLocation => "現時位置", "Current location";
+    RouteOptions => "路線選擇", "Route options";
+    PlanningRoute => "規劃緊路線…", "Planning route…";
+    NoTransitRoute => "搵唔到公共交通路線", "No transit route found";
+    MoveDestinationCloser => "試下將目的地移近啲車站", "Try moving the destination closer to stops";
+    Walk => "步行", "Walk";
+    Direct => "一程過", "Direct";
+    Collapse => "收合", "Collapse";
+    RouteDetails => "路線詳情", "Route details";
+    WalkEstimateNote => "步行路線暫未提供，地圖虛線只作估算", "Walking route unavailable — the dashed line is an estimate";
+    StartWalkNav => "開始步行導航", "Start walking navigation";
+    AlsoAvailable => "同段可搭：", "Also available:";
+    Arrived => "已到達", "Arrived";
+    OffRoute => "已偏離步行路線", "Off the walking route";
+    Replanning => "重新規劃緊…", "Replanning…";
+    ReplanHint => "撳「重新規劃」由現時位置再算一次", "Tap Replan to recalculate from where you are";
+    Replan => "重新規劃", "Replan";
+    NoLocationPermission => "未獲定位權限", "Location permission needed";
+    GrantLocationHint => "開放定位後箭咀才會跟住你行", "Grant location access and the arrow follows you";
+    GpsWeak => "GPS 訊號較弱", "Weak GPS signal";
+    BackToRoute => "回到路線", "Back to route";
+    EndNavigation => "結束導航", "End navigation";
+    MinutesUnit => "分鐘", "min";
+    SearchPromptPrefix => "想", "Where to,";
+    SearchPromptSuffix => "？", "?";
+    NoDepartures => "暫時未有班次", "No departures";
+    ScheduledDeparture => "預定班次", "Scheduled";
+    Eastbound => "往東", "East";
+    Westbound => "往西", "West";
+    ToiletSearchPlaceholder => "搜尋廁所…", "Search toilets…";
+    WaterSearchPlaceholder => "搜尋水機…", "Search water points…";
+    NoMatchingToilets => "搵唔到符合嘅廁所", "No matching toilets";
+    NoMatchingWater => "搵唔到符合嘅水機", "No matching water points";
+    ShowOnMap => "喺地圖顯示", "Show on map";
+    Featured => "精選", "Featured";
+    HongKongMap => "香港地圖", "Hong Kong map";
 }
 
 // Keep whole phrases together so each language can place arguments naturally.
 macro_rules! localized_formats {
-    ($($visibility:vis fn $function:ident($($arg:ident: $ty:ty),+) => $zh:literal, $en:literal;)*) => {
+    ($($visibility:vis fn $function:ident($($arg:ident: $ty:ty),*) => $zh:literal, $en:literal;)*) => {
         $(
-            $visibility fn $function(lang: Lang, $($arg: $ty),+) -> String {
+            $visibility fn $function(lang: Lang, $($arg: $ty),*) -> String {
                 match lang {
-                    Lang::ZhHk => format!($zh, $($arg),+),
-                    Lang::En => format!($en, $($arg),+),
+                    Lang::ZhHk => format!($zh, $($arg),*),
+                    Lang::En => format!($en, $($arg),*),
                 }
             }
         )*
@@ -166,6 +253,7 @@ localized_formats! {
     pub fn line_stations(line: &str) => "{}車站", "{} stations";
     pub fn platform(id: &str) => "月台 {}", "Platform {}";
     pub fn light_rail_live_arrivals(station: &str) => "{} · 輕鐵實時班次", "{} · Live Light Rail arrivals";
+    pub fn walk_towards(label: &str) => "沿路線前往 {}", "Follow the route to {}";
     pub fn light_rail_destination(route: &str, name: &str) => "{} 往 {}", "{} to {}";
     pub fn favourite_minibus_title(code: &str, stop: &str) => "小巴 {} · {}", "Minibus {} · {}";
     pub fn network_error(detail: &str) => "網絡連線失敗：{}", "Network connection failed: {}";
@@ -176,6 +264,36 @@ localized_formats! {
     fn distance_metres(metres: u32) => "{} 米", "{} m";
     fn distance_kilometres(kilometres: f64) => "{:.1} 公里", "{:.1} km";
     fn favourite_stops_count(count: usize) => "{} 個車站", "{} stops";
+
+    pub fn live_source_label(source: &str) => "自動·{}", "Auto·{}";
+    pub fn clear_place(label: &str) => "清除{}", "Clear {}";
+    pub fn gmb_alternative(description: &str, destination: &str) => "{} · 往{}", "{} · to {}";
+    pub fn show_more_hidden(count: usize) => "顯示更多（{}）", "Show {} more";
+    pub fn transfers(count: usize) => "轉乘 {} 次", "{} transfers";
+    pub fn similar_options(count: usize) => "同類 {} 個選擇", "{} similar options";
+    pub fn walk_minutes(minutes: f64) => "步行 {:.0} 分鐘", "{:.0} min walk";
+    pub fn walk_map_distance(metres: f64) => "{:.0} 米 · 行人路線圖", "{:.0} m · walking map";
+    pub fn in_minutes(minutes: f64) => "{:.0} 分鐘後", "in {:.0} min";
+    pub fn ride_summary(stops: usize, minutes: f64) => "{} 個站 · 車程約 {:.0} 分鐘", "{} stops · about {:.0} min ride";
+    pub fn departures_label(list: &str) => "班次：{}", "Departures: {}";
+    pub fn step_progress(index: usize, total: usize) => "步驟 {} · 共 {} 步", "Step {} of {}";
+    pub fn then_step(next: &str) => "然後 {}", "Then {}";
+    pub fn arrive_at(eta: &str) => "{} 到達", "arrive {}";
+    pub fn distance_left(distance: &str) => "剩 {}", "{} left";
+    pub fn updated_at(timestamp: &str) => "更新：{}", "Updated: {}";
+    pub fn waiting_minutes(minutes: &str) => "~{} 分鐘", "~{} min";
+    pub fn washbasins(count: usize) => "洗手盆×{}", "Basins ×{}";
+    pub fn cubicles(count: usize) => "廁格×{}", "Cubicles ×{}";
+    pub fn urinals(count: usize) => "尿兜×{}", "Urinals ×{}";
+    pub fn amenity_locations(groups: usize, items: usize) => "{} 個地點 · {} 間廁所", "{} locations · {} toilets";
+    pub fn water_points(count: usize) => "{} 個水機", "{} water points";
+    pub fn rating_overall(overall: &str, facilities: &str, comfort: &str, cleanliness: &str) => "整體 {} · 設施 {} · 舒適 {} · 乾淨 {}", "Overall {} · Facilities {} · Comfort {} · Cleanliness {}";
+    pub fn rating_detail(facilities: &str, comfort: &str, cleanliness: &str) => "設施 {} · 舒適 {} · 乾淨 {}", "Facilities {} · Comfort {} · Cleanliness {}";
+    pub fn toilet_buddy_credit() => "資料來源：ToiletBuddy 廁寶", "Source: ToiletBuddy";
+    pub fn water_for_free_credit() => "資料來源：撲水 Water for Free", "Source: Water for Free";
+    pub fn pending_verification() => "待核實 Pending", "Pending";
+    pub fn favourite_mtr_title(name: &str) => "港鐵 · {}", "MTR · {}";
+    pub fn favourite_lrt_title(name: &str) => "輕鐵 · {}", "Light Rail · {}";
 }
 
 pub fn favourite_stop_count(lang: Lang, count: usize) -> String {
@@ -257,6 +375,92 @@ pub fn name<'a>(lang: Lang, zh: &'a str, en: &'a str) -> &'a str {
         fallback
     } else {
         preferred
+    }
+}
+
+/// English names from the operator feeds arrive in all caps
+/// ("TSIM SHA TSUI BBI - HAIPHONG ROAD"). Render them in title case while
+/// keeping transit acronyms and names already in mixed case untouched.
+pub fn display_en(name: &str) -> Cow<'_, str> {
+    let has_upper = name.bytes().any(|byte| byte.is_ascii_uppercase());
+    let has_lower = name.bytes().any(|byte| byte.is_ascii_lowercase());
+    if !has_upper || has_lower || name.bytes().any(|byte| !byte.is_ascii()) {
+        return Cow::Borrowed(name);
+    }
+    Cow::Owned(title_case(name))
+}
+
+/// Language-aware pick from a `name_tc`/`name_en` field pair, with all-caps
+/// English data rendered in title case for display.
+pub fn display_name<'a>(lang: Lang, zh: &'a str, en: &'a str) -> Cow<'a, str> {
+    display_en(name(lang, zh, en))
+}
+
+/// Tokens that keep their all-caps form in title-cased names.
+const ACRONYMS: &[&str] = &[
+    "AEL", "BBI", "CTB", "DRL", "EAL", "GMB", "HKIA", "HKU", "ISL", "KMB", "KTL", "LRT", "LWB",
+    "MTR", "NLB", "NWFB", "PLB", "POA", "PTI", "SIL", "TKL", "TKO", "TML", "TWL",
+];
+
+/// Connectors left lowercase in the middle of a title-cased name.
+const SMALL_WORDS: &[&str] = &[
+    "A", "AN", "AND", "AT", "DE", "FOR", "IN", "OF", "ON", "THE", "TO", "WITH",
+];
+
+fn title_case(name: &str) -> String {
+    let tokens: Vec<&str> = name.split(' ').filter(|token| !token.is_empty()).collect();
+    let last = tokens.len().saturating_sub(1);
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(index, token)| {
+            let core = token.trim_matches(|c: char| !c.is_alphanumeric());
+            if ACRONYMS.contains(&core) {
+                return (*token).to_owned();
+            }
+            if SMALL_WORDS.contains(&core) && index > 0 && index < last {
+                return token.to_lowercase();
+            }
+            let mut out = String::with_capacity(token.len());
+            let chars: Vec<char> = token.chars().collect();
+            let mut cap_next = true;
+            for (i, c) in chars.iter().enumerate() {
+                if !c.is_alphanumeric() {
+                    out.push(*c);
+                    // An apostrophe with one trailing letter is a possessive
+                    // ("KING'S" -> "King's"); with more it's a name join
+                    // ("D'AGUILAR" -> "D'Aguilar").
+                    cap_next = *c != '\''
+                        || (chars.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic())
+                            && chars.get(i + 2).is_some_and(|n| n.is_ascii_alphabetic()));
+                    continue;
+                }
+                if cap_next {
+                    out.extend(c.to_uppercase());
+                } else {
+                    out.extend(c.to_lowercase());
+                }
+                cap_next = false;
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The animated search prompt's flipping word pair ("想去邊度/搭咩車？").
+pub fn search_words(lang: Lang) -> [&'static str; 2] {
+    match lang {
+        Lang::ZhHk => ["去邊度", "搭咩車"],
+        Lang::En => ["Where to", "Which bus"],
+    }
+}
+
+/// The weekday initials used by amenity opening-hour tables, Monday-last.
+pub fn weekday_initials(lang: Lang) -> [&'static str; 7] {
+    match lang {
+        Lang::ZhHk => ["日", "一", "二", "三", "四", "五", "六"],
+        Lang::En => ["Su", "M", "Tu", "W", "Th", "F", "Sa"],
     }
 }
 

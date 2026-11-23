@@ -49,6 +49,8 @@ pub struct Eta {
     #[serde(default)]
     pub dest_tc: Option<String>,
     #[serde(default)]
+    pub dest_en: Option<String>,
+    #[serde(default)]
     pub dir: Option<String>,
 }
 

@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use crate::api::amenities::{self, Fountain, Toilet, ToiletGroup};
 use crate::api::shape::haversine_m;
 use crate::haptics::{haptic, Haptic};
-use crate::i18n::{self, Lang};
+use crate::i18n::{self, text, Lang, Text};
 
 use super::app::{AssetMaskIcon, BackIcon};
 use super::map::{self, MapPin};
@@ -31,17 +31,17 @@ pub enum AmenityKind {
 }
 
 impl AmenityKind {
-    fn placeholder(self) -> &'static str {
+    fn placeholder(self, lang: Lang) -> &'static str {
         match self {
-            Self::Toilet => "搜尋廁所…",
-            Self::Water => "搜尋水機…",
+            Self::Toilet => text(lang, Text::ToiletSearchPlaceholder),
+            Self::Water => text(lang, Text::WaterSearchPlaceholder),
         }
     }
 
-    fn source_label(self) -> &'static str {
+    fn source_label(self, lang: Lang) -> String {
         match self {
-            Self::Toilet => "資料來源：ToiletBuddy 廁寶",
-            Self::Water => "資料來源：撲水 Water for Free",
+            Self::Toilet => i18n::toilet_buddy_credit(lang),
+            Self::Water => i18n::water_for_free_credit(lang),
         }
     }
 }
@@ -231,7 +231,9 @@ pub fn AmenityScreen(
         let _ = retry_tick();
         spawn(async move {
             let fetched = match kind {
-                AmenityKind::Toilet => amenities::toilet_groups(location).await.map(AmenityData::Toilets),
+                AmenityKind::Toilet => amenities::toilet_groups(location)
+                    .await
+                    .map(AmenityData::Toilets),
                 AmenityKind::Water => amenities::fountains().await.map(AmenityData::Water),
             };
             data.set(Some(fetched));
@@ -325,7 +327,7 @@ pub fn AmenityScreen(
             div { class: "amenity-topbar",
                 button {
                     class: "round-action amenity-back",
-                    aria_label: "返回",
+                    aria_label: "{text(lang, Text::Back)}",
                     onclick: move |_| on_close.call(()),
                     BackIcon {}
                 }
@@ -333,7 +335,7 @@ pub fn AmenityScreen(
                     span { class: "amenity-title-icon", {kind_glyph(kind)} }
                     input {
                         value: "{query}",
-                        placeholder: "{kind.placeholder()}",
+                        placeholder: "{kind.placeholder(lang)}",
                         oninput: move |event| {
                             shown.set(PAGE_SIZE);
                             query.set(event.value());
@@ -344,12 +346,12 @@ pub fn AmenityScreen(
             div { class: "amenity-sheet",
                 div { class: "nearby-sheet-handle" }
                 div { class: "amenity-meta",
-                    span { "{kind.source_label()}" }
+                    span { "{kind.source_label(lang)}" }
                     if total_groups > 0 {
                         span { class: "amenity-count",
                             match kind {
-                                AmenityKind::Toilet => format!("{total_groups} 個地點 · {total_items} 間廁所"),
-                                AmenityKind::Water => format!("{total_items} 個水機"),
+                                AmenityKind::Toilet => i18n::amenity_locations(lang, total_groups, total_items),
+                                AmenityKind::Water => i18n::water_points(lang, total_items),
                             }
                         }
                     }
@@ -357,7 +359,7 @@ pub fn AmenityScreen(
                 div { class: "amenity-results",
                 match fetched.as_ref() {
                     None => rsx! {
-                        div { class: "search-loading", "載入中…" }
+                        div { class: "search-loading", "{text(lang, Text::Loading)}" }
                     },
                     Some(Err(error)) => rsx! {
                         div { class: "empty-results",
@@ -370,13 +372,13 @@ pub fn AmenityScreen(
                                     data.set(None);
                                     retry_tick.set(retry_tick() + 1);
                                 },
-                                "再試一次"
+                                "{text(lang, Text::Retry)}"
                             }
                         }
                     },
                     Some(Ok(AmenityData::Toilets(groups))) => rsx! {
                         if visible.is_empty() {
-                            div { class: "empty-results", "搵唔到符合嘅廁所" }
+                            div { class: "empty-results", "{text(lang, Text::NoMatchingToilets)}" }
                         }
                         for i in visible {
                             {
@@ -405,7 +407,7 @@ pub fn AmenityScreen(
                     },
                     Some(Ok(AmenityData::Water(fountains))) => rsx! {
                         if visible.is_empty() {
-                            div { class: "empty-results", "搵唔到符合嘅水機" }
+                            div { class: "empty-results", "{text(lang, Text::NoMatchingWater)}" }
                         }
                         for i in visible {
                             {
@@ -437,7 +439,7 @@ pub fn AmenityScreen(
                     button {
                         class: "amenity-more",
                         onclick: move |_| shown.set(shown() + PAGE_SIZE),
-                        "顯示更多（{rows.len() - shown()}）"
+                        "{i18n::show_more_hidden(lang, rows.len() - shown())}"
                     }
                 }
                 }
@@ -566,18 +568,14 @@ fn ToiletGroupRow(
                             }
                         }
                         FieldRow { label: "評分 Rating", value: (
-                            format!("整體 {overall} · 設施 {fac} · 舒適 {com} · 乾淨 {cln}",
-                                overall = star(group.rating),
-                                fac = star(group.facilities_rating),
-                                com = star(group.comfort_rating),
-                                cln = star(group.cleanliness_rating)),
+                            i18n::rating_overall(lang, &star(group.rating), &star(group.facilities_rating), &star(group.comfort_rating), &star(group.cleanliness_rating)),
                             String::new(),
                         ) }
                     }
                     button {
                         class: "amenity-map-btn",
                         onclick: move |_| on_map.call(()),
-                        "喺地圖顯示"
+                        "{text(lang, Text::ShowOnMap)}"
                     }
                     for toilet in &group.toilets {
                         ToiletCard { toilet: toilet.clone(), lang }
@@ -595,7 +593,7 @@ fn ToiletGroupRow(
                         }
                     }
                     if !group.updated_at.is_empty() {
-                        div { class: "amenity-updated", "更新：{group.updated_at}" }
+                        div { class: "amenity-updated", "{i18n::updated_at(lang, &group.updated_at)}" }
                     }
                 }
             }
@@ -615,13 +613,13 @@ fn ToiletCard(toilet: Toilet, lang: Lang) -> Element {
     };
     let mut counts = Vec::new();
     if toilet.washbasins > 0 {
-        counts.push(format!("洗手盆×{}", toilet.washbasins));
+        counts.push(i18n::washbasins(lang, toilet.washbasins as usize));
     }
     if toilet.cubicles > 0 {
-        counts.push(format!("廁格×{}", toilet.cubicles));
+        counts.push(i18n::cubicles(lang, toilet.cubicles as usize));
     }
     if toilet.urinals > 0 {
-        counts.push(format!("尿兜×{}", toilet.urinals));
+        counts.push(i18n::urinals(lang, toilet.urinals as usize));
     }
     rsx! {
         div { class: "amenity-toilet",
@@ -648,14 +646,14 @@ fn ToiletCard(toilet: Toilet, lang: Lang) -> Element {
                     FieldRow { label: "數量 Counts", value: (counts.join(" · "), String::new()) }
                 }
                 if let Some(mins) = toilet.waiting_time {
-                    FieldRow { label: "等候時間 Waiting", value: (format!("~{mins} 分鐘"), String::new()) }
+                    FieldRow { label: "等候時間 Waiting", value: (i18n::waiting_minutes(lang, &mins.to_string()), String::new()) }
                 }
                 if toilet.rating.facilities > 0.0 || toilet.rating.comfort > 0.0 || toilet.rating.cleanliness > 0.0 {
                     FieldRow { label: "評分 Rating", value: (
-                        format!("設施 {} · 舒適 {} · 乾淨 {}",
-                            star(toilet.rating.facilities),
-                            star(toilet.rating.comfort),
-                            star(toilet.rating.cleanliness)),
+                        i18n::rating_detail(lang,
+                            &star(toilet.rating.facilities),
+                            &star(toilet.rating.comfort),
+                            &star(toilet.rating.cleanliness)),
                         String::new(),
                     ) }
                 }
@@ -715,7 +713,7 @@ fn FountainRow(
         })
         .take(12)
         .collect();
-    let days = ["日", "一", "二", "三", "四", "五", "六"];
+    let days = i18n::weekday_initials(lang);
 
     rsx! {
         div { class: "amenity-item",
@@ -729,7 +727,7 @@ fn FountainRow(
                     span { class: "amenity-name-line",
                         strong { "{name}" }
                         if fountain.featured == "2" {
-                            span { class: "amenity-rating", "精選" }
+                            span { class: "amenity-rating", "{text(lang, Text::Featured)}" }
                         }
                     }
                     span { class: "amenity-sub",
@@ -777,7 +775,7 @@ fn FountainRow(
                             FieldRow { label: "地區 Area", value: (fountain.area.clone(), String::new()) }
                         }
                         if fountain.is_pending == "2" {
-                            FieldRow { label: "狀態 Status", value: ("待核實 Pending".to_owned(), String::new()) }
+                            FieldRow { label: "狀態 Status", value: (i18n::pending_verification(lang), String::new()) }
                         }
                         if !fountain.lat_lng.is_empty() {
                             FieldRow { label: "座標 Coordinates", value: (fountain.lat_lng.clone(), String::new()) }
@@ -796,7 +794,7 @@ fn FountainRow(
                     button {
                         class: "amenity-map-btn",
                         onclick: move |_| on_map.call(()),
-                        "喺地圖顯示"
+                        "{text(lang, Text::ShowOnMap)}"
                     }
                     if !photos.is_empty() {
                         div { class: "amenity-photos",
@@ -811,7 +809,7 @@ fn FountainRow(
                         }
                     }
                     if !fountain.last_update.is_empty() {
-                        div { class: "amenity-updated", "更新：{fountain.last_update}" }
+                        div { class: "amenity-updated", "{i18n::updated_at(lang, &fountain.last_update)}" }
                     }
                 }
             }

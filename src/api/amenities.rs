@@ -17,8 +17,8 @@ const FOUNTAINS_URL: &str = "https://waterforfree.org/app-api/fountains";
 
 // The toiletGroups endpoint returns the 100 venue groups nearest to a
 // queried position, so the cache is keyed on a ~1 km coordinate grid.
-static TOILET_CACHE: LazyLock<Mutex<HashMap<(i64, i64), Vec<ToiletGroup>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+type ToiletGrid = HashMap<(i64, i64), Vec<ToiletGroup>>;
+static TOILET_CACHE: LazyLock<Mutex<ToiletGrid>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static FOUNTAIN_CACHE: LazyLock<Mutex<Option<Vec<Fountain>>>> = LazyLock::new(|| Mutex::new(None));
 
 fn deserialize_flex_f64<'de, D>(deserializer: D) -> Result<f64, D::Error>
@@ -495,10 +495,7 @@ pub async fn toilet_groups(location: Option<(f64, f64)>) -> Result<Vec<ToiletGro
     if merged.is_empty() {
         return Err(first_error.unwrap_or_else(|| "no toilet groups returned".to_string()));
     }
-    TOILET_CACHE
-        .lock()
-        .unwrap()
-        .insert(key, merged.clone());
+    TOILET_CACHE.lock().unwrap().insert(key, merged.clone());
     Ok(merged)
 }
 
@@ -518,8 +515,8 @@ pub async fn fountains() -> Result<Vec<Fountain>, String> {
     let rows: Vec<Fountain> = match serde_json::from_str(&body) {
         Ok(rows) => rows,
         Err(first_error) => {
-            let items: Vec<serde_json::Value> = serde_json::from_str(&body)
-                .map_err(|_| format!("資料格式錯誤：{first_error}"))?;
+            let items: Vec<serde_json::Value> =
+                serde_json::from_str(&body).map_err(|_| format!("資料格式錯誤：{first_error}"))?;
             let total = items.len();
             let rows: Vec<Fountain> = items
                 .into_iter()

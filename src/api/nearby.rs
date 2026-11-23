@@ -52,7 +52,9 @@ pub struct NearbyDeparture {
     pub route: String,
     pub colour: String,
     pub destination: String,
+    pub destination_en: String,
     pub stop_name: String,
+    pub stop_name_en: String,
     pub minutes: Option<i64>,
     /// True when `minutes` came from the timetable pack rather than a live
     /// feed — the card shows it dimmed without the live pulse.
@@ -64,6 +66,7 @@ pub struct NearbyDeparture {
 struct NearbyStop {
     pub stop: String,
     pub name_tc: String,
+    pub name_en: String,
     #[cfg(test)]
     #[serde(deserialize_with = "deserialize_string")]
     pub lat: String,
@@ -79,6 +82,8 @@ struct StopEta {
     #[serde(deserialize_with = "deserialize_string")]
     service_type: String,
     dest_tc: String,
+    #[serde(default)]
+    dest_en: String,
     eta: Option<String>,
 }
 
@@ -230,6 +235,7 @@ impl From<&catalog::Stop> for NearbyStop {
         Self {
             stop: stop.id.clone(),
             name_tc: stop.name_tc.clone(),
+            name_en: stop.name_en.clone(),
             #[cfg(test)]
             lat: stop.lat.to_string(),
             #[cfg(test)]
@@ -250,7 +256,9 @@ fn bus_rows(stop: &NearbyStop, distance_m: f64, etas: Vec<StopEta>) -> Vec<Nearb
             route: eta.route,
             colour: "#e8262a".into(),
             destination: eta.dest_tc,
+            destination_en: eta.dest_en,
             stop_name: stop.name_tc.clone(),
+            stop_name_en: stop.name_en.clone(),
             minutes: minutes_until(eta.eta.as_deref()),
             scheduled: false,
             distance_m,
@@ -337,7 +345,11 @@ fn train_rows(
                     .get(&train.dest)
                     .cloned()
                     .unwrap_or_else(|| train.dest.clone()),
+                destination_en: rail_data::mtr_station(&train.dest)
+                    .map(|station| station.name_en.to_owned())
+                    .unwrap_or_else(|| train.dest.clone()),
                 stop_name: station.chinese.clone(),
+                stop_name_en: station.english.clone(),
                 minutes: train.minutes(),
                 scheduled: false,
                 distance_m,
@@ -392,6 +404,7 @@ struct Service {
     id: String,
     direction: String,
     destination: String,
+    destination_en: String,
     region: String,
 }
 
@@ -413,7 +426,9 @@ fn ctb_rows(
                 route: route.into(),
                 colour: "#e8b500".into(),
                 destination: eta.dest_tc.unwrap_or_default(),
+                destination_en: eta.dest_en.unwrap_or_default(),
                 stop_name: stop.name_tc.clone(),
+                stop_name_en: stop.name_en.clone(),
                 minutes: minutes_until(eta.eta.as_deref()),
                 scheduled: false,
                 distance_m,
@@ -448,7 +463,9 @@ fn gmb_rows(
                 route: service.route.clone(),
                 colour: "#34C759".into(),
                 destination: service.destination.clone(),
+                destination_en: service.destination_en.clone(),
                 stop_name: stop.name_tc.clone(),
+                stop_name_en: stop.name_en.clone(),
                 minutes,
                 scheduled: false,
                 distance_m,
@@ -508,6 +525,7 @@ async fn minibus_departures(
                             id: row.id.clone(),
                             direction: row.direction.clone(),
                             destination: row.destination.clone(),
+                            destination_en: row.destination_en.clone(),
                             region: row.region.clone(),
                         }
                     })
@@ -607,7 +625,9 @@ fn lrt_rows(
                     route: route.route_no,
                     colour: "#d3a809".into(),
                     destination: route.dest_ch,
+                    destination_en: route.dest_en,
                     stop_name: station.chinese.clone(),
+                    stop_name_en: station.english.clone(),
                     minutes: lrt::arrival_minutes(&route.time_ch),
                     scheduled: false,
                     distance_m,
@@ -667,7 +687,17 @@ async fn trams(
     if selected.is_empty() {
         return Ok(Vec::new());
     }
-    type TramResult = Result<(String, tram::Direction, String, f64, Vec<tram::Departure>), String>;
+    type TramResult = Result<
+        (
+            String,
+            tram::Direction,
+            String,
+            String,
+            f64,
+            Vec<tram::Departure>,
+        ),
+        String,
+    >;
     let results: Vec<TramResult> =
         stream::iter(selected.into_iter().flat_map(|(stop, distance)| {
             tram::stop_directions(&stop.code)
@@ -675,9 +705,10 @@ async fn trams(
                 .map(move |direction| {
                     let code = stop.code.clone();
                     let name = stop.name_tc.clone();
+                    let name_en = stop.name_en.clone();
                     async move {
                         let rows = tram::upcoming_departures(&code, *direction).await?;
-                        Ok((code, *direction, name, distance, rows))
+                        Ok((code, *direction, name, name_en, distance, rows))
                     }
                 })
                 .collect::<Vec<_>>()
@@ -687,7 +718,7 @@ async fn trams(
         .await;
     let mut rows = Vec::new();
     for result in results {
-        let Ok((code, direction, name, distance, departures)) = result else {
+        let Ok((code, direction, name, name_en, distance, departures)) = result else {
             continue;
         };
         let Some(next) = departures.iter().min_by_key(|row| row.minutes_until) else {
@@ -701,7 +732,9 @@ async fn trams(
             route: "電車".into(),
             colour: TRAM_COLOUR.into(),
             destination: next.destination_tc.clone(),
+            destination_en: next.destination_en.clone(),
             stop_name: name,
+            stop_name_en: name_en,
             minutes: Some(next.minutes_until.max(0)),
             scheduled: false,
             distance_m: distance,
@@ -782,7 +815,9 @@ pub fn bundled_departures_within(
                     route: route.number().to_owned(),
                     colour: colour.to_owned(),
                     destination: route.destination.clone(),
+                    destination_en: route.destination_en.clone(),
                     stop_name: stop.name_tc.clone(),
+                    stop_name_en: stop.name_en.clone(),
                     minutes,
                     scheduled,
                     distance_m,
@@ -803,13 +838,11 @@ pub fn bundled_departures_within(
                     } else {
                         line.stations.first()
                     };
-                    station.and_then(|code| {
-                        rail_data::mtr_station(code).map(|station| station.name_zh)
-                    })
+                    station.and_then(|code| rail_data::mtr_station(code))
                 })
-                .unwrap_or_else(|| mtr::line_name(line_code))
             };
-            for (direction, destination) in [("UP", terminus(false)), ("DOWN", terminus(true))] {
+            for (direction, terminus_station) in [("UP", terminus(false)), ("DOWN", terminus(true))]
+            {
                 rows.push(NearbyDeparture {
                     kind: DepartureKind::Mtr {
                         line_code: line_code.to_owned(),
@@ -818,8 +851,14 @@ pub fn bundled_departures_within(
                     },
                     route: line_code.to_owned(),
                     colour: mtr::line_colour(line_code).to_owned(),
-                    destination: destination.to_owned(),
+                    destination: terminus_station
+                        .map(|station| station.name_zh.to_owned())
+                        .unwrap_or_else(|| mtr::line_name(line_code).to_owned()),
+                    destination_en: terminus_station
+                        .map(|station| station.name_en.to_owned())
+                        .unwrap_or_else(|| mtr::line_name(line_code).to_owned()),
                     stop_name: station.name_zh.to_owned(),
+                    stop_name_en: station.name_en.to_owned(),
                     minutes: None,
                     scheduled: false,
                     distance_m,
@@ -842,7 +881,9 @@ pub fn bundled_departures_within(
                 route: route.to_owned(),
                 colour: "#d3a809".to_owned(),
                 destination: station.name_zh.to_owned(),
+                destination_en: station.name_en.to_owned(),
                 stop_name: station.name_zh.to_owned(),
+                stop_name_en: station.name_en.to_owned(),
                 minutes: None,
                 scheduled: false,
                 distance_m,
@@ -861,7 +902,9 @@ pub fn bundled_departures_within(
 pub struct NearbyPage {
     pub kinds: Vec<DepartureKind>,
     pub destination: String,
+    pub destination_en: String,
     pub stop_name: String,
+    pub stop_name_en: String,
     pub minutes: Option<i64>,
     /// True while `minutes` still comes from the timetable fallback rather
     /// than a live ETA — rendered dimmed and without the pulse icon.
@@ -878,6 +921,7 @@ pub struct NearbyRow {
     pub colour: String,
     pub joint_colour: Option<String>,
     pub stop_name: String,
+    pub stop_name_en: String,
     pub distance_m: f64,
     pub pages: Vec<NearbyPage>,
 }
@@ -1007,6 +1051,7 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
                 colour: row.colour.clone(),
                 joint_colour: None,
                 stop_name: row.stop_name.clone(),
+                stop_name_en: row.stop_name_en.clone(),
                 distance_m: row.distance_m,
                 pages: Vec::new(),
             });
@@ -1039,16 +1084,44 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
         } else {
             row.destination.clone()
         };
+        let row_destination_en = if row.destination_en.is_empty() {
+            match &row.kind {
+                DepartureKind::Kmb { route, bound, .. } => {
+                    crate::api::catalog::direction_destination_en(
+                        crate::api::catalog::Operator::Kmb,
+                        route,
+                        bound,
+                    )
+                    .unwrap_or_default()
+                    .to_owned()
+                }
+                DepartureKind::Ctb {
+                    route, direction, ..
+                } => crate::api::catalog::direction_destination_en(
+                    crate::api::catalog::Operator::Ctb,
+                    route,
+                    direction,
+                )
+                .unwrap_or_default()
+                .to_owned(),
+                _ => row.destination_en.clone(),
+            }
+        } else {
+            row.destination_en.clone()
+        };
         let entry = &mut out[row_index];
         if row.distance_m < entry.distance_m {
             entry.distance_m = row.distance_m;
             entry.stop_name = row.stop_name.clone();
+            entry.stop_name_en = row.stop_name_en.clone();
         }
         let page_index = *page_keys.entry((row_index, page_key)).or_insert_with(|| {
             entry.pages.push(NearbyPage {
                 kinds: Vec::new(),
                 destination: row_destination.clone(),
+                destination_en: row_destination_en.clone(),
                 stop_name: row.stop_name.clone(),
+                stop_name_en: row.stop_name_en.clone(),
                 minutes: None,
                 scheduled: false,
                 stop: canonical_stop.clone(),
@@ -1066,7 +1139,9 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
             page.stop = canonical_stop;
             page.stop_distance = row.distance_m;
             page.stop_name = row.stop_name.clone();
+            page.stop_name_en = row.stop_name_en.clone();
             page.destination = row_destination.clone();
+            page.destination_en = row.destination_en.clone();
             page.minutes = row.minutes;
             page.scheduled = row.scheduled;
             page.kinds.clear();
@@ -1102,6 +1177,7 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
         };
         if !row_destination.is_empty() && (page.destination.is_empty() || canonical_label) {
             page.destination = row_destination.clone();
+            page.destination_en = row_destination_en.clone();
         }
         if matches!(row.kind, DepartureKind::Kmb { .. }) {
             entry.colour = row.colour.clone();
@@ -1382,6 +1458,7 @@ mod tests {
                         id: variant.route_id.clone(),
                         direction: direction.route_seq,
                         destination: direction.dest_tc,
+                        destination_en: direction.dest_en,
                         region: "HKI".into(),
                     })
             })
@@ -1392,6 +1469,7 @@ mod tests {
         let stop = NearbyStop {
             stop: "20014489".into(),
             name_tc: "山頂廣場".into(),
+            name_en: "The Peak Galleria".into(),
             lat: location.latitude.to_string(),
             lon: location.longitude.to_string(),
         };
@@ -1460,6 +1538,7 @@ mod tests {
             seq: None,
             rmk_tc: None,
             dest_tc: None,
+            dest_en: None,
             dir: None,
         };
         assert!(ctb_rows(stop, 0.0, "1", vec![unknown.clone()]).is_empty());

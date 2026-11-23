@@ -24,6 +24,8 @@ pub struct Route {
     #[serde(default, deserialize_with = "super::deserialize_string")]
     pub dest_ch: String,
     #[serde(default, deserialize_with = "super::deserialize_string")]
+    pub dest_en: String,
+    #[serde(default, deserialize_with = "super::deserialize_string")]
     pub time_ch: String,
     #[serde(default, deserialize_with = "super::deserialize_string")]
     pub train_length: String,

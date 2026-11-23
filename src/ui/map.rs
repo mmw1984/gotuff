@@ -70,7 +70,7 @@ pub struct MapStop {
 }
 
 #[component]
-pub fn MapView(on_event: EventHandler<MapEvent>) -> Element {
+pub fn MapView(on_event: EventHandler<MapEvent>, lang: crate::i18n::Lang) -> Element {
     use_future(move || async move {
         let marker_icons = serde_json::json!({
             "stopDot": asset!("/assets/icons/stop-dot.svg").to_string(),
@@ -171,7 +171,7 @@ pub fn MapView(on_event: EventHandler<MapEvent>) -> Element {
         div {
             id: MAP_ID,
             class: "map-root",
-            aria_label: "香港地圖",
+            aria_label: "{crate::i18n::text(lang, crate::i18n::Text::HongKongMap)}",
         }
     }
 }
