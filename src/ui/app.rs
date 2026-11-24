@@ -5736,30 +5736,7 @@ fn RouteDetail(
                                 match eta_data {
                                     Some(Ok(ref rows)) if rows.iter().any(|eta| eta.minutes.is_some()) => rsx! {
                                         div { class: "wrc-etas",
-                                            if is_tram {
-                                                for (dest, group) in tram_eta_groups(rows) {
-                                                    div {
-                                                        key: "{dest}",
-                                                        class: "wrc-eta wrc-eta-tram",
-                                                        span { class: "wrc-eta-agency", "{dest}" }
-                                                        for eta in group {
-                                                            div { class: "wrc-eta-tram-row",
-                                                                span {
-                                                                    class: "wrc-eta-tram-num",
-                                                                    "{eta.label}"
-                                                                }
-                                                                if !eta.clock.is_empty() {
-                                                                    span { class: "wrc-eta-clock", "{eta.clock}" }
-                                                                }
-                                                                if !eta.live {
-                                                                    span { class: "wrc-eta-tram-sched", "{text(lang, Text::TramScheduled)}" }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                for (index, eta) in rows.iter().filter(|eta| eta.minutes.is_some()).take(3).enumerate() {
+                                            for (index, eta) in rows.iter().filter(|eta| eta.minutes.is_some()).take(3).enumerate() {
                                                 div {
                                                     key: "{index}-{eta.label}-{eta.clock}-{eta.agency.as_deref().unwrap_or(\"\")}",
                                                     class: "wrc-eta",
@@ -5773,7 +5750,8 @@ fn RouteDetail(
                                                     if eta.agency.is_some() || (is_tram && !eta.live) {
                                                         div { class: "wrc-eta-tags",
                                                             if let Some(ref agency) = eta.agency {
-                                                                span { class: "wrc-eta-agency",
+                                                                span {
+                                                                    class: if is_tram { "wrc-eta-agency tram-dest" } else { "wrc-eta-agency" },
                                                                     {match agency.as_str() {
                                                                         "KMB" => text(lang, Text::Kmb),
                                                                         "CTB" => text(lang, Text::Citybus),
@@ -5787,7 +5765,6 @@ fn RouteDetail(
                                                             }
                                                         }
                                                     }
-                                                }
                                                 }
                                             }
                                         }
@@ -6828,11 +6805,9 @@ async fn fetch_route_etas(
         }
         RouteSelection::Tram { direction } => {
             let departures = tram::upcoming_departures(&stop.id, *direction).await?;
-            // The sheet groups departures under each destination, so keep
-            // more than three upstream rows for the groups to draw from.
             Ok(departures
                 .iter()
-                .take(6)
+                .take(3)
                 .map(|departure| {
                     let name = i18n::display_name(
                         lang,
@@ -6859,23 +6834,6 @@ async fn fetch_route_etas(
                 .collect())
         }
     }
-}
-
-/// Tram departures grouped under each destination pill — several trams can
-/// share a terminus, so one cell per destination lists its times instead of
-/// repeating a big label per departure.
-fn tram_eta_groups(rows: &[EtaDisplay]) -> Vec<(String, Vec<EtaDisplay>)> {
-    let mut groups: Vec<(String, Vec<EtaDisplay>)> = Vec::new();
-    for eta in rows.iter().filter(|eta| eta.minutes.is_some()) {
-        let dest = eta.agency.clone().unwrap_or_default();
-        match groups.iter_mut().find(|(d, _)| *d == dest) {
-            Some((_, etas)) if etas.len() < 3 => etas.push(eta.clone()),
-            Some(_) => {}
-            None => groups.push((dest, vec![eta.clone()])),
-        }
-    }
-    groups.truncate(3);
-    groups
 }
 
 /// Big ETA number cell: word labels like 即將開出 get the smaller .text

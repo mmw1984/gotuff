@@ -3186,37 +3186,13 @@ body.nav-exiting .amenity-screen.under-spot {
   opacity: 0.8;
 }
 
-/* Tram ETAs group by destination pill, then one small row per departure —
-   several trams share a terminus, so a full-size label each gets dense. */
-.wrc-eta-tram {
-  gap: 6px;
-}
-
-.wrc-eta-tram .wrc-eta-agency {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.wrc-eta-tram-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 5px;
-}
-
-.wrc-eta-tram-num {
-  font-size: 18px;
-  font-weight: 600;
+/* Tram departures render like rail: one column each, the destination sits
+   in the same agency-tag slot KMB/CTB joint routes use. */
+.wrc-eta-agency.tram-dest {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.wrc-eta-tram-row .wrc-eta-clock {
-  font-size: 12px;
-}
-
-.wrc-eta-tram-sched {
-  font-size: 10px;
-  opacity: 0.65;
 }
 
 .wrc-eta-message {
