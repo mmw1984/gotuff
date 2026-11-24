@@ -3532,7 +3532,10 @@ fn NearbyResultRows(
                                 "linear-gradient(180deg, {colour}, {})",
                                 darken_hex(colour)
                             ),
-                            i18n::mtr_line_name(lang, line_code).to_owned(),
+                            // Compact badge keeps the line code — a full
+                            // name like "Disneyland Resort Line" leaves the
+                            // destination ~23px on a 360px screen.
+                            line_code.to_owned(),
                             "result-number rail",
                             "MTR".to_owned(),
                         )
