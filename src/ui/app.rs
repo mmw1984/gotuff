@@ -377,7 +377,7 @@ enum SearchEntry {
     Bus(BusRoute),
     Gmb(gmb::RouteSummary),
     Rail(RailRoute),
-    Tram,
+    Tram(tram::Direction),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,7 +396,7 @@ impl SearchEntry {
             Self::Bus(route) => &route.route,
             Self::Gmb(route) => &route.route_code,
             Self::Rail(route) => &route.code,
-            Self::Tram => "TRAM",
+            Self::Tram(..) => "TRAM",
         }
     }
 
@@ -407,7 +407,10 @@ impl SearchEntry {
             Self::Gmb(_) => 2,
             Self::Rail(route) if route.light_rail => 4,
             Self::Rail(_) => 3,
-            Self::Tram => 5,
+            Self::Tram(direction) => match direction {
+                tram::Direction::Eastbound => 5,
+                tram::Direction::Westbound => 6,
+            },
         }
     }
 }
@@ -574,7 +577,14 @@ fn search_entries(
         .map(SearchEntry::Bus)
         .chain(minibuses.into_values().map(SearchEntry::Gmb))
         .chain(rail.into_values().map(SearchEntry::Rail))
-        .chain(tram.then_some(SearchEntry::Tram))
+        .chain(if tram {
+            vec![
+                SearchEntry::Tram(tram::Direction::Eastbound),
+                SearchEntry::Tram(tram::Direction::Westbound),
+            ]
+        } else {
+            Vec::new()
+        })
         .collect::<Vec<_>>();
     let entry_rank = |entry: &SearchEntry| match entry {
         SearchEntry::Bus(route) => bus_ranks
@@ -596,7 +606,7 @@ fn search_entries(
             ))
             .copied()
             .unwrap_or(usize::MAX),
-        SearchEntry::Tram => match_rank
+        SearchEntry::Tram(..) => match_rank
             .get(&("TRAM", "TRAM"))
             .copied()
             .unwrap_or(usize::MAX),
@@ -669,7 +679,7 @@ fn viewed_route(entry: &SearchEntry) -> store::ViewedRoute {
             },
             id: route.code.clone(),
         },
-        SearchEntry::Tram => store::ViewedRoute {
+        SearchEntry::Tram(..) => store::ViewedRoute {
             transport: store::TransportFilter::Tram,
             id: "TRAM".to_owned(),
         },
@@ -3926,27 +3936,34 @@ fn SearchScreen(
                                         }
                                     }
                                 }
-                                SearchEntry::Tram => {
+                                SearchEntry::Tram(direction) => {
                                     let key = viewed.id.clone();
+                                    let direction = *direction;
+                                    let (bound_text, terminus_text) = match direction {
+                                        tram::Direction::Eastbound => {
+                                            (text(lang, Text::Eastbound), text(lang, Text::TramEastTerminus))
+                                        }
+                                        tram::Direction::Westbound => {
+                                            (text(lang, Text::Westbound), text(lang, Text::TramWestTerminus))
+                                        }
+                                    };
                                     rsx! {
                                         button {
-                                            key: "tram-{key}",
+                                            key: "tram-{key}-{direction.as_str()}",
                                             class: "route-result",
                                             "data-morph-src": "route",
-                                            "data-morph-key": "search-tram-{key}",
+                                            "data-morph-key": "search-tram-{key}-{direction.as_str()}",
                                             style: "background: linear-gradient(180deg, #00693E, #005E37);",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
                                                 record_route_view(viewed.clone());
-                                                on_open.call(RouteSelection::Tram {
-                                                    direction: tram::Direction::Eastbound,
-                                                });
+                                                on_open.call(RouteSelection::Tram { direction });
                                             },
                                             span { class: "result-number", "{text(lang, Text::Tram)}" }
                                             span { class: "result-detail",
-                                                strong { "{text(lang, Text::Tram)}" }
+                                                strong { "{text(lang, Text::Tram)} · {bound_text}" }
                                                 span { class: "result-direction",
-                                                    "{text(lang, Text::TramEndpoints)}"
+                                                    "{i18n::destination(lang, terminus_text)}"
                                                 }
                                             }
                                         }
