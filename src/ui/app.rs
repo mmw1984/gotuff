@@ -4365,6 +4365,178 @@ struct ArrivalSet {
     segment_secs: Vec<Option<u32>>,
 }
 
+/// Buses and minibuses feed `infer_vehicles` one free-text ETA feed per stop;
+/// rail and trams feed `infer_ranked_vehicles` sorted arrival timestamps —
+/// every rank on a fixed-guideway service is a distinct real vehicle.
+enum InferredSet {
+    Eta(ArrivalSet),
+    Ranked {
+        stops: Vec<(String, Vec<i64>)>,
+        segment_metres: Vec<Option<f64>>,
+        segment_secs: Vec<Option<u32>>,
+    },
+}
+
+/// Contiguous travel paths through a rail line in the selected direction —
+/// one leg for the main line plus one per branch (the branch legs splice
+/// into/out of the main path at their junction so every listed station sits
+/// on a physically connected sequence).
+fn rail_legs(code: &str, direction: u8) -> Vec<Vec<&'static str>> {
+    let Some(line) = rail_data::mtr_line(code) else {
+        return Vec::new();
+    };
+    let reverse = direction == 2;
+    let main: Vec<&'static str> = line.stations.to_vec();
+    let main_t: Vec<&'static str> = if reverse {
+        main.into_iter().rev().collect()
+    } else {
+        main
+    };
+    let main_pos: HashMap<&'static str, usize> = main_t
+        .iter()
+        .enumerate()
+        .map(|(index, code)| (*code, index))
+        .collect();
+    let mut legs = vec![main_t.clone()];
+    for branch in line.branches {
+        let mut branch_t: Vec<&'static str> = branch.stations.to_vec();
+        if reverse {
+            branch_t.reverse();
+        }
+        // The junction is the last station the branch shares with the main
+        // line in travel order.
+        let Some(junction_index) = branch_t
+            .iter()
+            .rposition(|code| main_pos.contains_key(code))
+        else {
+            continue;
+        };
+        let junction = branch_t[junction_index];
+        let main_index = main_pos[junction];
+        let leg: Vec<&'static str> = if junction_index + 1 < branch_t.len() {
+            // Main line reaches the junction, then the branch continues to
+            // its own terminus (e.g. NOP→…→TKO→LHP).
+            main_t[..=main_index]
+                .iter()
+                .chain(&branch_t[junction_index + 1..])
+                .copied()
+                .collect()
+        } else {
+            // The branch feeds the junction, then joins the main line for
+            // the rest of the trip (e.g. LHP→TKO→TIK→…→NOP).
+            branch_t[..junction_index]
+                .iter()
+                .chain(&main_t[main_index..])
+                .copied()
+                .collect()
+        };
+        legs.push(leg);
+    }
+    legs
+}
+
+/// Absolute unix timestamp of an MTR arrival — `time` is local Hong Kong
+/// clock time ("YYYY-MM-DD HH:MM:SS"), always UTC+8.
+fn mtr_arrival_ts(time: &str) -> Option<i64> {
+    chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S")
+        .ok()
+        .and_then(|naive| {
+            naive
+                .and_local_timezone(chrono::FixedOffset::east_opt(8 * 3600)?)
+                .single()
+        })
+        .map(|time| time.timestamp())
+}
+
+async fn mtr_ranked_sets(code: &str, direction: u8, now: i64) -> Vec<InferredSet> {
+    let legs = rail_legs(code, direction);
+    if legs.is_empty() {
+        return Vec::new();
+    }
+    let mut unique: Vec<&'static str> = Vec::new();
+    for station in legs.iter().flatten() {
+        if !unique.contains(station) {
+            unique.push(station);
+        }
+    }
+    // API "UP" runs toward the first down-track station and "DOWN" toward the
+    // last; app direction 1 heads toward the last station, direction 2 the first.
+    let up = direction == 2;
+    let mut arrivals: HashMap<String, Vec<i64>> = HashMap::new();
+    for (station, schedule) in join_all(
+        unique
+            .iter()
+            .map(|station| async move { (station, mtr::schedule(code, station).await) }),
+    )
+    .await
+    {
+        let Ok(schedule) = schedule else {
+            continue;
+        };
+        let trains = if up { &schedule.up } else { &schedule.down };
+        let mut times: Vec<i64> = trains
+            .iter()
+            .filter_map(|train| mtr_arrival_ts(&train.time))
+            .filter(|time| *time >= now - 30)
+            .collect();
+        times.sort_unstable();
+        arrivals.insert(station.to_string(), times);
+    }
+    legs.iter()
+        .map(|leg| {
+            let coords: Vec<Option<(f64, f64)>> = leg
+                .iter()
+                .map(|code| rail_data::mtr_station(code).map(|station| (station.lat, station.lon)))
+                .collect();
+            InferredSet::Ranked {
+                stops: leg
+                    .iter()
+                    .map(|code| {
+                        (
+                            (*code).to_owned(),
+                            arrivals.get(*code).cloned().unwrap_or_default(),
+                        )
+                    })
+                    .collect(),
+                segment_metres: straight_segment_metres(&coords),
+                segment_secs: vec![None; leg.len().saturating_sub(1)],
+            }
+        })
+        .collect()
+}
+
+async fn tram_ranked_set(direction: tram::Direction, stops: &[RouteStop], now: i64) -> InferredSet {
+    let coords: Vec<Option<(f64, f64)>> = stops.iter().map(|stop| stop.lat.zip(stop.lon)).collect();
+    let arrivals = join_all(stops.iter().map(|stop| {
+        let id = stop.id.clone();
+        async move {
+            let departures = tram::upcoming_departures(&id, direction)
+                .await
+                .unwrap_or_default();
+            let mut times: Vec<i64> = departures
+                .iter()
+                .filter_map(|departure| {
+                    departure
+                        .estimated_arrival_time
+                        .as_deref()
+                        .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+                        .map(|time| time.timestamp())
+                        .or(Some(now + departure.minutes_until * 60))
+                })
+                .filter(|time| *time >= now - 30)
+                .collect();
+            times.sort_unstable();
+            (id, times)
+        }
+    }))
+    .await;
+    InferredSet::Ranked {
+        stops: arrivals,
+        segment_metres: straight_segment_metres(&coords),
+        segment_secs: vec![None; stops.len().saturating_sub(1)],
+    }
+}
+
 fn scheduled_segment_secs(
     operator: &str,
     route: &str,
@@ -4387,7 +4559,7 @@ fn straight_segment_metres(coords: &[Option<(f64, f64)>]) -> Vec<Option<f64>> {
         .collect()
 }
 
-async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<ArrivalSet> {
+async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<InferredSet> {
     match route {
         RouteSelection::Bus(bus) => {
             let direction = bus_direction_code(&bus.direction);
@@ -4398,7 +4570,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                 BusCompany::Kmb => "kmb",
                 BusCompany::Ctb => "ctb",
             };
-            let mut sets = vec![ArrivalSet {
+            let mut sets = vec![InferredSet::Eta(ArrivalSet {
                 stops: match bus.company {
                     BusCompany::Kmb => {
                         kmb_stop_arrivals(&bus.route, &bus.service_type, direction, &stop_ids).await
@@ -4413,7 +4585,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                     &bus.service_type,
                     stops.len(),
                 ),
-            }];
+            })];
             if bus.joint {
                 if let Some((other, other_bound)) = joint_counterpart(bus) {
                     let other_operator = if other == "kmb" {
@@ -4438,7 +4610,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                             }
                             _ => ctb_stop_arrivals(&bus.route, other_bound, &partner_ids).await,
                         };
-                        sets.push(ArrivalSet {
+                        sets.push(InferredSet::Eta(ArrivalSet {
                             stops: arrivals,
                             segment_metres: straight_segment_metres(&partner_coords),
                             segment_secs: scheduled_segment_secs(
@@ -4448,7 +4620,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                                 "1",
                                 partner_ids.len(),
                             ),
-                        });
+                        }));
                     }
                 }
             }
@@ -4457,7 +4629,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
         RouteSelection::Gmb { choice, .. } => {
             let coords: Vec<Option<(f64, f64)>> =
                 stops.iter().map(|stop| stop.lat.zip(stop.lon)).collect();
-            vec![ArrivalSet {
+            vec![InferredSet::Eta(ArrivalSet {
                 stops: join_all(stops.iter().map(|stop| {
                     let choice = &choice;
                     async move {
@@ -4478,9 +4650,22 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                     "",
                     stops.len(),
                 ),
-            }]
+            })]
         }
-        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => Vec::new(),
+        RouteSelection::Rail {
+            code,
+            light_rail,
+            direction,
+        } => {
+            if *light_rail {
+                Vec::new()
+            } else {
+                mtr_ranked_sets(code, *direction, chrono::Utc::now().timestamp()).await
+            }
+        }
+        RouteSelection::Tram { direction } => {
+            vec![tram_ranked_set(*direction, stops, chrono::Utc::now().timestamp()).await]
+        }
     }
 }
 
@@ -4911,9 +5096,14 @@ fn RouteDetail(
                 map::set_live_buses("", "", &[], &[], &[])
             }
         }
+        // Light rail has no ranked-ETA inference yet — every other selection
+        // (including metro lines and trams) runs the position loop.
         if matches!(
             selection,
-            RouteSelection::Rail { .. } | RouteSelection::Tram { .. }
+            RouteSelection::Rail {
+                light_rail: true,
+                ..
+            }
         ) {
             return;
         }
@@ -4941,17 +5131,46 @@ fn RouteDetail(
                         .into_iter()
                         .enumerate()
                     {
-                        let inferred = gmb::infer_vehicles(
-                            &set.stops,
-                            now,
-                            previous.get(index).map(Vec::as_slice).unwrap_or(&[]),
-                            &set.segment_metres,
-                            &set.segment_secs,
-                        );
+                        let previous_set = previous.get(index).map(Vec::as_slice).unwrap_or(&[]);
+                        let inferred = match &set {
+                            InferredSet::Eta(set) => gmb::infer_vehicles(
+                                &set.stops,
+                                now,
+                                previous_set,
+                                &set.segment_metres,
+                                &set.segment_secs,
+                            ),
+                            InferredSet::Ranked {
+                                stops,
+                                segment_metres,
+                                segment_secs,
+                            } => gmb::infer_ranked_vehicles(
+                                stops,
+                                now,
+                                previous_set,
+                                segment_metres,
+                                segment_secs,
+                            ),
+                        };
                         vehicles.extend(inferred.iter().cloned());
                         next_previous.push(inferred);
                     }
                     previous = next_previous;
+                    // Rail legs share the trunk: a train on the shared
+                    // section is inferred once per leg — collapse projections
+                    // that name the same stop pair with the same arrival.
+                    vehicles.sort_by(|left, right| {
+                        left.predicted_arrival_at_next_stop
+                            .cmp(&right.predicted_arrival_at_next_stop)
+                    });
+                    vehicles.dedup_by(|left, right| {
+                        left.last_stop_id == right.last_stop_id
+                            && left.next_stop_id == right.next_stop_id
+                            && (left.predicted_arrival_at_next_stop
+                                - right.predicted_arrival_at_next_stop)
+                                .abs()
+                                <= 30
+                    });
                     map::set_gmb_vehicles(&label, live_direction, &stops, &vehicles, &colour);
                     Delay::new(Duration::from_secs(30)).await;
                 }
