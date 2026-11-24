@@ -715,9 +715,8 @@
   // Wheels-style marker: 32px white disc ringed in the operator colour, the
   // route number in the same colour, a pulsing ring, and a conic progress
   // arc for the share of the segment travelled. ETA-inferred and tracked
-  // buses look identical. Rail and tram vehicles swap the text badge for a
-  // front-view vehicle figure — a line code like "KTL" reads as noise next
-  // to route numbers.
+  // buses look identical. Rail and tram vehicles instead drop the whole
+  // badge: a bare front-view vehicle figure sits directly on the track.
   function addLiveMarker(key, agency, coordinates, routeNumber, progress) {
     const estimated = agency === "eta";
     const colour =
@@ -728,14 +727,7 @@
           : (typeof liveConfig === "object" && liveConfig && liveConfig.colour) ||
             "#34C759";
     const element = document.createElement("div");
-    element.className = "live-bus-marker";
-    element.style.setProperty("--live-bus-color", colour);
     element.style.zIndex = "15";
-    const pulse = document.createElement("span");
-    pulse.className = "live-bus-pulse";
-    element.appendChild(pulse);
-    const badge = document.createElement("span");
-    badge.className = "live-bus-badge";
     const vehicleIcon =
       liveConfig?.kind === "tram"
         ? markerIcons.liveTram
@@ -743,13 +735,31 @@
           ? markerIcons.liveTrain
           : null;
     if (vehicleIcon) {
+      element.className = "live-vehicle-icon";
       const image = document.createElement("img");
       image.src = vehicleIcon;
       image.alt = "";
-      image.width = 20;
-      image.height = 20;
-      badge.appendChild(image);
-    } else if (routeNumber) {
+      image.width = 30;
+      image.height = 30;
+      element.appendChild(image);
+      const marker = new maplibregl.Marker({
+        element,
+        anchor: "center",
+        offset: [0, 0],
+      })
+        .setLngLat(coordinates)
+        .addTo(map);
+      liveMarkers.set(key, { marker, element, colour });
+      return;
+    }
+    element.className = "live-bus-marker";
+    element.style.setProperty("--live-bus-color", colour);
+    const pulse = document.createElement("span");
+    pulse.className = "live-bus-pulse";
+    element.appendChild(pulse);
+    const badge = document.createElement("span");
+    badge.className = "live-bus-badge";
+    if (routeNumber) {
       badge.textContent = routeNumber;
       badge.style.fontSize =
         routeNumber.length <= 2

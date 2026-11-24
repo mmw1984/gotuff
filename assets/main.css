@@ -1815,6 +1815,20 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   opacity: 0.35;
 }
 
+/* Rail/tram vehicles skip the disc badge entirely — the bare front-view
+   figure sits on the track with only a shadow for legibility. */
+.live-vehicle-icon {
+  width: 30px;
+  height: 30px;
+  pointer-events: none;
+}
+
+.live-vehicle-icon img {
+  width: 30px;
+  height: 30px;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
+}
+
 .search-header {
   display: flex;
   flex: 0 0 auto;
