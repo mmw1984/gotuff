@@ -5611,7 +5611,16 @@ fn RouteDetail(
             div {
                 class: if expanded() { "route-sheet timeline-expanded" } else { "route-sheet" },
                 style: "--route-color: {route.colour()};",
-                if is_tram {
+                // The service notice only earns the popup when the open stop
+                // can't offer a departure — while ETAs are flowing it is
+                // just covering live data.
+                if is_tram
+                    && match &eta_data {
+                        Some(Ok(rows)) => rows.iter().all(|eta| eta.minutes.is_none()),
+                        Some(Err(())) => true,
+                        None => false,
+                    }
+                {
                     TramNotice { lang }
                 }
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
