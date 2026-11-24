@@ -6814,7 +6814,6 @@ async fn fetch_route_etas(
                         &departure.destination_tc,
                         &departure.destination_en,
                     );
-                    let destination = i18n::destination(lang, name.as_ref());
                     EtaDisplay {
                         label: if departure.minutes_until <= 0 {
                             if departure.estimated_dep_time.is_some() {
@@ -6828,7 +6827,10 @@ async fn fetch_route_etas(
                         clock: clock_from_minutes(departure.minutes_until),
                         live: !departure.scheduled,
                         minutes: Some(departure.minutes_until),
-                        agency: Some(destination),
+                        // Plain terminus name keeps the pill narrow enough for
+                        // three columns on a 360px card ("往/To" is already in
+                        // the sheet header).
+                        agency: Some(name.into_owned()),
                     }
                 })
                 .collect())

@@ -3188,8 +3188,12 @@ body.nav-exiting .amenity-screen.under-spot {
 
 /* Tram departures render like rail: one column each, the destination sits
    in the same agency-tag slot KMB/CTB joint routes use. */
+.wrc-etas .wrc-eta {
+  min-width: 0;
+}
+
 .wrc-eta-agency.tram-dest {
-  max-width: 110px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
