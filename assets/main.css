@@ -1420,7 +1420,10 @@ html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-anch
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-label {
-  animation: search-pill-label-close 300ms ease-out both;
+  /* B's own timing: the caption fades in while the keys are still
+     dissolving (done by 30%, vs the shared variant's 60%), so the
+     shrinking bubble never reads as an empty capsule. */
+  animation: search-b-pill-label-close 300ms ease-out both;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh:has(.search-keypad-clip) .search-morph-pill {
@@ -1437,8 +1440,9 @@ html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-mask
   background: transparent;
 }
 
-/* The home card stays put: the search page slides up from its top edge on
-   open and slides back down onto it on close — same surface, continuous. */
+/* The home card stays put under the search page on open; on close it is
+   the nearby sheet itself that drops back to its dock — the search
+   surface never slides in its place. */
 html[data-search-anim="b"] .app-shell:has(.search-screen.search-fresh) .nearby-sheet {
   animation: none !important;
 }
@@ -1588,21 +1592,35 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 @keyframes search-b-shell-out {
-  /* Slides down off the page (matching the home card's drop) and fades
-     early — by mid-flight the real .nearby-sheet descending underneath
-     (search-b-home-drop) is the only card left, so the sheet that lands
-     is literally the home card. Resumes from --search-drag-delta when a
-     drag release triggered the close, or 0 for a back-button close. */
+  /* The surface does not slide — that would fake the home card. It just
+     holds its spot (resuming --search-drag-delta on a drag-release
+     close) and fades while the real .nearby-sheet drops into place
+     (search-b-home-drop). */
   from {
     transform: translateY(var(--search-drag-delta, 0px));
     opacity: 1;
   }
 
-  40% { opacity: 0; }
+  55% { opacity: 0; }
 
   to {
-    transform: translateY(var(--search-home-top, var(--home-sheet-top)));
+    transform: translateY(var(--search-drag-delta, 0px));
     opacity: 0;
+  }
+}
+
+@keyframes search-b-pill-label-close {
+  /* The caption fades in on the same beat the keys fade out
+     (search-b-keypad-fade: gone by 25%), so the bubble shows pill
+     content continuously instead of going blank mid-shrink. */
+  0% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+
+  30%, 100% {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
