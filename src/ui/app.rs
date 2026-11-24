@@ -20,7 +20,7 @@ use crate::{
 
 use super::amenities::{self, AmenityKind, AmenityScreen, AmenitySpotScreen};
 use super::map::{self, MapEvent, MapPin, MapView};
-use super::tram::TramStopSheet;
+use super::tram::TramNotice;
 use crate::api::tram;
 
 const TRAM_LINE_COLOUR: &str = "#005a33";
@@ -127,9 +127,6 @@ enum Screen {
     MtrStation {
         line: String,
         station: String,
-    },
-    TramStop {
-        code: String,
     },
     Favourites,
     Toilets,
@@ -857,7 +854,7 @@ struct EtaDisplay {
     clock: String,
     live: bool,
     minutes: Option<i64>,
-    agency: Option<&'static str>,
+    agency: Option<String>,
 }
 
 #[component]
@@ -1449,7 +1446,7 @@ pub fn App() -> Element {
             // Route detail draws its own geometry — the home-only MTR/tram
             // overlays must not bleed into it. Amenity finders overlay Home
             // too: leftover tram stops stay tappable and a tap would open
-            // TramStopSheet over the finder, discarding its state.
+            // the tram route page over the finder, discarding its state.
             map::set_mtr_overlay(
                 serde_json::json!({ "type": "FeatureCollection", "features": [] }),
                 serde_json::json!({ "type": "FeatureCollection", "features": [] }),
@@ -1747,13 +1744,18 @@ pub fn App() -> Element {
         "stop" => {
             if !matches!(screen(), Screen::Route(_)) {
                 haptic(Haptic::Rigid);
-                push_navigation(
-                    screen,
-                    navigation_stack,
-                    Screen::TramStop {
-                        code: event.id.clone(),
-                    },
-                );
+                let code = event.id.clone();
+                spawn(async move {
+                    let direction = tram::open_direction(&code).await;
+                    selected_stop.set(None);
+                    stop_history.set(Vec::new());
+                    initial_stop.set(Some(code));
+                    push_navigation(
+                        screen,
+                        navigation_stack,
+                        Screen::Route(RouteSelection::Tram { direction }),
+                    );
+                });
                 return;
             }
             if selected_stop().as_deref() == Some(event.id.as_str()) {
@@ -1807,7 +1809,7 @@ pub fn App() -> Element {
     // content stays mounted underneath instead of popping out and back.
     let is_home = matches!(
         displayed,
-        Screen::Home | Screen::Favourites | Screen::MtrStation { .. } | Screen::TramStop { .. }
+        Screen::Home | Screen::Favourites | Screen::MtrStation { .. }
     );
     // A push leaving a Home-family screen keeps the overlay mounted under
     // the morphing page so the clip visibly grows out of the tapped element
@@ -1971,11 +1973,18 @@ if (window.__hkMeasurePill !== measurePill) {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
             MapView { on_event: on_map_event, lang: language() }
+            if is_home
+                && nearby_rows
+                    .read()
+                    .iter()
+                    .any(|row| matches!(row.kind, api::nearby::DepartureKind::Tram { .. }))
+            {
+                TramNotice { lang: language() }
+            }
             match overlay_screen {
                 Screen::Home
                 | Screen::Favourites
-                | Screen::MtrStation { .. }
-                | Screen::TramStop { .. } => {
+                | Screen::MtrStation { .. } => {
                     let enabled_modes = home_modes();
                     let departures = nearby_departures.read().clone();
                     let bus_routes_for_nearby = bus_routes();
@@ -1985,10 +1994,7 @@ if (window.__hkMeasurePill !== measurePill) {
                             "inert": (home_under
                                 || favourites_open
                                 || search_mode.is_some()
-                                || matches!(
-                                    displayed,
-                                    Screen::MtrStation { .. } | Screen::TramStop { .. }
-                                ))
+                                || matches!(displayed, Screen::MtrStation { .. }))
                             .then_some(""),
                             div { class: "home-map-watermark",
                                 span { class: "osm-attrib", "© OpenStreetMap" }
@@ -2281,8 +2287,7 @@ t.classList.add('anim-toast-show');"#;
             match displayed {
                 Screen::Home
                 | Screen::Favourites
-                | Screen::MtrStation { .. }
-                | Screen::TramStop { .. } => rsx! {},
+                | Screen::MtrStation { .. } => rsx! {},
                 Screen::Toilets | Screen::Water => rsx! {},
                 Screen::AmenitySpot(spot) => rsx! {
                     AmenitySpotScreen {
@@ -2318,6 +2323,25 @@ t.classList.add('anim-toast-show');"#;
                             let current_stop = selected_stop.peek().clone();
                             selected_stop.set(None);
                             stop_history.set(Vec::new());
+                            if matches!(route, RouteSelection::Tram { .. }) {
+                                // Tram platform codes differ across the
+                                // track (34W ↔ 65E): keep the same-named
+                                // platform in the new bound.
+                                if let Some(code) = current_stop {
+                                    spawn(async move {
+                                        let paired = tram::paired_stop(&code)
+                                            .await
+                                            .unwrap_or(code);
+                                        initial_stop.set(Some(paired));
+                                        replace_navigation(
+                                            screen,
+                                            navigation_stack,
+                                            Screen::Route(route),
+                                        );
+                                    });
+                                    return;
+                                }
+                            }
                             initial_stop.set(current_stop);
                             replace_navigation(screen, navigation_stack, Screen::Route(route));
                         },
@@ -2472,14 +2496,6 @@ t.classList.add('anim-toast-show');"#;
                     on_close: move |_| request_navigation_back(),
                 }
             }
-            if let Screen::TramStop { code } = displayed_station.clone() {
-                TramStopSheet {
-                    key: "tram-{code}",
-                    code,
-                    lang: language(),
-                    on_close: move |_| request_navigation_back(),
-                }
-            }
             // One SearchScreen instance for both states: while open it fills
             // the screen, and after popping to Home it stays
             // mounted (closing) so the real page shrinks back into the pill
@@ -2598,7 +2614,7 @@ fn area_label(lang: Lang, name_tc: &str, name_en: &str) -> String {
 fn is_home_family(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Home | Screen::Favourites | Screen::MtrStation { .. } | Screen::TramStop { .. }
+        Screen::Home | Screen::Favourites | Screen::MtrStation { .. }
     )
 }
 
@@ -2813,7 +2829,7 @@ fn handle_navigation_back(
             }
             Screen::WalkNavigation(_) => Some((".walk-nav", "data-closing")),
             Screen::PickDestination => Some((".destination-picker", "data-closing")),
-            Screen::MtrStation { .. } | Screen::TramStop { .. } | Screen::Favourites => {
+            Screen::MtrStation { .. } | Screen::Favourites => {
                 Some((".sheet-backdrop", "data-closing"))
             }
             Screen::Toilets | Screen::Water => Some((".amenity-screen", "data-closing")),
@@ -2851,7 +2867,7 @@ fn handle_navigation_back(
                 Screen::JourneyDetail { .. } => "detail",
                 Screen::WalkNavigation(_) => "walknav",
                 Screen::PickDestination => "picker",
-                Screen::MtrStation { .. } | Screen::TramStop { .. } => "station",
+                Screen::MtrStation { .. } => "station",
                 _ => "",
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
@@ -4660,6 +4676,7 @@ fn RouteDetail(
     let initial_stop_for_map = initial_stop.clone();
     let mut projected_map_stops = use_signal(Vec::<super::map::MapStop>::new);
     let route_colour = route.colour().to_owned();
+    let is_tram = matches!(route, RouteSelection::Tram { .. });
     let route_for_map = route.clone();
     use_effect(use_reactive!(|(
         route_for_map,
@@ -5044,6 +5061,15 @@ fn RouteDetail(
         .as_ref()
         .is_some_and(|item| store::contains(&favourites(), item));
 
+    // At a tram terminus the API returns the same departures for both
+    // bounds, so a 往X title can lie — show 總站出發 instead. A stop that is
+    // first or last in one bound's track order is a terminus in both.
+    let tram_terminus = is_tram
+        && active_stop.as_ref().is_some_and(|stop| {
+            stops.first().map(|s| s.id.as_str()) == Some(stop.id.as_str())
+                || stops.last().map(|s| s.id.as_str()) == Some(stop.id.as_str())
+        });
+
     let active_page_index = direction_page_index(&route);
     // 正常班次/特別班次 picker only makes sense when alternatives span more
     // than one GMB variant — plain two-direction routes use 對頭線.
@@ -5122,6 +5148,9 @@ fn RouteDetail(
                     },
                     span { class: "timeline-marker" }
                     span { class: "timeline-name",
+                        if is_tram {
+                            span { class: "timeline-stop-code", "{stop.id}" }
+                        }
                         "{stop.name(lang)}"
                         if selected && !interchange_rows.is_empty() {
                             span { class: "timeline-interchanges",
@@ -5280,6 +5309,9 @@ fn RouteDetail(
             div {
                 class: if expanded() { "route-sheet timeline-expanded" } else { "route-sheet" },
                 style: "--route-color: {route.colour()};",
+                if is_tram {
+                    TramNotice { lang }
+                }
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
                 div {
                     class: "route-arrival-card",
@@ -5293,10 +5325,14 @@ fn RouteDetail(
                                     div { class: "wrc-card",
                                         div { class: "wrc-head",
                                             DirectionArrowIcon { up: true }
-                                            span { {i18n::destination(lang, target.destination(lang).as_ref())} }
+                                            if tram_terminus {
+                                                span { "{text(lang, Text::TerminusDepartures)}" }
+                                            } else {
+                                                span { {i18n::destination(lang, target.destination(lang).as_ref())} }
+                                            }
                                         }
                                         div { class: "wrc-station",
-                                            "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
+                                            "{station_label(active_stop.as_ref(), is_tram, lang).unwrap_or_else(|| Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
                                         }
                                     }
                                 }
@@ -5306,33 +5342,44 @@ fn RouteDetail(
                             div { class: "wrc-card",
                                 div { class: "wrc-head",
                                     DirectionArrowIcon { up: true }
-                                    span { {i18n::destination(lang, route.destination(lang).as_ref())} }
+                                    if tram_terminus {
+                                        span { "{text(lang, Text::TerminusDepartures)}" }
+                                    } else {
+                                        span { {i18n::destination(lang, route.destination(lang).as_ref())} }
+                                    }
                                 }
                                 div { class: "wrc-station",
-                                    "{active_stop.as_ref().map(|stop| stop.name(lang)).unwrap_or(Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
+                                    "{station_label(active_stop.as_ref(), is_tram, lang).unwrap_or_else(|| Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
                                 }
                                 match eta_data {
                                     Some(Ok(ref rows)) if rows.iter().any(|eta| eta.minutes.is_some()) => rsx! {
                                         div { class: "wrc-etas",
                                             for (index, eta) in rows.iter().filter(|eta| eta.minutes.is_some()).take(3).enumerate() {
                                                 div {
-                                                    key: "{index}-{eta.label}-{eta.clock}-{eta.agency.unwrap_or(\"\")}",
+                                                    key: "{index}-{eta.label}-{eta.clock}-{eta.agency.as_deref().unwrap_or(\"\")}",
                                                     class: "wrc-eta",
                                                     span {
-                                                        class: if eta.live { "wrc-eta-num live" } else { "wrc-eta-num" },
+                                                        class: "{eta_num_class(&eta.label, eta.live)}",
                                                         "{eta.label}"
                                                     }
                                                     if !eta.clock.is_empty() {
                                                         span { class: "wrc-eta-clock", "{eta.clock}" }
                                                     }
-                                                    if let Some(agency) = eta.agency {
-                                                        span { class: "wrc-eta-agency",
-                                                            {match agency {
-                                                                "KMB" => text(lang, Text::Kmb),
-                                                                "CTB" => text(lang, Text::Citybus),
-                                                                "LWB" => text(lang, Text::LongWin),
-                                                                other => other,
-                                                            }}
+                                                    if eta.agency.is_some() || (is_tram && !eta.live) {
+                                                        div { class: "wrc-eta-tags",
+                                                            if let Some(ref agency) = eta.agency {
+                                                                span { class: "wrc-eta-agency",
+                                                                    {match agency.as_str() {
+                                                                        "KMB" => text(lang, Text::Kmb),
+                                                                        "CTB" => text(lang, Text::Citybus),
+                                                                        "LWB" => text(lang, Text::LongWin),
+                                                                        other => other,
+                                                                    }}
+                                                                }
+                                                            }
+                                                            if is_tram && !eta.live {
+                                                                span { class: "wrc-eta-agency sched", "{text(lang, Text::TramScheduled)}" }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -5368,7 +5415,11 @@ fn RouteDetail(
                                     div { class: "wrc-card",
                                         div { class: "wrc-head",
                                             DirectionArrowIcon { up: true }
-                                            span { {i18n::destination(lang, target.destination(lang).as_ref())} }
+                                            if tram_terminus {
+                                                span { "{text(lang, Text::TerminusDepartures)}" }
+                                            } else {
+                                                span { {i18n::destination(lang, target.destination(lang).as_ref())} }
+                                            }
                                         }
                                         div { class: "wrc-station", "{i18n::destination(lang, target.destination(lang).as_ref())}" }
                                     }
@@ -5791,28 +5842,25 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
         }
         RouteSelection::Rail { .. } => Ok(bundled_route_stops(route).unwrap_or_default()),
         RouteSelection::Tram { direction } => {
-            let mut stops = tram::stops()
-                .await?
+            let directory = tram::stops().await?;
+            let order = tram::direction_order(*direction).await?;
+            Ok(order
                 .iter()
                 .enumerate()
-                .map(|(index, stop)| RouteStop {
-                    id: stop.code.clone(),
-                    sequence: (index + 1).to_string(),
-                    name_tc: stop.name_tc.clone(),
-                    name_en: stop.name_en.clone(),
-                    lat: Some(stop.lat),
-                    lon: Some(stop.lon),
+                .filter_map(|(index, code)| {
+                    directory
+                        .iter()
+                        .find(|stop| &stop.code == code)
+                        .map(|stop| RouteStop {
+                            id: stop.code.clone(),
+                            sequence: (index + 1).to_string(),
+                            name_tc: stop.name_tc.clone(),
+                            name_en: stop.name_en.clone(),
+                            lat: Some(stop.lat),
+                            lon: Some(stop.lon),
+                        })
                 })
-                .collect::<Vec<_>>();
-            stops.sort_by(|left, right| {
-                left.lon
-                    .partial_cmp(&right.lon)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            if *direction == tram::Direction::Westbound {
-                stops.reverse();
-            }
-            Ok(stops)
+                .collect())
         }
     }
 }
@@ -5839,7 +5887,7 @@ async fn fetch_route_etas(
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .map(|eta| EtaDisplay {
-                        agency: Some("KMB"),
+                        agency: Some("KMB".to_owned()),
                         ..eta_display(eta.eta.as_deref(), lang)
                     })
                     .collect();
@@ -5873,7 +5921,7 @@ async fn fetch_route_etas(
                             })
                             .into_iter()
                             .map(|eta| EtaDisplay {
-                                agency: Some("CTB"),
+                                agency: Some("CTB".to_owned()),
                                 ..eta_display(eta.eta.as_deref(), lang)
                             }),
                         );
@@ -5881,7 +5929,7 @@ async fn fetch_route_etas(
                 }
             }
             merged.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
-            merged.dedup_by_key(|eta| (eta.minutes, eta.agency));
+            merged.dedup_by_key(|eta| (eta.minutes, eta.agency.clone()));
             merged.truncate(3);
             Ok(merged)
         }
@@ -5901,7 +5949,7 @@ async fn fetch_route_etas(
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .map(|eta| EtaDisplay {
-                        agency: Some("CTB"),
+                        agency: Some("CTB".to_owned()),
                         ..eta_display(eta.eta.as_deref(), lang)
                     })
                     .collect();
@@ -5933,7 +5981,7 @@ async fn fetch_route_etas(
                             })
                             .into_iter()
                             .map(|eta| EtaDisplay {
-                                agency: Some("KMB"),
+                                agency: Some("KMB".to_owned()),
                                 ..eta_display(eta.eta.as_deref(), lang)
                             }),
                         );
@@ -5941,7 +5989,7 @@ async fn fetch_route_etas(
                 }
             }
             merged.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
-            merged.dedup_by_key(|eta| (eta.minutes, eta.agency));
+            merged.dedup_by_key(|eta| (eta.minutes, eta.agency.clone()));
             merged.truncate(3);
             Ok(merged)
         }
@@ -6010,16 +6058,45 @@ async fn fetch_route_etas(
             Ok(departures
                 .iter()
                 .take(3)
-                .map(|departure| EtaDisplay {
-                    label: format_route_minutes(departure.minutes_until),
-                    clock: clock_from_minutes(departure.minutes_until),
-                    live: true,
-                    minutes: Some(departure.minutes_until),
-                    agency: None,
+                .map(|departure| {
+                    let name = i18n::display_name(
+                        lang,
+                        &departure.destination_tc,
+                        &departure.destination_en,
+                    );
+                    let destination = i18n::destination(lang, name.as_ref());
+                    EtaDisplay {
+                        label: if departure.minutes_until <= 0 {
+                            if departure.estimated_dep_time.is_some() {
+                                text(lang, Text::DepartingSoon).to_owned()
+                            } else {
+                                text(lang, Text::Arriving).to_owned()
+                            }
+                        } else {
+                            format_route_minutes(departure.minutes_until)
+                        },
+                        clock: clock_from_minutes(departure.minutes_until),
+                        live: !departure.scheduled,
+                        minutes: Some(departure.minutes_until),
+                        agency: Some(destination),
+                    }
                 })
                 .collect())
         }
     }
+}
+
+/// Big ETA number cell: word labels like 即將開出 get the smaller .text
+/// variant so they stay on one line inside the narrow cell.
+fn eta_num_class(label: &str, live: bool) -> String {
+    let mut class = String::from("wrc-eta-num");
+    if live {
+        class.push_str(" live");
+    }
+    if !label.is_ascii() {
+        class.push_str(" text");
+    }
+    class
 }
 
 /// The CTB direction code serving the same physical direction as a joint KMB
@@ -6091,6 +6168,17 @@ fn opposite_bus_route(route: &RouteSelection, routes: &[BusRoute]) -> Option<Bus
         .cloned()
 }
 
+/// Card station line: tram platforms lead with their official platform
+/// code (34W · 炮台山) since riders navigate by it.
+fn station_label<'a>(stop: Option<&'a RouteStop>, tram: bool, lang: Lang) -> Option<Cow<'a, str>> {
+    let stop = stop?;
+    if tram {
+        Some(Cow::Owned(format!("{} · {}", stop.id, stop.name(lang))))
+    } else {
+        Some(stop.name(lang))
+    }
+}
+
 fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite> {
     match route {
         RouteSelection::Bus(route) => Some(Favourite::Bus {
@@ -6138,11 +6226,15 @@ fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite
                 })
             }
         }
-        RouteSelection::Tram { .. } => None,
+        RouteSelection::Tram { .. } => Some(Favourite::Tram {
+            code: stop.id.clone(),
+            stop_name: stop.name_tc.clone(),
+            stop_name_en: stop.name_en.clone(),
+        }),
     }
 }
 
-fn toggle_favourite(mut favourites: Signal<Vec<Favourite>>, candidate: Favourite) {
+pub(crate) fn toggle_favourite(mut favourites: Signal<Vec<Favourite>>, candidate: Favourite) {
     let mut items = favourites();
     let previous_len = items.len();
     items.retain(|item| !item.same_stop(&candidate));
@@ -6705,6 +6797,7 @@ fn favourite_badge(item: &Favourite, lang: Lang) -> String {
         Favourite::Minibus { route_code, .. } => route_code.clone(),
         Favourite::Mtr { line, .. } => line.clone(),
         Favourite::Lrt { .. } => text(lang, Text::LightRail).to_owned(),
+        Favourite::Tram { .. } => text(lang, Text::Tram).to_owned(),
     }
 }
 
@@ -6717,6 +6810,7 @@ fn favourite_colour(item: &Favourite) -> &'static str {
         // Same gold the LRT route page and search cards use — the card now
         // matches the page it opens instead of the old green pin colour.
         Favourite::Lrt { .. } => "#B6930E",
+        Favourite::Tram { .. } => TRAM_LINE_COLOUR,
     }
 }
 
@@ -6746,10 +6840,18 @@ fn favourite_stop_name(item: &Favourite, lang: Lang) -> String {
             station_name_en,
             ..
         } => i18n::display_name(lang, station_name, station_name_en).into_owned(),
+        Favourite::Tram {
+            stop_name,
+            stop_name_en,
+            ..
+        } => i18n::display_name(lang, stop_name, stop_name_en).into_owned(),
     }
 }
 
 fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
+    if let Favourite::Tram { .. } = item {
+        return text(lang, Text::Tram);
+    }
     i18n::operator_name(
         lang,
         match item {
@@ -6758,6 +6860,7 @@ fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
             Favourite::Minibus { .. } => i18n::Operator::GreenMinibus,
             Favourite::Mtr { .. } => i18n::Operator::Mtr,
             Favourite::Lrt { .. } => i18n::Operator::LightRail,
+            Favourite::Tram { .. } => unreachable!("handled above"),
         },
     )
 }
@@ -6919,6 +7022,43 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 }
             })
             .unwrap_or_else(fallback),
+        Favourite::Tram { code, .. } => {
+            // Termini/loop stops return the same rows for both bounds: drop a
+            // later-bound row only when an identical one was already kept, so
+            // genuinely tied departures within a bound still show.
+            let fetches = tram::stop_directions(code)
+                .iter()
+                .copied()
+                .map(|direction| {
+                    let code = code.clone();
+                    async move { tram::upcoming_departures(&code, direction).await }
+                });
+            let mut kept: Vec<(i64, String, bool, Option<i64>)> = Vec::new();
+            for result in join_all(fetches).await {
+                for departure in result.unwrap_or_default() {
+                    let key = (
+                        departure.minutes_until,
+                        departure.destination_code,
+                        departure.scheduled,
+                        departure.tram_no,
+                    );
+                    if !kept.contains(&key) {
+                        kept.push(key);
+                    }
+                }
+            }
+            kept.sort_unstable();
+            let labels = kept
+                .into_iter()
+                .take(2)
+                .map(|(minutes, ..)| api::minutes_label(Some(minutes)))
+                .collect::<Vec<_>>();
+            if labels.is_empty() {
+                vec![api::minutes_label(None)]
+            } else {
+                labels
+            }
+        }
     }
 }
 
@@ -7128,6 +7268,18 @@ fn open_favourite(
                     return;
                 }
             }
+        }
+        Favourite::Tram { code, .. } => {
+            spawn(async move {
+                let direction = tram::open_direction(&code).await;
+                initial_stop.set(Some(code));
+                push_navigation(
+                    screen,
+                    navigation_stack,
+                    Screen::Route(RouteSelection::Tram { direction }),
+                );
+            });
+            return;
         }
     };
     push_navigation(screen, navigation_stack, next);
@@ -8266,7 +8418,7 @@ fn Splash(fading: bool, lang: Lang) -> Element {
 }
 
 #[component]
-fn BookmarkIcon() -> Element {
+pub(crate) fn BookmarkIcon() -> Element {
     let src = asset!("/assets/icons/bookmark.svg").to_string();
     rsx! {
         AssetMaskIcon { src }

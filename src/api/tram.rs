@@ -14,7 +14,7 @@ use futures::lock::Mutex;
 use serde::{Deserialize, Serialize};
 
 const SITE: &str = "https://www.hktramways.com/";
-static STOPS: Mutex<Option<Arc<Vec<Stop>>>> = Mutex::new(None);
+static STOPS: Mutex<Option<Arc<StopDirectory>>> = Mutex::new(None);
 const ETA_TTL: Duration = Duration::from_secs(15);
 static ETAS: Mutex<Option<EtaCache>> = Mutex::new(None);
 
@@ -44,6 +44,64 @@ pub fn stop_directions(code: &str) -> &'static [Direction] {
     } else {
         &[Direction::Eastbound, Direction::Westbound]
     }
+}
+
+/// Which bound a stop tap should open on: explicit E/W suffixes pick their
+/// bound; shared stops (termini and the Happy Valley loop platforms) pick the
+/// bound where the stop isn't the terminus, then the soonest departure.
+pub async fn open_direction(code: &str) -> Direction {
+    let candidates = stop_directions(code);
+    if candidates.len() == 1 {
+        return candidates[0];
+    }
+    let mut dirs: Vec<Direction> = candidates.to_vec();
+    for direction in candidates {
+        if let Ok(order) = direction_order(*direction).await {
+            if order.last().map(String::as_str) == Some(code) && dirs.len() > 1 {
+                dirs.retain(|item| item != direction);
+            }
+        }
+    }
+    let mut best = dirs[0];
+    let mut best_minutes = i64::MAX;
+    for direction in &dirs {
+        if let Ok(rows) = upcoming_departures(code, *direction).await {
+            if let Some(minutes) = rows.iter().map(|row| row.minutes_until).min() {
+                if minutes < best_minutes {
+                    best_minutes = minutes;
+                    best = *direction;
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The same-named platform's code in the opposite bound — tram platform
+/// codes differ by direction (34W westbound ↔ 65E eastbound), so a direction
+/// swap needs the counterpart id to stay on the same physical stop.
+pub async fn paired_stop(code: &str) -> Option<String> {
+    let directory = directory().await.ok()?;
+    let name_tc = directory
+        .stops
+        .iter()
+        .find(|stop| stop.code == code)?
+        .name_tc
+        .clone();
+    for order in [&directory.eastbound, &directory.westbound] {
+        if order.iter().any(|item| item == code) {
+            continue;
+        }
+        if let Some(other) = order.iter().find(|item| {
+            directory
+                .stops
+                .iter()
+                .any(|stop| stop.code == **item && stop.name_tc == name_tc)
+        }) {
+            return Some(other.clone());
+        }
+    }
+    None
 }
 
 #[derive(Default)]
@@ -82,18 +140,136 @@ pub struct Departure {
     pub minutes_until: i64,
     pub scheduled: bool,
     pub estimated_arrival_time: Option<String>,
+    pub estimated_dep_time: Option<String>,
+    /// Ordered stop codes this tram still serves, from the queried station to
+    /// its terminus. Empty for legacy XML predictions.
+    pub route_stations: Vec<String>,
+    /// Route pattern like `R2_SKT_to_HVT`; only Happy Valley routes traverse
+    /// the one-way loop. None for legacy XML predictions.
+    pub route_code: Option<String>,
     pub tram_no: Option<i64>,
 }
 
-pub async fn stops() -> Result<Arc<Vec<Stop>>, String> {
+/// The parsed stop list plus each direction's platform sequence along the
+/// track, needed to draw the line strip: googleMap.js lists `stopsArrayWB`
+/// in westbound travel order (SKT → KTT) and `stopsArrayEB` in the same
+/// physical order, so eastbound travel order is the reverse.
+pub struct StopDirectory {
+    pub stops: Arc<Vec<Stop>>,
+    pub eastbound: Arc<Vec<String>>,
+    pub westbound: Arc<Vec<String>>,
+}
+
+async fn directory() -> Result<Arc<StopDirectory>, String> {
     let mut cache = STOPS.lock().await;
-    if let Some(stops) = &*cache {
-        return Ok(Arc::clone(stops));
+    if let Some(directory) = &*cache {
+        return Ok(Arc::clone(directory));
     }
     let text = super::get_text(&format!("{SITE}js/googleMap.js?v=1"), SITE).await?;
-    let stops = Arc::new(parse_stops(&text)?);
-    *cache = Some(Arc::clone(&stops));
-    Ok(stops)
+    let directory = Arc::new(parse_stops(&text)?);
+    *cache = Some(Arc::clone(&directory));
+    Ok(directory)
+}
+
+pub async fn stops() -> Result<Arc<Vec<Stop>>, String> {
+    Ok(Arc::clone(&directory().await?.stops))
+}
+
+/// Stop codes in travel order for a direction — for placing the current
+/// station and approaching trams on the sheet's line strip.
+pub async fn direction_order(direction: Direction) -> Result<Arc<Vec<String>>, String> {
+    let directory = directory().await?;
+    Ok(match direction {
+        Direction::Eastbound => Arc::clone(&directory.eastbound),
+        Direction::Westbound => Arc::clone(&directory.westbound),
+    })
+}
+
+/// Official route colours from `/api/v1/app-config` ROUTE_COLORS, keyed by
+/// destination. Unknown codes fall back to the generic track colour.
+pub fn destination_colour(code: &str) -> &'static str {
+    match code {
+        "SKT" | "WMT" | "WM" => "#1504ca",
+        "NPT" | "WST" => "#eb4928",
+        "HVT" | "HVT_B" | "HVT_K" | "KTT" => "#22533e",
+        "WD" | "ED" | "WSD" | "SWHD" | "SWH" | "94W" | "97E" => "#f7cc48",
+        "CBT" | "TST" => "#c1a372",
+        _ => TRACK_COLOUR,
+    }
+}
+
+pub const TRACK_COLOUR: &str = "#005a33";
+
+/// Happy Valley loop platform codes: bare digits (105–112) or HVT_*
+/// terminus variants, contiguous within each direction's order.
+pub fn is_loop_code(code: &str) -> bool {
+    code.chars().all(|c| c.is_ascii_digit()) || code.starts_with("HVT_")
+}
+
+/// A live service update from `/api/v1/notices` (English only upstream).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct ServiceNotice {
+    pub id: i64,
+    pub title: String,
+    pub content: String,
+    pub critical_level: String,
+}
+
+/// Notices flagged for the ETA screen. Best-effort: any failure yields an
+/// empty list rather than blocking departures.
+pub async fn service_notices() -> Vec<ServiceNotice> {
+    #[derive(Deserialize)]
+    struct Response {
+        success: bool,
+        #[serde(default)]
+        data: Vec<RawNotice>,
+    }
+    #[derive(Deserialize)]
+    struct RawNotice {
+        id: i64,
+        title: String,
+        content: String,
+        #[serde(default)]
+        critical_level: String,
+        #[serde(default)]
+        is_active: bool,
+        #[serde(default)]
+        is_show_in_eta: bool,
+    }
+    let fetch = async {
+        let response = reqwest::Client::new()
+            .get("https://api.hktramways.com/api/v1/notices")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            return Err(response.status().to_string());
+        }
+        response
+            .json::<Response>()
+            .await
+            .map_err(|error| error.to_string())
+    };
+    fetch
+        .await
+        .map(|body| {
+            if !body.success {
+                return Vec::new();
+            }
+            body.data
+                .into_iter()
+                .filter(|notice| notice.is_active && notice.is_show_in_eta)
+                .map(|notice| ServiceNotice {
+                    id: notice.id,
+                    title: notice.title,
+                    content: notice.content,
+                    critical_level: notice.critical_level,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Bundled tram track geometry as `[lng, lat]` polylines for the map.
@@ -181,10 +357,13 @@ fn legacy_direction_matches(code: &str, direction: Direction) -> bool {
     }
 }
 
-fn populate_cached_destination_tc(rows: &mut [Departure], cache: &Mutex<Option<Arc<Vec<Stop>>>>) {
+fn populate_cached_destination_tc(
+    rows: &mut [Departure],
+    cache: &Mutex<Option<Arc<StopDirectory>>>,
+) {
     if let Some(cache) = cache.try_lock() {
-        if let Some(stops) = &*cache {
-            populate_destination_tc(rows, stops);
+        if let Some(directory) = &*cache {
+            populate_destination_tc(rows, &directory.stops);
         }
     }
 }
@@ -218,8 +397,9 @@ fn terminus_tc(code: &str) -> Option<&'static str> {
         "WST" => "石塘咀總站",
         "TST" => "銅鑼灣總站",
         "NPT" => "北角總站",
-        "WSD" => "屈地街車廠",
-        "SWHD" | "SWH" => "西灣河車廠",
+        "WSD" | "WD" => "屈地街車廠",
+        "SWHD" | "SWH" | "ED" => "西灣河車廠",
+        "CBT" => "銅鑼灣總站",
         _ => return None,
     })
 }
@@ -315,7 +495,17 @@ struct MobileDeparture {
     arriving_in: serde_json::Value,
     eta_type: EtaType,
     estimated_arrival_time: Option<String>,
+    estimated_dep_time: Option<String>,
+    #[serde(default)]
+    route_stations: Vec<String>,
+    #[serde(default)]
+    debug: Option<MobileDebug>,
     tram_no: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct MobileDebug {
+    route_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -355,6 +545,9 @@ fn parse_mobile_departures(text: &str) -> Result<Vec<Departure>, MobileError> {
                 minutes_until: minutes,
                 scheduled: matches!(row.eta_type, EtaType::Scheduled),
                 estimated_arrival_time: row.estimated_arrival_time,
+                estimated_dep_time: row.estimated_dep_time,
+                route_stations: row.route_stations,
+                route_code: row.debug.and_then(|debug| debug.route_code),
                 tram_no: row.tram_no,
             })
         })
@@ -373,9 +566,10 @@ async fn legacy_departures(stop_code: &str) -> Result<Vec<Departure>, String> {
     parse_departures(&xml)
 }
 
-fn parse_stops(js: &str) -> Result<Vec<Stop>, String> {
+fn parse_stops(js: &str) -> Result<StopDirectory, String> {
     let mut stops = Vec::new();
-    for name in ["stopsArrayEB", "stopsArrayWB"] {
+    let mut orders: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+    for (index, name) in ["stopsArrayEB", "stopsArrayWB"].iter().enumerate() {
         let section = js
             .split_once(&format!("var {name} = ["))
             .and_then(|(_, tail)| tail.split_once("];"))
@@ -405,19 +599,40 @@ fn parse_stops(js: &str) -> Result<Vec<Stop>, String> {
             }
             if !stops.iter().any(|stop: &Stop| stop.code == code) {
                 stops.push(Stop {
-                    code,
+                    code: code.clone(),
                     name_en,
                     name_tc,
                     lat,
                     lon,
                 });
             }
+            orders[index].push(code);
         }
     }
     if stops.is_empty() {
         return Err("電車站列表為空".to_owned());
     }
-    Ok(stops)
+    let [mut eastbound, westbound] = orders;
+    // stopsArrayEB is listed SKT → KTT like the westbound array; eastbound
+    // travel order runs the other way (KTT → SKT) — except the Happy Valley
+    // loop. The one-way loop (105 → HVT → 112) is traversed identically in
+    // both directions, so the reversed loop block is un-reversed: real
+    // eastbound trams run 49E → 105…HVT_B…112 → 51E, matching route_stations.
+    eastbound.reverse();
+    let loop_block = |codes: &String| is_loop_code(codes);
+    if let Some(start) = eastbound.iter().position(loop_block) {
+        let end = eastbound[start..]
+            .iter()
+            .position(|c| !loop_block(c))
+            .map(|gap| start + gap)
+            .unwrap_or(eastbound.len());
+        eastbound[start..end].reverse();
+    }
+    Ok(StopDirectory {
+        stops: Arc::new(stops),
+        eastbound: Arc::new(eastbound),
+        westbound: Arc::new(westbound),
+    })
 }
 
 fn decode_xml(value: &str) -> Result<String, String> {
@@ -543,6 +758,9 @@ fn parse_departures(xml: &str) -> Result<Vec<Departure>, String> {
         departures.push(Departure {
             scheduled: false,
             estimated_arrival_time: None,
+            estimated_dep_time: None,
+            route_stations: Vec::new(),
+            route_code: None,
             tram_no: None,
             destination_code: get("dest_stop_code")?,
             destination_en: get("tram_dest_en")?,
@@ -611,7 +829,11 @@ mod tests {
     #[test]
     fn traditional_chinese_destinations_use_stop_metadata_or_english() {
         let mut rows = actual();
-        let mut stops = parse_stops(include_str!("fixtures/tram_stops_sample.js")).unwrap();
+        let mut stops = parse_stops(include_str!("fixtures/tram_stops_sample.js"))
+            .unwrap()
+            .stops
+            .as_ref()
+            .clone();
         stops.push(Stop {
             code: "WMT".to_owned(),
             name_en: "Western Market".to_owned(),
@@ -653,18 +875,64 @@ mod tests {
         populate_cached_destination_tc(&mut rows, &cache);
         assert_eq!(rows[0].destination_tc, rows[0].destination_en);
         let mut guard = cache.try_lock().unwrap();
-        *guard = Some(Arc::new(vec![Stop {
-            code: "WST".to_owned(),
-            name_en: "Shek Tong Tsui".to_owned(),
-            name_tc: "石塘咀總站".to_owned(),
-            lat: 22.0,
-            lon: 114.0,
-        }]));
+        *guard = Some(Arc::new(StopDirectory {
+            stops: Arc::new(vec![Stop {
+                code: "WST".to_owned(),
+                name_en: "Shek Tong Tsui".to_owned(),
+                name_tc: "石塘咀總站".to_owned(),
+                lat: 22.0,
+                lon: 114.0,
+            }]),
+            eastbound: Arc::new(Vec::new()),
+            westbound: Arc::new(Vec::new()),
+        }));
         populate_cached_destination_tc(&mut rows, &cache);
         assert_eq!(rows[0].destination_tc, rows[0].destination_en);
         drop(guard);
         populate_cached_destination_tc(&mut rows, &cache);
         assert_eq!(rows[0].destination_tc, "石塘咀總站");
+    }
+
+    #[test]
+    fn eastbound_keeps_the_one_way_loop_order() {
+        // Loop platforms sit between main-line stops in the file listing; the
+        // one-way circulation (105 → terminus → 112) is identical in both
+        // travel directions, so only the main line reverses for eastbound.
+        let entry = |code: &str| format!(r#"["{code}","en","tc","sc",22.0,114.0]"#);
+        let js = format!(
+            "var stopsArrayEB = [\n{},\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n];\n\
+             var stopsArrayWB = [\n{},\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n];",
+            entry("SKT"),
+            entry("51E"),
+            entry("105"),
+            entry("108"),
+            entry("HVT_B"),
+            entry("112"),
+            entry("49E"),
+            entry("KTT"),
+            entry("SKT"),
+            entry("48W"),
+            entry("105"),
+            entry("108"),
+            entry("HVT_K"),
+            entry("112"),
+            entry("50W"),
+            entry("KTT"),
+        );
+        let directory = parse_stops(&js).unwrap();
+        let pos = |order: &[String], code: &str| order.iter().position(|c| c == code).unwrap();
+        let eb = &directory.eastbound;
+        assert!(pos(eb, "KTT") < pos(eb, "49E"));
+        assert!(pos(eb, "49E") < pos(eb, "105"));
+        assert!(pos(eb, "105") < pos(eb, "HVT_B"));
+        assert!(pos(eb, "HVT_B") < pos(eb, "112"));
+        assert!(pos(eb, "112") < pos(eb, "51E"));
+        assert!(pos(eb, "51E") < pos(eb, "SKT"));
+        let wb = &directory.westbound;
+        assert!(pos(wb, "48W") < pos(wb, "105"));
+        assert!(pos(wb, "105") < pos(wb, "HVT_K"));
+        assert!(pos(wb, "HVT_K") < pos(wb, "112"));
+        assert!(pos(wb, "112") < pos(wb, "50W"));
     }
 
     #[test]
@@ -849,9 +1117,9 @@ mod tests {
     #[test]
     fn parses_real_stops_and_empty_predictions() {
         let stops = parse_stops(include_str!("fixtures/tram_stops_sample.js")).unwrap();
-        assert_eq!(stops.len(), 3);
-        assert_eq!(stops[0].code, "SKT");
-        assert_eq!(stops[0].lat, 22.277781);
+        assert_eq!(stops.stops.len(), 3);
+        assert_eq!(stops.stops[0].code, "SKT");
+        assert_eq!(stops.stops[0].lat, 22.277781);
         assert!(
             parse_departures(include_str!("fixtures/tram_eta_real_empty.xml"))
                 .unwrap()
@@ -898,9 +1166,9 @@ mod tests {
         let path = std::env::var("HK_TRAM_STOPS").map_err(|error| error.to_string())?;
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         let stops = parse_stops(&text)?;
-        assert!(stops.len() > 100);
-        assert!(stops.iter().any(|stop| stop.code == "70W"));
-        println!("Full real tram list: {} stops", stops.len());
+        assert!(stops.stops.len() > 100);
+        assert!(stops.stops.iter().any(|stop| stop.code == "70W"));
+        println!("Full real tram list: {} stops", stops.stops.len());
         Ok(())
     }
 }

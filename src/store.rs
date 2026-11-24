@@ -116,6 +116,13 @@ pub enum Favourite {
         #[serde(default)]
         direction: Option<u8>,
     },
+    Tram {
+        /// Mobile ETA code (e.g. "51E", "KTT"), as used by Screen::TramStop.
+        code: String,
+        stop_name: String,
+        #[serde(default)]
+        stop_name_en: String,
+    },
 }
 
 impl Favourite {
@@ -208,6 +215,12 @@ impl Favourite {
                     && stop_seq == other_stop_seq
                     && stop_id == other_stop
             }
+            (
+                Self::Tram { code, .. },
+                Self::Tram {
+                    code: other_code, ..
+                },
+            ) => code == other_code,
             _ => self == other,
         }
     }
@@ -241,6 +254,11 @@ impl Favourite {
                 station_name_en,
                 ..
             } => crate::i18n::favourite_lrt_title(lang, &pick(station_name, station_name_en)),
+            Self::Tram {
+                stop_name,
+                stop_name_en,
+                ..
+            } => crate::i18n::favourite_tram_title(lang, &pick(stop_name, stop_name_en)),
         }
     }
 }

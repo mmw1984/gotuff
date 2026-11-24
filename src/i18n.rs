@@ -112,7 +112,7 @@ translations! {
     SaveStop => "☆ 收藏車站", "☆ Save stop";
     FrequentStops => "常用車站", "Frequent stops";
     SaveFrequentStops => "收藏常用車站，方便快速查看", "Save your frequent stops for quick access";
-    FavouritesHelp => "喺巴士、小巴、港鐵或輕鐵路線入面撳「收藏」，就可以喺呢度睇即時資訊。", "Save a stop from a bus, minibus, MTR or Light Rail route to see its live arrivals here.";
+    FavouritesHelp => "喺巴士、小巴、港鐵、輕鐵或電車路線入面撳「收藏」，就可以喺呢度睇即時資訊。", "Save a stop from a bus, minibus, MTR, Light Rail or tram route to see its live arrivals here.";
     OneFavouriteStop => "1 個車站", "1 stop";
     NoFavourites => "未有收藏", "No favourites yet";
     RemoveFavourite => "移除收藏", "Remove favourite";
@@ -217,6 +217,13 @@ translations! {
     SearchPromptSuffix => "？", "?";
     NoDepartures => "暫時未有班次", "No departures";
     ScheduledDeparture => "預定班次", "Scheduled";
+    TramScheduled => "預定", "Sched.";
+    TerminusDepartures => "總站出發", "Terminus departures";
+    AllDirections => "所有方向", "All directions";
+    DepartingSoon => "即將開出", "Departing";
+    ServiceNotice => "服務通告", "Service update";
+    DismissToday => "今日不再顯示", "Not today";
+    DismissForever => "永久忽略", "Never show again";
     Eastbound => "往東", "East";
     Westbound => "往西", "West";
     ToiletSearchPlaceholder => "搜尋廁所…", "Search toilets…";
@@ -294,6 +301,7 @@ localized_formats! {
     pub fn pending_verification() => "待核實 Pending", "Pending";
     pub fn favourite_mtr_title(name: &str) => "港鐵 · {}", "MTR · {}";
     pub fn favourite_lrt_title(name: &str) => "輕鐵 · {}", "Light Rail · {}";
+    pub fn favourite_tram_title(name: &str) => "電車 · {}", "Tram · {}";
 }
 
 pub fn favourite_stop_count(lang: Lang, count: usize) -> String {

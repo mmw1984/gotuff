@@ -3108,13 +3108,23 @@ body.nav-return .walk-nav {
   position: relative;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  /* Fixed line height keeps numeric and word labels the same row height. */
+  height: 34px;
   font-size: 34px;
   font-weight: 500;
   letter-spacing: -2px;
   line-height: 1;
   margin-bottom: 2px;
   opacity: 0.7;
+  white-space: nowrap;
+}
+
+/* Word labels （即將開出/即將抵達) don't fit the 34px numeric size. */
+.wrc-eta-num.text {
+  font-size: 24px;
+  letter-spacing: 0;
 }
 
 .wrc-eta-num.live {
@@ -3129,8 +3139,15 @@ body.nav-return .walk-nav {
   color: #fff;
 }
 
-.wrc-eta-agency {
+.wrc-eta-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
   margin-top: 2px;
+}
+
+.wrc-eta-agency {
   padding: 3px 8px;
   border-radius: 100px;
   background: #ffffff;
@@ -3476,6 +3493,12 @@ body.nav-return .walk-nav {
   font-weight: 600;
 }
 
+.timeline-stop-code {
+  color: var(--route-color);
+  font-size: 11px;
+  font-weight: 700;
+}
+
 .timeline-sequence {
   color: #667174;
   font-size: 14px;
@@ -3720,6 +3743,7 @@ body.nav-return .walk-nav {
   height: 16px;
 }
 
+
 .train-name {
   min-width: 0;
   overflow: hidden;
@@ -3783,6 +3807,62 @@ body.nav-return .walk-nav {
   justify-content: center;
   color: #899395;
   font-size: 13px;
+}
+
+/* Tram service notice banner + MTR-style line strip */
+
+.tram-notice {
+  position: fixed;
+  z-index: 80;
+  top: calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 12px);
+  right: 16px;
+  left: 16px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fdf3d7;
+  border: 1px solid #f0dfa8;
+  box-shadow: 0 4px 16px rgba(19, 33, 35, 0.16);
+}
+
+.tram-notice-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.tram-notice-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.tram-notice-body strong {
+  display: block;
+  color: #8a6414;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.tram-notice-body p {
+  margin: 2px 0 0;
+  color: #6b541a;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.tram-notice-dismiss {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 7px;
+  background: #f0dfa8;
+  color: #6b541a;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .lrt-platform {
