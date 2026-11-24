@@ -3970,9 +3970,9 @@ fn SearchScreen(
                                                 record_route_view(viewed.clone());
                                                 on_open.call(RouteSelection::Tram { direction });
                                             },
-                                            span { class: "result-number", "{text(lang, Text::Tram)}" }
+                                            span { class: "result-number", "{bound_text}" }
                                             span { class: "result-detail",
-                                                strong { "{text(lang, Text::Tram)} · {bound_text}" }
+                                                strong { "{text(lang, Text::Tram)}" }
                                                 span { class: "result-direction",
                                                     "{i18n::destination(lang, terminus_text)}"
                                                 }
@@ -6855,10 +6855,10 @@ async fn fetch_route_etas(
                         clock: clock_from_minutes(departure.minutes_until),
                         live: !departure.scheduled,
                         minutes: Some(departure.minutes_until),
-                        // Plain terminus name keeps the pill narrow enough for
-                        // three columns on a 360px card ("往/To" is already in
-                        // the sheet header).
-                        agency: Some(name.into_owned()),
+                        // Abbreviated terminus keeps the pill narrow enough
+                        // for three columns on a 360px card ("往/To" is
+                        // already in the sheet header).
+                        agency: Some(tram_pill_dest(&name)),
                     }
                 })
                 .collect())
@@ -6873,10 +6873,25 @@ fn eta_num_class(label: &str, live: bool) -> String {
     if live {
         class.push_str(" live");
     }
-    if !label.is_ascii() {
+    // Word labels (Arriving/Departing/即將抵達) get the smaller .text
+    // variant; numeric labels ("4m") keep the big size.
+    let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if is_word {
         class.push_str(" text");
     }
     class
+}
+
+/// Abbreviate a tram destination for the narrow ETA pill
+/// ("Whitty Street" → "Whitty St", "筲箕灣總站" → "筲箕灣").
+fn tram_pill_dest(name: &str) -> String {
+    name.replace(" & Terminus", "")
+        .replace(" Terminus", "")
+        .replace("Street", "St")
+        .replace("Market", "Mkt")
+        .trim_end_matches('站')
+        .trim_end_matches('總')
+        .to_owned()
 }
 
 /// The CTB direction code serving the same physical direction as a joint KMB

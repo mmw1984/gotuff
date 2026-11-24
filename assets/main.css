@@ -3115,7 +3115,7 @@ body.nav-exiting .amenity-screen.under-spot {
   display: flex;
   align-items: center;
   justify-content: space-around;
-  gap: 14px;
+  gap: 18px;
   margin-top: 16px;
   padding: 0 15px;
 }
@@ -3145,10 +3145,11 @@ body.nav-exiting .amenity-screen.under-spot {
   white-space: nowrap;
 }
 
-/* Word labels （即將開出/即將抵達/Arriving) don't fit the 34px numeric size;
-   the vw floor stops three of them from overflowing a 360px card. */
+/* Word labels （即將開出/即將抵達/Arriving/Departing) don't fit the 34px
+   numeric size; the vw floor stops three of them from overflowing a
+   360px card. */
 .wrc-eta-num.text {
-  font-size: clamp(18px, 5.5vw, 24px);
+  font-size: clamp(16px, 5vw, 21px);
   letter-spacing: 0;
 }
 
@@ -3195,7 +3196,7 @@ body.nav-exiting .amenity-screen.under-spot {
 }
 
 .wrc-eta-agency.tram-dest {
-  max-width: 96px;
+  max-width: 104px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
