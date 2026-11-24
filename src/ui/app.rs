@@ -272,7 +272,17 @@ impl RouteSelection {
             } => rail_data::mtr_line(code)
                 .map(|line| i18n::display_name(lang, line.name_zh, line.name_en))
                 .unwrap_or_else(|| Cow::Borrowed(code.as_str())),
-            Self::Tram { .. } => Cow::Borrowed(text(lang, Text::Tram)),
+            Self::Tram { direction } => Cow::Owned(format!(
+                "{} · {}",
+                text(lang, Text::Tram),
+                text(
+                    lang,
+                    match direction {
+                        tram::Direction::Eastbound => Text::Eastbound,
+                        tram::Direction::Westbound => Text::Westbound,
+                    }
+                )
+            )),
             _ => Cow::Borrowed(self.route()),
         }
     }
