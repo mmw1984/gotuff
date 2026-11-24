@@ -3401,7 +3401,7 @@ fn NearbyRows(
                                     span {
                                         class: "nearby-line-pill",
                                         style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                        span { "{mtr::line_name(&row.route)}" }
+                                        span { "{i18n::mtr_line_name(lang, &row.route)}" }
                                     }
                                 }
                             },
@@ -3521,13 +3521,17 @@ fn NearbyResultRows(
                         },
                         row.route.clone(),
                         "result-number",
-                        if joint { "九巴 | 城巴" } else { "九巴" },
+                        if joint {
+                            format!("{} | {}", i18n::text(lang, i18n::Text::Kmb), i18n::text(lang, i18n::Text::Citybus))
+                        } else {
+                            i18n::text(lang, i18n::Text::Kmb).to_owned()
+                        },
                     ),
                     Some(api::nearby::DepartureKind::Ctb { .. }) => (
                         "linear-gradient(180deg, #1E5CA8, #1A5297)".to_owned(),
                         row.route.clone(),
                         "result-number",
-                        "城巴",
+                        i18n::text(lang, i18n::Text::Citybus).to_owned(),
                     ),
                     Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => {
                         let colour = mtr::line_colour(line_code);
@@ -3536,28 +3540,28 @@ fn NearbyResultRows(
                                 "linear-gradient(180deg, {colour}, {})",
                                 darken_hex(colour)
                             ),
-                            mtr::line_name(line_code).to_owned(),
+                            i18n::mtr_line_name(lang, line_code).to_owned(),
                             "result-number rail",
-                            "MTR",
+                            "MTR".to_owned(),
                         )
                     }
                     Some(api::nearby::DepartureKind::Lrt { .. }) => (
                         "linear-gradient(180deg, #CDA410, #B6930E)".to_owned(),
                         row.route.clone(),
                         "result-number",
-                        "輕鐵",
+                        i18n::text(lang, i18n::Text::LightRail).to_owned(),
                     ),
                     Some(api::nearby::DepartureKind::Gmb { .. }) => (
                         "linear-gradient(180deg, #34C759, #2EB350)".to_owned(),
                         row.route.clone(),
                         "result-number",
-                        "綠van",
+                        i18n::text(lang, i18n::Text::GreenVan).to_owned(),
                     ),
                     Some(api::nearby::DepartureKind::Tram { .. }) => (
                         "linear-gradient(180deg, #00693E, #005E37)".to_owned(),
-                        "電車".to_owned(),
+                        i18n::text(lang, i18n::Text::Tram).to_owned(),
                         "result-number",
-                        "電車",
+                        i18n::text(lang, i18n::Text::Tram).to_owned(),
                     ),
                     None => (
                         format!(
@@ -3567,7 +3571,7 @@ fn NearbyResultRows(
                         ),
                         row.route.clone(),
                         "result-number",
-                        "",
+                        String::new(),
                     ),
                 };
                 let mut termini: Vec<String> = Vec::new();

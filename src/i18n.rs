@@ -189,6 +189,7 @@ translations! {
     LoadingDepartures => "載入班次…", "Loading departures…";
     Origin => "起點", "Origin";
     Destination => "目的地", "Destination";
+    HeadingTo => "往", "To";
     EndPoint => "終點", "Terminus";
     CurrentLocation => "現時位置", "Current location";
     RouteOptions => "路線選擇", "Route options";
