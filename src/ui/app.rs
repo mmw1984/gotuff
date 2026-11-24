@@ -1967,14 +1967,6 @@ if (window.__hkMeasurePill !== measurePill) {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
             MapView { on_event: on_map_event, lang: language() }
-            if is_home
-                && nearby_rows
-                    .read()
-                    .iter()
-                    .any(|row| matches!(row.kind, api::nearby::DepartureKind::Tram { .. }))
-            {
-                TramNotice { lang: language() }
-            }
             match overlay_screen {
                 Screen::Home
                 | Screen::Favourites
@@ -3590,7 +3582,7 @@ fn NearbyResultRows(
                 let direction = match termini.len() {
                     0 => i18n::display_name(lang, &row.stop_name, &row.stop_name_en)
                         .into_owned(),
-                    1 => format!("往 {}", termini[0]),
+                    1 => i18n::destination(lang, &termini[0]).to_owned(),
                     _ => format!("{} ⇔ {}", termini[0], termini[1]),
                 };
                 rsx! {
