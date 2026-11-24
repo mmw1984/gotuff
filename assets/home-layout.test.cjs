@@ -91,14 +91,12 @@ test('B carries the visible keypad inside the same clipped bubble in both direct
   assert.match(rule(`${search}.search-fresh .search-keypad-clip`), /animation: search-b-bubble-open 460ms var\(--search-morph-curve\) both;/);
   assert.match(rule(`${search}.search-closing .search-keypad-clip`), /animation: search-b-bubble-close 300ms var\(--search-morph-curve\) both;/);
   assert.match(rule(`${search}.search-closing .search-surface`), /animation: search-b-shell-out 300ms ease-in-out both;/);
-  // The surface fades in place — it must not slide down pretending to
-  // be the home card; the only thing sliding is the real nearby sheet.
-  assert.doesNotMatch(css, /@keyframes search-b-shell-out \{[\s\S]*?to \{\s*transform: translateY\(var\(--search-home-top/);
-  // The card that lands is the real nearby sheet — it drops from the
-  // raised edge back to its dock (search-b-home-drop), not held static.
+  // The surface slides down off the screen, uncovering the real home
+  // screen — the nearby sheet stays docked, nothing pretends to be it.
+  assert.match(css, /@keyframes search-b-shell-out \{[\s\S]*?to \{\s*transform: translateY\(105%\);\s*opacity: 1;/);
   assert.match(
     rule(`${search.replace('search-screen', 'app-shell:has(.search-screen')}.search-closing) .nearby-sheet`),
-    /animation: search-b-home-drop 300ms cubic-bezier\(0\.3, 0\.8, 0\.3, 1\) both;/,
+    /animation: none !important;/,
   );
   // The pill caption is fully in by 30% — overlapping the keys' fade
   // (gone by 25%) so the bubble never shows as an empty capsule.
