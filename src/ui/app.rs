@@ -679,9 +679,9 @@ fn viewed_route(entry: &SearchEntry) -> store::ViewedRoute {
             },
             id: route.code.clone(),
         },
-        SearchEntry::Tram(..) => store::ViewedRoute {
+        SearchEntry::Tram(direction) => store::ViewedRoute {
             transport: store::TransportFilter::Tram,
-            id: "TRAM".to_owned(),
+            id: format!("TRAM|{}", direction.as_str()),
         },
     }
 }
@@ -698,7 +698,15 @@ fn default_search_entries(
         .collect::<HashMap<_, _>>();
     let recent = recent
         .iter()
-        .filter_map(|route| by_id.get(route).map(|entry| (*entry).clone()))
+        .filter_map(|route| {
+            // Legacy recents pre-date the East/West split: an undirected
+            // "TRAM" view resolves to the eastbound entry.
+            let mut key = route.clone();
+            if key.id == "TRAM" {
+                key.id = "TRAM|eastbound".to_owned();
+            }
+            by_id.get(&key).map(|entry| (*entry).clone())
+        })
         .collect::<Vec<_>>();
     if recent.is_empty() {
         all
@@ -3102,9 +3110,9 @@ fn open_nearby_row(
             transport: store::TransportFilter::Lrt,
             id: route.clone(),
         },
-        api::nearby::DepartureKind::Tram { .. } => store::ViewedRoute {
+        api::nearby::DepartureKind::Tram { direction, .. } => store::ViewedRoute {
             transport: store::TransportFilter::Tram,
-            id: "TRAM".into(),
+            id: format!("TRAM|{direction}"),
         },
     };
     boost.write().insert(viewed.clone());
