@@ -257,19 +257,9 @@ impl RouteSelection {
         match self {
             Self::Bus(route) => &route.route,
             Self::Gmb { choice, .. } => &choice.route_code,
-            // Light rail shows its number (615); metro lines show the Chinese
-            // name (觀塘線) like Wheels, not the code (KTL).
-            Self::Rail {
-                code, light_rail, ..
-            } => {
-                if *light_rail {
-                    code
-                } else {
-                    rail_data::mtr_line(code)
-                        .map(|line| line.name_zh)
-                        .unwrap_or(code)
-                }
-            }
+            // Light rail shows its number (615); metro lines show the code
+            // (KTL) — the localized name goes through route_display().
+            Self::Rail { code, .. } => code,
             Self::Tram { .. } => "電車", // raw label: route-code fallback, display goes through route_display()
         }
     }
@@ -399,6 +389,8 @@ struct RailRoute {
     light_rail: bool,
     origin: String,
     destination: String,
+    origin_en: String,
+    destination_en: String,
 }
 
 impl SearchEntry {
@@ -570,6 +562,8 @@ fn search_entries(
                     light_rail: route.operator == "LRT",
                     origin: route.origin.clone(),
                     destination: route.destination.clone(),
+                    origin_en: route.origin_en.clone(),
+                    destination_en: route.destination_en.clone(),
                 });
             }
             "TRAM" if mode != SearchMode::Minibus => {
@@ -3904,12 +3898,14 @@ fn SearchScreen(
                                                 on_rail_open.call((code.clone(), light_rail));
                                             },
                                             span { class: if route.light_rail { "result-number" } else { "result-number rail" },
-                                                if route.light_rail { "{route.code}" } else { "{mtr::line_name(&route.code)}" }
+                                                if route.light_rail { "{route.code}" } else {
+                                                    "{rail_data::mtr_line(&route.code).map(|line| i18n::display_name(lang, line.name_zh, line.name_en)).unwrap_or_else(|| Cow::Borrowed(route.code.as_str()))}"
+                                                }
                                             }
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
-                                                    "{route.origin} ⇔ {destination}"
+                                                    "{i18n::display_name(lang, &route.origin, &route.origin_en)} ⇔ {i18n::display_name(lang, &destination, &route.destination_en)}"
                                                 }
                                             }
                                         }
