@@ -4710,7 +4710,20 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<I
             }
         }
         RouteSelection::Tram { direction } => {
-            vec![tram_ranked_set(*direction, stops, chrono::Utc::now().timestamp()).await]
+            let now = chrono::Utc::now().timestamp();
+            let mut sets = vec![tram_ranked_set(*direction, stops, now).await];
+            // Trams run both bounds on the one map — infer the opposite
+            // direction too; its marker stops carry the "#1" leg suffix.
+            let other = match direction {
+                tram::Direction::Eastbound => tram::Direction::Westbound,
+                tram::Direction::Westbound => tram::Direction::Eastbound,
+            };
+            if let Ok(other_stops) =
+                load_route_stops(&RouteSelection::Tram { direction: other }).await
+            {
+                sets.push(tram_ranked_set(other, &other_stops, now).await);
+            }
+            sets
         }
     }
 }
@@ -4980,15 +4993,62 @@ fn RouteDetail(
                             }
                             return;
                         }
-                        RouteSelection::Tram { .. } => {
+                        RouteSelection::Tram { direction } => {
                             // Draw the direction's own track, not the whole
                             // network: the flattened route is also the marker
                             // interpolation space, and the unordered bundled
                             // pieces would send trams through unrelated
                             // fragments.
-                            let (path, markers) = tram_route_geometry(&map_stops);
-                            let track: Vec<Vec<[f64; 2]>> =
+                            let (path, mut markers) = tram_route_geometry(&map_stops);
+                            let mut track: Vec<Vec<[f64; 2]>> =
                                 vec![path.iter().map(|&(lat, lon)| [lon, lat]).collect()];
+                            // Both bounds ride the same map: the opposite
+                            // direction's track becomes the second drawn
+                            // part and its marker stops carry the "#1" leg
+                            // suffix, matching the "eta" channel sets. The
+                            // JS flattens the MultiLineString into
+                            // path + junction chord + other path, so the
+                            // along offsets shift by that prefix length.
+                            let other = match direction {
+                                tram::Direction::Eastbound => tram::Direction::Westbound,
+                                tram::Direction::Westbound => tram::Direction::Eastbound,
+                            };
+                            if let Ok(other_stops) =
+                                load_route_stops(&RouteSelection::Tram { direction: other }).await
+                            {
+                                let other_map_stops: Vec<super::map::MapStop> = other_stops
+                                    .iter()
+                                    .filter_map(|stop| {
+                                        Some(super::map::MapStop {
+                                            id: stop.id.clone(),
+                                            name: stop.name(lang).into_owned(),
+                                            lat: stop.lat?,
+                                            lon: stop.lon?,
+                                            distance_along: None,
+                                        })
+                                    })
+                                    .collect();
+                                let (other_path, other_markers) =
+                                    tram_route_geometry(&other_map_stops);
+                                if let (Some(&tail), Some(&head)) =
+                                    (path.last(), other_path.first())
+                                {
+                                    let base = api::shape::cumulative_distances(&path)
+                                        .last()
+                                        .copied()
+                                        .unwrap_or(0.0)
+                                        + api::shape::haversine_m(tail, head);
+                                    track.push(
+                                        other_path.iter().map(|&(lat, lon)| [lon, lat]).collect(),
+                                    );
+                                    for mut marker in other_markers {
+                                        marker.id = format!("{}#1", marker.id);
+                                        marker.distance_along =
+                                            marker.distance_along.map(|d| d + base);
+                                        markers.push(marker);
+                                    }
+                                }
+                            }
                             map::set_track(&track, &colour);
                             projected_map_stops.set(markers);
                             return;
@@ -5260,17 +5320,20 @@ fn RouteDetail(
                                 .abs()
                                 <= 30
                     });
-                    // Rail branch legs interpolate on their own polyline:
-                    // their marker stops carry a `#leg` suffix, so the
-                    // vehicles do too — leg 0 keeps raw ids shared with the
-                    // trunk. Only rail legs suffix: joint bus routes also
-                    // emit several sets, but the partner's stops are
-                    // registered under raw ids.
-                    let rail_suffix = matches!(selection, RouteSelection::Rail { .. });
+                    // Rail branch legs and the tram's opposite direction
+                    // interpolate on their own polyline: their marker stops
+                    // carry a `#leg` suffix, so the vehicles do too — leg 0
+                    // keeps raw ids shared with the trunk. Bus joint sets
+                    // don't suffix: the partner's stops are registered
+                    // under raw ids.
+                    let leg_suffix = matches!(
+                        selection,
+                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. }
+                    );
                     let vehicles: Vec<gmb::EstimatedVehicle> = vehicles
                         .into_iter()
                         .map(|(index, mut vehicle)| {
-                            if rail_suffix && index > 0 {
+                            if leg_suffix && index > 0 {
                                 let suffix = format!("#{index}");
                                 vehicle.id.push_str(&suffix);
                                 vehicle.last_stop_id.push_str(&suffix);
@@ -5673,7 +5736,30 @@ fn RouteDetail(
                                 match eta_data {
                                     Some(Ok(ref rows)) if rows.iter().any(|eta| eta.minutes.is_some()) => rsx! {
                                         div { class: "wrc-etas",
-                                            for (index, eta) in rows.iter().filter(|eta| eta.minutes.is_some()).take(3).enumerate() {
+                                            if is_tram {
+                                                for (dest, group) in tram_eta_groups(rows) {
+                                                    div {
+                                                        key: "{dest}",
+                                                        class: "wrc-eta wrc-eta-tram",
+                                                        span { class: "wrc-eta-agency", "{dest}" }
+                                                        for eta in group {
+                                                            div { class: "wrc-eta-tram-row",
+                                                                span {
+                                                                    class: "wrc-eta-tram-num",
+                                                                    "{eta.label}"
+                                                                }
+                                                                if !eta.clock.is_empty() {
+                                                                    span { class: "wrc-eta-clock", "{eta.clock}" }
+                                                                }
+                                                                if !eta.live {
+                                                                    span { class: "wrc-eta-tram-sched", "{text(lang, Text::TramScheduled)}" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                for (index, eta) in rows.iter().filter(|eta| eta.minutes.is_some()).take(3).enumerate() {
                                                 div {
                                                     key: "{index}-{eta.label}-{eta.clock}-{eta.agency.as_deref().unwrap_or(\"\")}",
                                                     class: "wrc-eta",
@@ -5701,6 +5787,7 @@ fn RouteDetail(
                                                             }
                                                         }
                                                     }
+                                                }
                                                 }
                                             }
                                         }
@@ -6741,9 +6828,11 @@ async fn fetch_route_etas(
         }
         RouteSelection::Tram { direction } => {
             let departures = tram::upcoming_departures(&stop.id, *direction).await?;
+            // The sheet groups departures under each destination, so keep
+            // more than three upstream rows for the groups to draw from.
             Ok(departures
                 .iter()
-                .take(3)
+                .take(6)
                 .map(|departure| {
                     let name = i18n::display_name(
                         lang,
@@ -6770,6 +6859,23 @@ async fn fetch_route_etas(
                 .collect())
         }
     }
+}
+
+/// Tram departures grouped under each destination pill — several trams can
+/// share a terminus, so one cell per destination lists its times instead of
+/// repeating a big label per departure.
+fn tram_eta_groups(rows: &[EtaDisplay]) -> Vec<(String, Vec<EtaDisplay>)> {
+    let mut groups: Vec<(String, Vec<EtaDisplay>)> = Vec::new();
+    for eta in rows.iter().filter(|eta| eta.minutes.is_some()) {
+        let dest = eta.agency.clone().unwrap_or_default();
+        match groups.iter_mut().find(|(d, _)| *d == dest) {
+            Some((_, etas)) if etas.len() < 3 => etas.push(eta.clone()),
+            Some(_) => {}
+            None => groups.push((dest, vec![eta.clone()])),
+        }
+    }
+    groups.truncate(3);
+    groups
 }
 
 /// Big ETA number cell: word labels like 即將開出 get the smaller .text

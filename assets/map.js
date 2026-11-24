@@ -739,8 +739,8 @@
       const image = document.createElement("img");
       image.src = vehicleIcon;
       image.alt = "";
-      image.width = 30;
-      image.height = 30;
+      image.width = 36;
+      image.height = 36;
       element.appendChild(image);
       const marker = new maplibregl.Marker({
         element,
