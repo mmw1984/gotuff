@@ -1815,6 +1815,21 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   opacity: 0.35;
 }
 
+/* Rail/tram vehicles skip the disc badge entirely — the bare front-view
+   figure sits on the track; the SVG carries its own white outline, so
+   only a soft ground shadow is added here. */
+.live-vehicle-icon {
+  width: 36px;
+  height: 36px;
+  pointer-events: none;
+}
+
+.live-vehicle-icon img {
+  width: 36px;
+  height: 36px;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
+}
+
 .search-header {
   display: flex;
   flex: 0 0 auto;
@@ -3100,6 +3115,7 @@ body.nav-exiting .amenity-screen.under-spot {
   display: flex;
   align-items: center;
   justify-content: space-around;
+  gap: 18px;
   margin-top: 16px;
   padding: 0 15px;
 }
@@ -3129,9 +3145,11 @@ body.nav-exiting .amenity-screen.under-spot {
   white-space: nowrap;
 }
 
-/* Word labels （即將開出/即將抵達) don't fit the 34px numeric size. */
+/* Word labels （即將開出/即將抵達/Arriving/Departing) don't fit the 34px
+   numeric size; the vw floor stops three of them from overflowing a
+   360px card. */
 .wrc-eta-num.text {
-  font-size: 24px;
+  font-size: clamp(16px, 5vw, 21px);
   letter-spacing: 0;
 }
 
@@ -3169,6 +3187,19 @@ body.nav-exiting .amenity-screen.under-spot {
   font-size: 13px;
   line-height: 1.2;
   opacity: 0.8;
+}
+
+/* Tram departures render like rail: one column each, the destination sits
+   in the same agency-tag slot KMB/CTB joint routes use. */
+.wrc-etas .wrc-eta {
+  min-width: 0;
+}
+
+.wrc-eta-agency.tram-dest {
+  max-width: 104px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wrc-eta-message {

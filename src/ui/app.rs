@@ -272,7 +272,13 @@ impl RouteSelection {
             } => rail_data::mtr_line(code)
                 .map(|line| i18n::display_name(lang, line.name_zh, line.name_en))
                 .unwrap_or_else(|| Cow::Borrowed(code.as_str())),
-            Self::Tram { .. } => Cow::Borrowed(text(lang, Text::Tram)),
+            Self::Tram { direction } => Cow::Borrowed(text(
+                lang,
+                match direction {
+                    tram::Direction::Eastbound => Text::Eastbound,
+                    tram::Direction::Westbound => Text::Westbound,
+                },
+            )),
             _ => Cow::Borrowed(self.route()),
         }
     }
@@ -377,7 +383,7 @@ enum SearchEntry {
     Bus(BusRoute),
     Gmb(gmb::RouteSummary),
     Rail(RailRoute),
-    Tram,
+    Tram(tram::Direction),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,7 +402,7 @@ impl SearchEntry {
             Self::Bus(route) => &route.route,
             Self::Gmb(route) => &route.route_code,
             Self::Rail(route) => &route.code,
-            Self::Tram => "TRAM",
+            Self::Tram(..) => "TRAM",
         }
     }
 
@@ -407,7 +413,10 @@ impl SearchEntry {
             Self::Gmb(_) => 2,
             Self::Rail(route) if route.light_rail => 4,
             Self::Rail(_) => 3,
-            Self::Tram => 5,
+            Self::Tram(direction) => match direction {
+                tram::Direction::Eastbound => 5,
+                tram::Direction::Westbound => 6,
+            },
         }
     }
 }
@@ -574,7 +583,14 @@ fn search_entries(
         .map(SearchEntry::Bus)
         .chain(minibuses.into_values().map(SearchEntry::Gmb))
         .chain(rail.into_values().map(SearchEntry::Rail))
-        .chain(tram.then_some(SearchEntry::Tram))
+        .chain(if tram {
+            vec![
+                SearchEntry::Tram(tram::Direction::Eastbound),
+                SearchEntry::Tram(tram::Direction::Westbound),
+            ]
+        } else {
+            Vec::new()
+        })
         .collect::<Vec<_>>();
     let entry_rank = |entry: &SearchEntry| match entry {
         SearchEntry::Bus(route) => bus_ranks
@@ -596,7 +612,7 @@ fn search_entries(
             ))
             .copied()
             .unwrap_or(usize::MAX),
-        SearchEntry::Tram => match_rank
+        SearchEntry::Tram(..) => match_rank
             .get(&("TRAM", "TRAM"))
             .copied()
             .unwrap_or(usize::MAX),
@@ -669,9 +685,9 @@ fn viewed_route(entry: &SearchEntry) -> store::ViewedRoute {
             },
             id: route.code.clone(),
         },
-        SearchEntry::Tram => store::ViewedRoute {
+        SearchEntry::Tram(direction) => store::ViewedRoute {
             transport: store::TransportFilter::Tram,
-            id: "TRAM".to_owned(),
+            id: format!("TRAM|{}", direction.as_str()),
         },
     }
 }
@@ -686,10 +702,21 @@ fn default_search_entries(
         .iter()
         .map(|entry| (viewed_route(entry), entry))
         .collect::<HashMap<_, _>>();
-    let recent = recent
+    let mut recent = recent
         .iter()
-        .filter_map(|route| by_id.get(route).map(|entry| (*entry).clone()))
+        .filter_map(|route| {
+            // Legacy recents pre-date the East/West split: an undirected
+            // "TRAM" view resolves to the eastbound entry.
+            let mut key = route.clone();
+            if key.id == "TRAM" {
+                key.id = "TRAM|eastbound".to_owned();
+            }
+            by_id.get(&key).map(|entry| (*entry).clone())
+        })
         .collect::<Vec<_>>();
+    // A stored view can normalize onto another's entry (e.g. legacy "TRAM"
+    // → eastbound): keep each route once, first match wins.
+    recent.dedup();
     if recent.is_empty() {
         all
     } else {
@@ -1967,14 +1994,6 @@ if (window.__hkMeasurePill !== measurePill) {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",
             MapView { on_event: on_map_event, lang: language() }
-            if is_home
-                && nearby_rows
-                    .read()
-                    .iter()
-                    .any(|row| matches!(row.kind, api::nearby::DepartureKind::Tram { .. }))
-            {
-                TramNotice { lang: language() }
-            }
             match overlay_screen {
                 Screen::Home
                 | Screen::Favourites
@@ -3100,9 +3119,9 @@ fn open_nearby_row(
             transport: store::TransportFilter::Lrt,
             id: route.clone(),
         },
-        api::nearby::DepartureKind::Tram { .. } => store::ViewedRoute {
+        api::nearby::DepartureKind::Tram { direction, .. } => store::ViewedRoute {
             transport: store::TransportFilter::Tram,
-            id: "TRAM".into(),
+            id: format!("TRAM|{direction}"),
         },
     };
     boost.write().insert(viewed.clone());
@@ -3401,7 +3420,7 @@ fn NearbyRows(
                                     span {
                                         class: "nearby-line-pill",
                                         style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                        span { "{mtr::line_name(&row.route)}" }
+                                        span { "{i18n::mtr_line_name(lang, &row.route)}" }
                                     }
                                 }
                             },
@@ -3521,13 +3540,17 @@ fn NearbyResultRows(
                         },
                         row.route.clone(),
                         "result-number",
-                        if joint { "九巴 | 城巴" } else { "九巴" },
+                        if joint {
+                            format!("{} | {}", i18n::text(lang, i18n::Text::Kmb), i18n::text(lang, i18n::Text::Citybus))
+                        } else {
+                            i18n::text(lang, i18n::Text::Kmb).to_owned()
+                        },
                     ),
                     Some(api::nearby::DepartureKind::Ctb { .. }) => (
                         "linear-gradient(180deg, #1E5CA8, #1A5297)".to_owned(),
                         row.route.clone(),
                         "result-number",
-                        "城巴",
+                        i18n::text(lang, i18n::Text::Citybus).to_owned(),
                     ),
                     Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => {
                         let colour = mtr::line_colour(line_code);
@@ -3536,28 +3559,31 @@ fn NearbyResultRows(
                                 "linear-gradient(180deg, {colour}, {})",
                                 darken_hex(colour)
                             ),
-                            mtr::line_name(line_code).to_owned(),
+                            // Compact badge keeps the line code — a full
+                            // name like "Disneyland Resort Line" leaves the
+                            // destination ~23px on a 360px screen.
+                            line_code.to_owned(),
                             "result-number rail",
-                            "MTR",
+                            "MTR".to_owned(),
                         )
                     }
                     Some(api::nearby::DepartureKind::Lrt { .. }) => (
                         "linear-gradient(180deg, #CDA410, #B6930E)".to_owned(),
                         row.route.clone(),
                         "result-number",
-                        "輕鐵",
+                        i18n::text(lang, i18n::Text::LightRail).to_owned(),
                     ),
                     Some(api::nearby::DepartureKind::Gmb { .. }) => (
                         "linear-gradient(180deg, #34C759, #2EB350)".to_owned(),
                         row.route.clone(),
                         "result-number",
-                        "綠van",
+                        i18n::text(lang, i18n::Text::GreenVan).to_owned(),
                     ),
                     Some(api::nearby::DepartureKind::Tram { .. }) => (
                         "linear-gradient(180deg, #00693E, #005E37)".to_owned(),
-                        "電車".to_owned(),
+                        i18n::text(lang, i18n::Text::Tram).to_owned(),
                         "result-number",
-                        "電車",
+                        i18n::text(lang, i18n::Text::Tram).to_owned(),
                     ),
                     None => (
                         format!(
@@ -3567,7 +3593,7 @@ fn NearbyResultRows(
                         ),
                         row.route.clone(),
                         "result-number",
-                        "",
+                        String::new(),
                     ),
                 };
                 let mut termini: Vec<String> = Vec::new();
@@ -3586,7 +3612,7 @@ fn NearbyResultRows(
                 let direction = match termini.len() {
                     0 => i18n::display_name(lang, &row.stop_name, &row.stop_name_en)
                         .into_owned(),
-                    1 => format!("往 {}", termini[0]),
+                    1 => i18n::destination(lang, &termini[0]).to_owned(),
                     _ => format!("{} ⇔ {}", termini[0], termini[1]),
                 };
                 rsx! {
@@ -3927,27 +3953,34 @@ fn SearchScreen(
                                         }
                                     }
                                 }
-                                SearchEntry::Tram => {
+                                SearchEntry::Tram(direction) => {
                                     let key = viewed.id.clone();
+                                    let direction = *direction;
+                                    let (bound_text, terminus_text) = match direction {
+                                        tram::Direction::Eastbound => {
+                                            (text(lang, Text::Eastbound), text(lang, Text::TramEastTerminus))
+                                        }
+                                        tram::Direction::Westbound => {
+                                            (text(lang, Text::Westbound), text(lang, Text::TramWestTerminus))
+                                        }
+                                    };
                                     rsx! {
                                         button {
-                                            key: "tram-{key}",
+                                            key: "tram-{key}-{direction.as_str()}",
                                             class: "route-result",
                                             "data-morph-src": "route",
-                                            "data-morph-key": "search-tram-{key}",
+                                            "data-morph-key": "search-tram-{key}-{direction.as_str()}",
                                             style: "background: linear-gradient(180deg, #00693E, #005E37);",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
                                                 record_route_view(viewed.clone());
-                                                on_open.call(RouteSelection::Tram {
-                                                    direction: tram::Direction::Eastbound,
-                                                });
+                                                on_open.call(RouteSelection::Tram { direction });
                                             },
-                                            span { class: "result-number", "{text(lang, Text::Tram)}" }
+                                            span { class: "result-number", "{bound_text}" }
                                             span { class: "result-detail",
                                                 strong { "{text(lang, Text::Tram)}" }
                                                 span { class: "result-direction",
-                                                    "{text(lang, Text::TramEndpoints)}"
+                                                    "{i18n::destination(lang, terminus_text)}"
                                                 }
                                             }
                                         }
@@ -4711,7 +4744,20 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<I
             }
         }
         RouteSelection::Tram { direction } => {
-            vec![tram_ranked_set(*direction, stops, chrono::Utc::now().timestamp()).await]
+            let now = chrono::Utc::now().timestamp();
+            let mut sets = vec![tram_ranked_set(*direction, stops, now).await];
+            // Trams run both bounds on the one map — infer the opposite
+            // direction too; its marker stops carry the "#1" leg suffix.
+            let other = match direction {
+                tram::Direction::Eastbound => tram::Direction::Westbound,
+                tram::Direction::Westbound => tram::Direction::Eastbound,
+            };
+            if let Ok(other_stops) =
+                load_route_stops(&RouteSelection::Tram { direction: other }).await
+            {
+                sets.push(tram_ranked_set(other, &other_stops, now).await);
+            }
+            sets
         }
     }
 }
@@ -4981,15 +5027,62 @@ fn RouteDetail(
                             }
                             return;
                         }
-                        RouteSelection::Tram { .. } => {
+                        RouteSelection::Tram { direction } => {
                             // Draw the direction's own track, not the whole
                             // network: the flattened route is also the marker
                             // interpolation space, and the unordered bundled
                             // pieces would send trams through unrelated
                             // fragments.
-                            let (path, markers) = tram_route_geometry(&map_stops);
-                            let track: Vec<Vec<[f64; 2]>> =
+                            let (path, mut markers) = tram_route_geometry(&map_stops);
+                            let mut track: Vec<Vec<[f64; 2]>> =
                                 vec![path.iter().map(|&(lat, lon)| [lon, lat]).collect()];
+                            // Both bounds ride the same map: the opposite
+                            // direction's track becomes the second drawn
+                            // part and its marker stops carry the "#1" leg
+                            // suffix, matching the "eta" channel sets. The
+                            // JS flattens the MultiLineString into
+                            // path + junction chord + other path, so the
+                            // along offsets shift by that prefix length.
+                            let other = match direction {
+                                tram::Direction::Eastbound => tram::Direction::Westbound,
+                                tram::Direction::Westbound => tram::Direction::Eastbound,
+                            };
+                            if let Ok(other_stops) =
+                                load_route_stops(&RouteSelection::Tram { direction: other }).await
+                            {
+                                let other_map_stops: Vec<super::map::MapStop> = other_stops
+                                    .iter()
+                                    .filter_map(|stop| {
+                                        Some(super::map::MapStop {
+                                            id: stop.id.clone(),
+                                            name: stop.name(lang).into_owned(),
+                                            lat: stop.lat?,
+                                            lon: stop.lon?,
+                                            distance_along: None,
+                                        })
+                                    })
+                                    .collect();
+                                let (other_path, other_markers) =
+                                    tram_route_geometry(&other_map_stops);
+                                if let (Some(&tail), Some(&head)) =
+                                    (path.last(), other_path.first())
+                                {
+                                    let base = api::shape::cumulative_distances(&path)
+                                        .last()
+                                        .copied()
+                                        .unwrap_or(0.0)
+                                        + api::shape::haversine_m(tail, head);
+                                    track.push(
+                                        other_path.iter().map(|&(lat, lon)| [lon, lat]).collect(),
+                                    );
+                                    for mut marker in other_markers {
+                                        marker.id = format!("{}#1", marker.id);
+                                        marker.distance_along =
+                                            marker.distance_along.map(|d| d + base);
+                                        markers.push(marker);
+                                    }
+                                }
+                            }
                             map::set_track(&track, &colour);
                             projected_map_stops.set(markers);
                             return;
@@ -5108,7 +5201,7 @@ fn RouteDetail(
         if let Some(task) = map_task.write().take() {
             task.cancel();
         }
-        map::set_live_buses("", "", &[], &[], &[]);
+        map::set_live_buses("", "", &[], &[], &[], "");
     });
     use_effect(use_reactive!(|(
         route_for_live_buses,
@@ -5168,15 +5261,20 @@ fn RouteDetail(
                 if matches!(pref, Some(LiveSource::Eta)) {
                     agencies.clear();
                 }
-                map::set_live_buses(&bus.route, direction, &agencies, &stops, &bounds);
+                map::set_live_buses(&bus.route, direction, &agencies, &stops, &bounds, "bus");
             }
             RouteSelection::Gmb { .. } => {
-                map::set_live_buses(selection.route(), "", &[], &stops, &[])
+                map::set_live_buses(selection.route(), "", &[], &stops, &[], "gmb")
             }
             RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => {
                 // Rail and trams run on ranked-ETA inference only — register
                 // a live session like GMB so set_gmb_vehicles accepts pushes.
-                map::set_live_buses(selection.route(), "", &[], &stops, &[])
+                let kind = if matches!(selection, RouteSelection::Tram { .. }) {
+                    "tram"
+                } else {
+                    "rail"
+                };
+                map::set_live_buses(selection.route(), "", &[], &stops, &[], kind)
             }
         }
         // Light rail has no ranked-ETA inference yet — every other selection
@@ -5256,17 +5354,20 @@ fn RouteDetail(
                                 .abs()
                                 <= 30
                     });
-                    // Rail branch legs interpolate on their own polyline:
-                    // their marker stops carry a `#leg` suffix, so the
-                    // vehicles do too — leg 0 keeps raw ids shared with the
-                    // trunk. Only rail legs suffix: joint bus routes also
-                    // emit several sets, but the partner's stops are
-                    // registered under raw ids.
-                    let rail_suffix = matches!(selection, RouteSelection::Rail { .. });
+                    // Rail branch legs and the tram's opposite direction
+                    // interpolate on their own polyline: their marker stops
+                    // carry a `#leg` suffix, so the vehicles do too — leg 0
+                    // keeps raw ids shared with the trunk. Bus joint sets
+                    // don't suffix: the partner's stops are registered
+                    // under raw ids.
+                    let leg_suffix = matches!(
+                        selection,
+                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. }
+                    );
                     let vehicles: Vec<gmb::EstimatedVehicle> = vehicles
                         .into_iter()
                         .map(|(index, mut vehicle)| {
-                            if rail_suffix && index > 0 {
+                            if leg_suffix && index > 0 {
                                 let suffix = format!("#{index}");
                                 vehicle.id.push_str(&suffix);
                                 vehicle.last_stop_id.push_str(&suffix);
@@ -5615,7 +5716,16 @@ fn RouteDetail(
             div {
                 class: if expanded() { "route-sheet timeline-expanded" } else { "route-sheet" },
                 style: "--route-color: {route.colour()};",
-                if is_tram {
+                // The service notice only earns the popup when the open stop
+                // can't offer a departure — while ETAs are flowing it is
+                // just covering live data.
+                if is_tram
+                    && match &eta_data {
+                        Some(Ok(rows)) => rows.iter().all(|eta| eta.minutes.is_none()),
+                        Some(Err(())) => true,
+                        None => false,
+                    }
+                {
                     TramNotice { lang }
                 }
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
@@ -5674,7 +5784,8 @@ fn RouteDetail(
                                                     if eta.agency.is_some() || (is_tram && !eta.live) {
                                                         div { class: "wrc-eta-tags",
                                                             if let Some(ref agency) = eta.agency {
-                                                                span { class: "wrc-eta-agency",
+                                                                span {
+                                                                    class: if is_tram { "wrc-eta-agency tram-dest" } else { "wrc-eta-agency" },
                                                                     {match agency.as_str() {
                                                                         "KMB" => text(lang, Text::Kmb),
                                                                         "CTB" => text(lang, Text::Citybus),
@@ -6737,7 +6848,6 @@ async fn fetch_route_etas(
                         &departure.destination_tc,
                         &departure.destination_en,
                     );
-                    let destination = i18n::destination(lang, name.as_ref());
                     EtaDisplay {
                         label: if departure.minutes_until <= 0 {
                             if departure.estimated_dep_time.is_some() {
@@ -6751,7 +6861,10 @@ async fn fetch_route_etas(
                         clock: clock_from_minutes(departure.minutes_until),
                         live: !departure.scheduled,
                         minutes: Some(departure.minutes_until),
-                        agency: Some(destination),
+                        // Abbreviated terminus keeps the pill narrow enough
+                        // for three columns on a 360px card ("往/To" is
+                        // already in the sheet header).
+                        agency: Some(tram_pill_dest(&name)),
                     }
                 })
                 .collect())
@@ -6766,10 +6879,25 @@ fn eta_num_class(label: &str, live: bool) -> String {
     if live {
         class.push_str(" live");
     }
-    if !label.is_ascii() {
+    // Word labels (Arriving/Departing/即將抵達) get the smaller .text
+    // variant; numeric labels ("4m") keep the big size.
+    let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if is_word {
         class.push_str(" text");
     }
     class
+}
+
+/// Abbreviate a tram destination for the narrow ETA pill
+/// ("Whitty Street" → "Whitty St", "筲箕灣總站" → "筲箕灣").
+fn tram_pill_dest(name: &str) -> String {
+    name.replace(" & Terminus", "")
+        .replace(" Terminus", "")
+        .replace("Street", "St")
+        .replace("Market", "Mkt")
+        .trim_end_matches('站')
+        .trim_end_matches('總')
+        .to_owned()
 }
 
 /// The CTB direction code serving the same physical direction as a joint KMB

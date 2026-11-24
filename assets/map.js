@@ -715,7 +715,8 @@
   // Wheels-style marker: 32px white disc ringed in the operator colour, the
   // route number in the same colour, a pulsing ring, and a conic progress
   // arc for the share of the segment travelled. ETA-inferred and tracked
-  // buses look identical.
+  // buses look identical. Rail and tram vehicles instead drop the whole
+  // badge: a bare front-view vehicle figure sits directly on the track.
   function addLiveMarker(key, agency, coordinates, routeNumber, progress) {
     const estimated = agency === "eta";
     const colour =
@@ -726,9 +727,33 @@
           : (typeof liveConfig === "object" && liveConfig && liveConfig.colour) ||
             "#34C759";
     const element = document.createElement("div");
+    element.style.zIndex = "15";
+    const vehicleIcon =
+      liveConfig?.kind === "tram"
+        ? markerIcons.liveTram
+        : liveConfig?.kind === "rail"
+          ? markerIcons.liveTrain
+          : null;
+    if (vehicleIcon) {
+      element.className = "live-vehicle-icon";
+      const image = document.createElement("img");
+      image.src = vehicleIcon;
+      image.alt = "";
+      image.width = 36;
+      image.height = 36;
+      element.appendChild(image);
+      const marker = new maplibregl.Marker({
+        element,
+        anchor: "center",
+        offset: [0, 0],
+      })
+        .setLngLat(coordinates)
+        .addTo(map);
+      liveMarkers.set(key, { marker, element, colour });
+      return;
+    }
     element.className = "live-bus-marker";
     element.style.setProperty("--live-bus-color", colour);
-    element.style.zIndex = "15";
     const pulse = document.createElement("span");
     pulse.className = "live-bus-pulse";
     element.appendChild(pulse);
@@ -1066,6 +1091,7 @@
           ? config.bounds
           : {},
       stops: Array.isArray(config?.stops) ? config.stops : [],
+      kind: String(config?.kind || ""),
     };
     // An empty route means "no live session" (leaving a route screen);
     // GMB routes pass their number with no socket agencies — they run on
@@ -2286,6 +2312,7 @@
         bounds: liveConfig?.bounds || {},
         stops: config.stops?.length ? config.stops : liveConfig?.stops || [],
         colour: config.colour || liveConfig?.colour || null,
+        kind: liveConfig?.kind || "",
       };
       handleLiveMessage("eta", {
         data: JSON.stringify({ active_buses: config.vehicles || [] }),

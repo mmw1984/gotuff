@@ -224,8 +224,8 @@ translations! {
     ServiceNotice => "服務通告", "Service update";
     DismissToday => "今日不再顯示", "Not today";
     DismissForever => "永久忽略", "Never show again";
-    Eastbound => "往東", "East";
-    Westbound => "往西", "West";
+    Eastbound => "東行", "East";
+    Westbound => "西行", "West";
     ToiletSearchPlaceholder => "搜尋廁所…", "Search toilets…";
     WaterSearchPlaceholder => "搜尋水機…", "Search water points…";
     NoMatchingToilets => "搵唔到符合嘅廁所", "No matching toilets";
