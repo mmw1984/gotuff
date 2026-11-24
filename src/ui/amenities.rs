@@ -159,6 +159,35 @@ fn fly_to(lat: f64, lon: f64, label: &str, colour: &str) {
     map::fit_route(&[[lon - e, lat - e], [lon + e, lat + e]], None);
 }
 
+/// Hand the spot to Google Maps. geo:/intent: URLs clicked inside the WebView
+/// never leave the page, so the Android native bridge fires the Intent; on
+/// desktop (or if the bridge is missing) open the web URL in a new tab.
+fn open_in_google_maps(lat: f64, lon: f64, label: &str) {
+    if lat == 0.0 && lon == 0.0 {
+        return;
+    }
+    let label = label.replace('\\', "\\\\").replace('\'', "\\'");
+    dioxus::document::eval(&format!(
+        r#"if (typeof window.HkAndroid?.openMap === "function") {{
+    window.HkAndroid.openMap({lat}, {lon}, '{label}');
+}} else if (/iPhone|iPad|iPod/.test(navigator.userAgent)) {{
+    // wry iOS hands non-http(s) navigations to UIApplication.open, which
+    // launches Google Maps; window.open would silently do nothing there.
+    // If Google Maps isn't installed fall back to Apple Maps, unless the
+    // app already left the foreground (i.e. Google Maps did open).
+    const t = setTimeout(() => {{
+        window.removeEventListener("visibilitychange", c);
+        if (!document.hidden) window.location.href = "maps://?q={lat},{lon}";
+    }}, 800);
+    const c = () => {{ clearTimeout(t); window.removeEventListener("visibilitychange", c); }};
+    window.addEventListener("visibilitychange", c);
+    window.location.href = "comgooglemaps://?q={lat},{lon}&center={lat},{lon}";
+}} else {{
+    window.open("https://www.google.com/maps/search/?api=1&query={lat}%2C{lon}", "_blank");
+}}"#
+    ));
+}
+
 fn toilet_match(group: &ToiletGroup, needle: &str) -> bool {
     needle.is_empty()
         || [
@@ -987,10 +1016,12 @@ fn FountainDetail(fountain: Fountain, lang: Lang, on_map: EventHandler<()>) -> E
                             }
                         }
                     }
-                    button {
-                        class: "amenity-map-btn",
-                        onclick: move |_| on_map.call(()),
-                        "{text(lang, Text::ShowOnMap)}"
+                    if fountain.lat() != 0.0 || fountain.lon() != 0.0 {
+                        button {
+                            class: "amenity-map-btn",
+                            onclick: move |_| on_map.call(()),
+                            "{text(lang, Text::ShowOnMap)}"
+                        }
                     }
                     if !photos.is_empty() {
                         div { class: "amenity-photos",
@@ -1135,11 +1166,11 @@ pub fn AmenitySpotScreen(
                 onclick: move |_| on_close.call(()),
                 CloseIcon {}
             }
-            div { class: "amenity-spot-label",
-                span { class: "amenity-spot-kind", {kind_glyph(kind)} }
-                strong { "{name}" }
-            }
             div { class: "amenity-spot-sheet",
+                div { class: "amenity-spot-label",
+                    span { class: "amenity-spot-kind", {kind_glyph(kind)} }
+                    strong { "{name}" }
+                }
                 div { class: "nearby-sheet-handle" }
                 div { class: "amenity-spot-card", style: "--spot-colour:{colour}",
                     strong { class: "amenity-spot-card-name", "{name}" }
@@ -1157,7 +1188,7 @@ pub fn AmenitySpotScreen(
                             lang,
                             on_map: move |_| {
                                 fly_to(lat, lon, &map_label, colour);
-                                on_close.call(());
+                                open_in_google_maps(lat, lon, &map_label);
                             },
                         }
                     },
@@ -1167,7 +1198,7 @@ pub fn AmenitySpotScreen(
                             lang,
                             on_map: move |_| {
                                 fly_to(lat, lon, &map_label2, colour);
-                                on_close.call(());
+                                open_in_google_maps(lat, lon, &map_label2);
                             },
                         }
                     },

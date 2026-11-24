@@ -1,10 +1,12 @@
 package dev.dioxus.main
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.os.Handler
@@ -144,6 +146,33 @@ class HkNativeBridge private constructor(
 
     @JavascriptInterface
     fun moveToBack() = onMain { activity.moveTaskToBack(true) }
+
+    // "喺地圖顯示" hands the spot to Google Maps; a geo: URI from JS never
+    // leaves the WebView, so the page calls the bridge instead. Falls back to
+    // any geo handler (or the browser) when Maps isn't installed.
+    @JavascriptInterface
+    fun openMap(lat: Double, lon: Double, label: String) = onMain {
+        val uri = Uri.parse(
+            "geo:$lat,$lon?q=$lat,$lon(${Uri.encode(label)})"
+        )
+        // Google Maps first, then any geo handler, then the maps web URL so a
+        // device with no map app still lands somewhere (a browser).
+        listOf(
+            Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.maps"),
+            Intent(Intent.ACTION_VIEW, uri),
+            Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.google.com/maps/search/?api=1&query=$lat%2C$lon")
+            ),
+        ).any { intent ->
+            try {
+                activity.startActivity(intent)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
 
     // Synchronous read for the JS side: returns the cached network/GPS
     // last-known fix so the map can *open* centred on the user's real

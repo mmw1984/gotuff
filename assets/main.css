@@ -2790,17 +2790,25 @@ body.nav-return .walk-nav {
   visibility: hidden;
 }
 
+/* While the spot page slides away, the finder underneath must already be
+ * visible — same reveal contract the other nav exits use. */
+body.nav-exiting .amenity-screen.under-spot {
+  visibility: visible;
+}
+
 /* .amenity-spot is pointer-events:none so the map pans; the close button
    opts back in like the sheet does. */
 .amenity-spot .map-tool.close {
   pointer-events: auto;
 }
 
+/* Sits inside the sheet anchored to its top edge, so the place name rides
+   * up with the card as the sheet is pulled over the map. */
 .amenity-spot-label {
-  position: fixed;
+  position: absolute;
   z-index: 0;
   right: 90px;
-  bottom: calc(var(--spot-sheet) + 10px);
+  bottom: calc(100% + 10px);
   left: 18px;
   display: flex;
   flex-direction: column;
