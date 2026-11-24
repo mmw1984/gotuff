@@ -1423,7 +1423,7 @@ html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-labe
   /* B's own timing: the caption fades in while the keys are still
      dissolving (done by 30%, vs the shared variant's 60%), so the
      shrinking bubble never reads as an empty capsule. */
-  animation: search-b-pill-label-close 300ms ease-out both;
+  animation: search-b-label-close 300ms ease-out both;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh:has(.search-keypad-clip) .search-morph-pill {
@@ -1609,7 +1609,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   }
 }
 
-@keyframes search-b-pill-label-close {
+@keyframes search-b-label-close {
   /* The caption fades in on the same beat the keys fade out
      (search-b-keypad-fade: gone by 25%), so the bubble shows pill
      content continuously instead of going blank mid-shrink. */

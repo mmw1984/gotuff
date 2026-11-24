@@ -104,7 +104,7 @@ test('B carries the visible keypad inside the same clipped bubble in both direct
   // (gone by 25%) so the bubble never shows as an empty capsule.
   assert.match(
     rule(`${search}.search-closing .search-morph-pill-label`),
-    /animation: search-b-pill-label-close 300ms ease-out both;/,
+    /animation: search-b-label-close 300ms ease-out both;/,
   );
   assert.doesNotMatch(css, /search-b-kbd-keys-(?:in|out|return)/);
 });
