@@ -4934,7 +4934,16 @@ fn RouteDetail(
                             return;
                         }
                         RouteSelection::Tram { .. } => {
-                            projected_map_stops.set(tram_marker_stops(&map_stops));
+                            // Draw the direction's own track, not the whole
+                            // network: the flattened route is also the marker
+                            // interpolation space, and the unordered bundled
+                            // pieces would send trams through unrelated
+                            // fragments.
+                            let (path, markers) = tram_route_geometry(&map_stops);
+                            let track: Vec<Vec<[f64; 2]>> =
+                                vec![path.iter().map(|&(lat, lon)| [lon, lat]).collect()];
+                            map::set_track(&track, &colour);
+                            projected_map_stops.set(markers);
                             return;
                         }
                         _ => {}
@@ -5199,13 +5208,17 @@ fn RouteDetail(
                                 .abs()
                                 <= 30
                     });
-                    // Branch legs interpolate on their own polyline: their
-                    // marker stops carry a `#leg` suffix, so the vehicles do
-                    // too — leg 0 keeps raw ids shared with the trunk.
+                    // Rail branch legs interpolate on their own polyline:
+                    // their marker stops carry a `#leg` suffix, so the
+                    // vehicles do too — leg 0 keeps raw ids shared with the
+                    // trunk. Only rail legs suffix: joint bus routes also
+                    // emit several sets, but the partner's stops are
+                    // registered under raw ids.
+                    let rail_suffix = matches!(selection, RouteSelection::Rail { .. });
                     let vehicles: Vec<gmb::EstimatedVehicle> = vehicles
                         .into_iter()
                         .map(|(index, mut vehicle)| {
-                            if index > 0 {
+                            if rail_suffix && index > 0 {
                                 let suffix = format!("#{index}");
                                 vehicle.id.push_str(&suffix);
                                 vehicle.last_stop_id.push_str(&suffix);
@@ -6118,28 +6131,36 @@ fn rail_marker_geometry(
     // alongs index the same flattened polyline the JS interpolates over:
     // a leg whose END meets the accumulated tail is reversed and joined.
     let mut glued_parts: Vec<Vec<(f64, f64)>> = Vec::new();
-    {
-        let mut tail_check: Vec<(f64, f64)> = Vec::new();
-        for part in &leg_shapes {
-            let mut part = part.clone();
-            if let (Some(&tail), Some(&first), Some(&last)) =
-                (tail_check.last(), part.first(), part.last())
-            {
-                if first != tail && last == tail {
-                    part.reverse();
-                }
+    // `flattened` is the array map.js interpolates over, including the
+    // chord it draws between two disconnected parts — marker offsets must
+    // come from ITS cumulative distances or a leg after a gap (e.g. the
+    // Admiralty→Lok Ma Chau jump) lands kilometres early.
+    let mut flattened: Vec<(f64, f64)> = Vec::new();
+    let mut part_starts: Vec<usize> = Vec::new();
+    for part in &leg_shapes {
+        let mut part = part.clone();
+        if let (Some(&tail), Some(&first), Some(&last)) =
+            (flattened.last(), part.first(), part.last())
+        {
+            if first != tail && last == tail {
+                part.reverse();
             }
-            for point in &part {
-                if tail_check.last() != Some(point) {
-                    tail_check.push(*point);
-                }
-            }
-            glued_parts.push(part);
         }
+        part_starts.push(flattened.len());
+        for &point in &part {
+            if flattened.last() != Some(&point) {
+                flattened.push(point);
+            }
+        }
+        glued_parts.push(part);
     }
-    let mut offset = 0.0;
+    let flat_distances = api::shape::cumulative_distances(&flattened);
     let mut markers = Vec::new();
     for (index, (leg, shape)) in legs.iter().zip(glued_parts.iter()).enumerate() {
+        let offset = flat_distances
+            .get(part_starts[index])
+            .copied()
+            .unwrap_or(0.0);
         let distances = api::shape::cumulative_distances(shape);
         for code in leg {
             let Some(stop) = by_code(code) else {
@@ -6159,50 +6180,98 @@ fn rail_marker_geometry(
                 distance_along: Some(offset + along),
             });
         }
-        offset += distances.last().copied().unwrap_or(0.0);
     }
     Some((leg_shapes, markers))
 }
 
-/// Marker interpolation space for the tram network: each stop's along onto
-/// the concatenated track (same part order and gluing rule as map.js's
-/// `flattenRouteCoords`), so trams interpolate along real rails instead of
-/// chords across gaps.
-fn tram_marker_stops(map_stops: &[super::map::MapStop]) -> Vec<super::map::MapStop> {
+/// The track a tram direction actually rides: walk the stop list in order,
+/// splicing in the best-covering bundled piece for each uncovered stretch.
+/// The bundled `tram_track.geojson` parts are unordered, so indexing the
+/// whole-network concatenation sends markers through unrelated fragments —
+/// the marker space must be this connected path instead.
+fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if stops.len() < 2 {
+        return stops.to_vec();
+    }
     let parts: Vec<Vec<(f64, f64)>> = tram::track()
         .iter()
         .map(|line| line.iter().map(|&[lon, lat]| (lat, lon)).collect())
         .collect();
-    // Mirror flattenRouteCoords: a part whose END meets the accumulated tail
-    // is reversed and joined; anything else appends as-is, gaps included.
-    let mut glued: Vec<(f64, f64)> = Vec::new();
-    for part in &parts {
-        let mut part = part.clone();
-        if let (Some(&tail), Some(&first), Some(&last)) = (glued.last(), part.first(), part.last())
-        {
-            if first != tail && last == tail {
-                part.reverse();
-            }
+    const COVER: f64 = 120.0;
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut uncovered = 0usize;
+    let mut guard = 0usize;
+    while uncovered < stops.len() && guard < parts.len() + 2 {
+        guard += 1;
+        // The piece covering the earliest uncovered stop and the most
+        // stops after it rides the longest stretch of the route.
+        let best = parts
+            .iter()
+            .filter(|part| polyline_covers(part, stops[uncovered], COVER))
+            .map(|part| {
+                let last = stops
+                    .iter()
+                    .rposition(|&s| polyline_covers(part, s, COVER))
+                    .unwrap_or(uncovered);
+                (part, last)
+            })
+            .max_by_key(|(_, last)| *last);
+        let Some((part, last)) = best else {
+            // No track near this stop — keep a chord vertex so the marker
+            // still progresses past it.
+            out.push(stops[uncovered]);
+            uncovered += 1;
+            continue;
+        };
+        let seg = &stops[uncovered..=last];
+        let part = orient_polyline(part.clone(), seg);
+        let dists = api::shape::cumulative_distances(&part);
+        let a0 = api::shape::project_stop_onto_shape(&part, &dists, seg[0]);
+        let a1 = api::shape::project_stop_onto_shape(&part, &dists, *seg.last().unwrap());
+        let mut piece = slice_polyline(&part, &dists, a0.min(a1), a0.max(a1));
+        if let Some(&tail) = out.last() {
+            // Splice at the vertex nearest the accumulated tail so the new
+            // piece starts where the previous one left off.
+            let junction = piece
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    api::shape::haversine_m(**a, tail)
+                        .partial_cmp(&api::shape::haversine_m(**b, tail))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            piece = piece.split_off(junction.min(piece.len().saturating_sub(1)));
         }
-        for point in part {
-            if glued.last() != Some(&point) {
-                glued.push(point);
-            }
-        }
+        out.extend(piece);
+        uncovered = last + 1;
     }
-    let distances = api::shape::cumulative_distances(&glued);
-    map_stops
+    out
+}
+
+/// Marker interpolation space for a tram direction: the direction's own
+/// track path (see `tram_route_track`) to draw, plus each stop's along onto
+/// it, so trams interpolate along real rails in travel order.
+fn tram_route_geometry(
+    map_stops: &[super::map::MapStop],
+) -> (Vec<(f64, f64)>, Vec<super::map::MapStop>) {
+    let lls: Vec<(f64, f64)> = map_stops.iter().map(|stop| (stop.lat, stop.lon)).collect();
+    let path = tram_route_track(&lls);
+    let distances = api::shape::cumulative_distances(&path);
+    let markers = map_stops
         .iter()
         .map(|stop| {
             let mut stop = stop.clone();
             stop.distance_along = Some(api::shape::project_stop_onto_shape(
-                &glued,
+                &path,
                 &distances,
                 (stop.lat, stop.lon),
             ));
             stop
         })
-        .collect()
+        .collect();
+    (path, markers)
 }
 
 async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, String> {
@@ -9408,7 +9477,8 @@ mod tests {
             lon: 114.1417,
             distance_along: None,
         }];
-        let markers = super::tram_marker_stops(&stops);
+        let (path, markers) = super::tram_route_geometry(&stops);
         assert!(markers[0].distance_along.is_some());
+        assert!(!path.is_empty());
     }
 }
