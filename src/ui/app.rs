@@ -4482,7 +4482,20 @@ async fn mtr_ranked_sets(code: &str, direction: u8, now: i64) -> Vec<InferredSet
         times.sort_unstable();
         arrivals.insert(station.to_string(), times);
     }
+    let specials: &[&'static str] = rail_data::mtr_line(code)
+        .map(|line| line.special_service_stations)
+        .unwrap_or(&[]);
     legs.iter()
+        .filter(|leg| {
+            // A leg serving a special-service station only runs while that
+            // station is open — otherwise regular trains get projected
+            // onto its alignment and duplicate (e.g. Fo Tan trains on the
+            // 馬場 loop off race days).
+            leg.iter().all(|code| {
+                !specials.contains(code)
+                    || arrivals.get(*code).is_some_and(|times| !times.is_empty())
+            })
+        })
         .map(|leg| {
             let coords: Vec<Option<(f64, f64)>> = leg
                 .iter()
