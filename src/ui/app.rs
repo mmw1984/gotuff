@@ -6234,7 +6234,9 @@ fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
         let dists = api::shape::cumulative_distances(&part);
         let a0 = api::shape::project_stop_onto_shape(&part, &dists, seg[0]);
         let a1 = api::shape::project_stop_onto_shape(&part, &dists, *seg.last().unwrap());
-        let mut start = a0.min(a1);
+        let mut lo = a0.min(a1);
+        let mut hi = a0.max(a1);
+        let mut tail_first = false;
         if let Some(&tail) = out.last() {
             // Splice at the shared rail junction BEFORE trimming to the
             // covered range: the vertex nearest the accumulated tail is
@@ -6250,10 +6252,26 @@ fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
                 })
                 .map(|(i, _)| dists[i]);
             if let Some(junction) = junction {
-                start = start.min(junction);
+                // The splice can sit past the covered stretch (e.g. a one-stop
+                // run like Hong Kong Cemetery): then the rail approaches from
+                // the far end, so include it there and emit the piece
+                // tail-first — a bare min() leaves a zero-length slice and
+                // the stop's marker projects onto unrelated track.
+                tail_first = junction > hi;
+                lo = lo.min(junction);
+                hi = hi.max(junction);
             }
         }
-        let piece = slice_polyline(&part, &dists, start, a0.max(a1));
+        let mut piece = slice_polyline(&part, &dists, lo, hi);
+        if tail_first {
+            piece.reverse();
+        }
+        if piece.is_empty() {
+            // Degenerate slice (junction coincides with the covered end):
+            // keep the last covered stop's on-rail point so the marker
+            // still progresses past it.
+            piece.push(api::shape::point_at_distance(&part, &dists, a0.max(a1)));
+        }
         out.extend(piece);
         uncovered = last + 1;
     }
