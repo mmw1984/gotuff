@@ -696,7 +696,7 @@ fn default_search_entries(
         .iter()
         .map(|entry| (viewed_route(entry), entry))
         .collect::<HashMap<_, _>>();
-    let recent = recent
+    let mut recent = recent
         .iter()
         .filter_map(|route| {
             // Legacy recents pre-date the East/West split: an undirected
@@ -708,6 +708,9 @@ fn default_search_entries(
             by_id.get(&key).map(|entry| (*entry).clone())
         })
         .collect::<Vec<_>>();
+    // A stored view can normalize onto another's entry (e.g. legacy "TRAM"
+    // → eastbound): keep each route once, first match wins.
+    recent.dedup();
     if recent.is_empty() {
         all
     } else {
