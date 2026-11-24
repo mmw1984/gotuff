@@ -9476,8 +9476,14 @@ mod tests {
         assert!(markers.iter().any(|stop| stop.id == "ADM"));
         assert!(markers.iter().any(|stop| stop.id == "LMC#1"));
         assert!(markers.iter().any(|stop| stop.id == "ADM#1"));
-        // The race-day leg calls at Racecourse (大學 → 馬場 → 沙田).
+        // The race-day leg calls at Racecourse (大學 → 馬場 → 沙田) and its
+        // track actually runs through the station, not via Fo Tan.
         assert!(markers.iter().any(|stop| stop.id == "RAC#2"));
+        let rac = rail_data::mtr_station("RAC").unwrap();
+        let near_rac = shapes[2]
+            .iter()
+            .any(|&p| crate::api::shape::haversine_m(p, (rac.lat, rac.lon)) < 100.0);
+        assert!(near_rac, "race-day leg shape must pass through RAC");
         assert!(markers
             .iter()
             .all(|stop| stop.distance_along.unwrap_or(-1.0) >= 0.0));
