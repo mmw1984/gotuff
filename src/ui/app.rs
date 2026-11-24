@@ -254,19 +254,9 @@ impl RouteSelection {
         match self {
             Self::Bus(route) => &route.route,
             Self::Gmb { choice, .. } => &choice.route_code,
-            // Light rail shows its number (615); metro lines show the Chinese
-            // name (觀塘線) like Wheels, not the code (KTL).
-            Self::Rail {
-                code, light_rail, ..
-            } => {
-                if *light_rail {
-                    code
-                } else {
-                    rail_data::mtr_line(code)
-                        .map(|line| line.name_zh)
-                        .unwrap_or(code)
-                }
-            }
+            // Light rail shows its number (615); metro lines show the code
+            // (KTL) — the localized name goes through route_display().
+            Self::Rail { code, .. } => code,
             Self::Tram { .. } => "電車", // raw label: route-code fallback, display goes through route_display()
         }
     }
@@ -396,6 +386,8 @@ struct RailRoute {
     light_rail: bool,
     origin: String,
     destination: String,
+    origin_en: String,
+    destination_en: String,
 }
 
 impl SearchEntry {
@@ -567,6 +559,8 @@ fn search_entries(
                     light_rail: route.operator == "LRT",
                     origin: route.origin.clone(),
                     destination: route.destination.clone(),
+                    origin_en: route.origin_en.clone(),
+                    destination_en: route.destination_en.clone(),
                 });
             }
             "TRAM" if mode != SearchMode::Minibus => {
@@ -3920,12 +3914,14 @@ fn SearchScreen(
                                                 on_rail_open.call((code.clone(), light_rail));
                                             },
                                             span { class: if route.light_rail { "result-number" } else { "result-number rail" },
-                                                if route.light_rail { "{route.code}" } else { "{mtr::line_name(&route.code)}" }
+                                                if route.light_rail { "{route.code}" } else {
+                                                    "{rail_data::mtr_line(&route.code).map(|line| i18n::display_name(lang, line.name_zh, line.name_en)).unwrap_or_else(|| Cow::Borrowed(route.code.as_str()))}"
+                                                }
                                             }
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
-                                                    "{route.origin} ⇔ {destination}"
+                                                    "{i18n::display_name(lang, &route.origin, &route.origin_en)} ⇔ {i18n::display_name(lang, &destination, &route.destination_en)}"
                                                 }
                                             }
                                         }
@@ -4381,6 +4377,213 @@ struct ArrivalSet {
     segment_secs: Vec<Option<u32>>,
 }
 
+/// Buses and minibuses feed `infer_vehicles` one free-text ETA feed per stop;
+/// rail and trams feed `infer_ranked_vehicles` sorted arrival timestamps —
+/// every rank on a fixed-guideway service is a distinct real vehicle.
+enum InferredSet {
+    Eta(ArrivalSet),
+    Ranked {
+        stops: Vec<(String, Vec<i64>)>,
+        segment_metres: Vec<Option<f64>>,
+        segment_secs: Vec<Option<u32>>,
+    },
+}
+
+/// Contiguous travel paths through a rail line in the selected direction —
+/// one leg for the main line plus one per branch (the branch legs splice
+/// into/out of the main path at their junction so every listed station sits
+/// on a physically connected sequence).
+fn rail_legs(code: &str, direction: u8) -> Vec<Vec<&'static str>> {
+    let Some(line) = rail_data::mtr_line(code) else {
+        return Vec::new();
+    };
+    let reverse = direction == 2;
+    let main: Vec<&'static str> = line.stations.to_vec();
+    let main_t: Vec<&'static str> = if reverse {
+        main.into_iter().rev().collect()
+    } else {
+        main
+    };
+    let main_pos: HashMap<&'static str, usize> = main_t
+        .iter()
+        .enumerate()
+        .map(|(index, code)| (*code, index))
+        .collect();
+    let mut legs = vec![main_t.clone()];
+    for branch in line.branches {
+        let mut branch_t: Vec<&'static str> = branch.stations.to_vec();
+        if reverse {
+            branch_t.reverse();
+        }
+        // The junction is the last station the branch shares with the main
+        // line in travel order.
+        let Some(junction_index) = branch_t
+            .iter()
+            .rposition(|code| main_pos.contains_key(code))
+        else {
+            continue;
+        };
+        let junction = branch_t[junction_index];
+        let main_index = main_pos[junction];
+        let leg: Vec<&'static str> = if junction_index + 1 < branch_t.len() {
+            // Main line reaches the junction, then the branch continues to
+            // its own terminus (e.g. NOP→…→TKO→LHP).
+            main_t[..=main_index]
+                .iter()
+                .chain(&branch_t[junction_index + 1..])
+                .copied()
+                .collect()
+        } else {
+            // The branch feeds the junction, then joins the main line for
+            // the rest of the trip (e.g. LHP→TKO→TIK→…→NOP).
+            branch_t[..junction_index]
+                .iter()
+                .chain(&main_t[main_index..])
+                .copied()
+                .collect()
+        };
+        legs.push(leg);
+    }
+    legs
+}
+
+/// Absolute unix timestamp of an MTR arrival — `time` is local Hong Kong
+/// clock time ("YYYY-MM-DD HH:MM:SS"), always UTC+8.
+fn mtr_arrival_ts(time: &str) -> Option<i64> {
+    chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S")
+        .ok()
+        .and_then(|naive| {
+            naive
+                .and_local_timezone(chrono::FixedOffset::east_opt(8 * 3600)?)
+                .single()
+        })
+        .map(|time| time.timestamp())
+}
+
+/// Whether a special-service station's branch is live: it has upcoming
+/// arrivals now, or had some within the time a just-departed train takes to
+/// reach the next station (the API only lists upcoming arrivals, so the last
+/// train would otherwise drop off the branch the moment it leaves).
+fn special_service_active(station: &str, arrivals: &HashMap<String, Vec<i64>>, now: i64) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    const GRACE_SECS: i64 = 240;
+    static LAST_SEEN: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    let mut last_seen = LAST_SEEN
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if arrivals.get(station).is_some_and(|times| !times.is_empty()) {
+        last_seen.insert(station.to_owned(), now);
+        return true;
+    }
+    last_seen
+        .get(station)
+        .is_some_and(|&seen| now - seen < GRACE_SECS)
+}
+
+async fn mtr_ranked_sets(code: &str, direction: u8, now: i64) -> Vec<InferredSet> {
+    let legs = rail_legs(code, direction);
+    if legs.is_empty() {
+        return Vec::new();
+    }
+    let mut unique: Vec<&'static str> = Vec::new();
+    for station in legs.iter().flatten() {
+        if !unique.contains(station) {
+            unique.push(station);
+        }
+    }
+    // API "UP" runs toward the first down-track station and "DOWN" toward the
+    // last; app direction 1 heads toward the last station, direction 2 the first.
+    let up = direction == 2;
+    let mut arrivals: HashMap<String, Vec<i64>> = HashMap::new();
+    for (station, schedule) in join_all(
+        unique
+            .iter()
+            .map(|station| async move { (station, mtr::schedule(code, station).await) }),
+    )
+    .await
+    {
+        let Ok(schedule) = schedule else {
+            continue;
+        };
+        let trains = if up { &schedule.up } else { &schedule.down };
+        let mut times: Vec<i64> = trains
+            .iter()
+            .filter_map(|train| mtr_arrival_ts(&train.time))
+            .filter(|time| *time >= now - 30)
+            .collect();
+        times.sort_unstable();
+        arrivals.insert(station.to_string(), times);
+    }
+    let specials: &[&'static str] = rail_data::mtr_line(code)
+        .map(|line| line.special_service_stations)
+        .unwrap_or(&[]);
+    legs.iter()
+        .filter(|leg| {
+            // A leg serving a special-service station only runs while that
+            // station is open — otherwise regular trains get projected
+            // onto its alignment and duplicate (e.g. Fo Tan trains on the
+            // 馬場 loop off race days). Once it reports arrivals the leg
+            // stays live a few minutes more, so the last train keeps its
+            // branch tracking while it runs to the next station.
+            leg.iter().all(|code| {
+                !specials.contains(code) || special_service_active(code, &arrivals, now)
+            })
+        })
+        .map(|leg| {
+            let coords: Vec<Option<(f64, f64)>> = leg
+                .iter()
+                .map(|code| rail_data::mtr_station(code).map(|station| (station.lat, station.lon)))
+                .collect();
+            InferredSet::Ranked {
+                stops: leg
+                    .iter()
+                    .map(|code| {
+                        (
+                            (*code).to_owned(),
+                            arrivals.get(*code).cloned().unwrap_or_default(),
+                        )
+                    })
+                    .collect(),
+                segment_metres: straight_segment_metres(&coords),
+                segment_secs: vec![None; leg.len().saturating_sub(1)],
+            }
+        })
+        .collect()
+}
+
+async fn tram_ranked_set(direction: tram::Direction, stops: &[RouteStop], now: i64) -> InferredSet {
+    let coords: Vec<Option<(f64, f64)>> = stops.iter().map(|stop| stop.lat.zip(stop.lon)).collect();
+    let arrivals = join_all(stops.iter().map(|stop| {
+        let id = stop.id.clone();
+        async move {
+            let departures = tram::upcoming_departures(&id, direction)
+                .await
+                .unwrap_or_default();
+            let mut times: Vec<i64> = departures
+                .iter()
+                .filter_map(|departure| {
+                    departure
+                        .estimated_arrival_time
+                        .as_deref()
+                        .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+                        .map(|time| time.timestamp())
+                        .or(Some(now + departure.minutes_until * 60))
+                })
+                .filter(|time| *time >= now - 30)
+                .collect();
+            times.sort_unstable();
+            (id, times)
+        }
+    }))
+    .await;
+    InferredSet::Ranked {
+        stops: arrivals,
+        segment_metres: straight_segment_metres(&coords),
+        segment_secs: vec![None; stops.len().saturating_sub(1)],
+    }
+}
+
 fn scheduled_segment_secs(
     operator: &str,
     route: &str,
@@ -4403,7 +4606,7 @@ fn straight_segment_metres(coords: &[Option<(f64, f64)>]) -> Vec<Option<f64>> {
         .collect()
 }
 
-async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<ArrivalSet> {
+async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<InferredSet> {
     match route {
         RouteSelection::Bus(bus) => {
             let direction = bus_direction_code(&bus.direction);
@@ -4414,7 +4617,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                 BusCompany::Kmb => "kmb",
                 BusCompany::Ctb => "ctb",
             };
-            let mut sets = vec![ArrivalSet {
+            let mut sets = vec![InferredSet::Eta(ArrivalSet {
                 stops: match bus.company {
                     BusCompany::Kmb => {
                         kmb_stop_arrivals(&bus.route, &bus.service_type, direction, &stop_ids).await
@@ -4429,7 +4632,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                     &bus.service_type,
                     stops.len(),
                 ),
-            }];
+            })];
             if bus.joint {
                 if let Some((other, other_bound)) = joint_counterpart(bus) {
                     let other_operator = if other == "kmb" {
@@ -4454,7 +4657,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                             }
                             _ => ctb_stop_arrivals(&bus.route, other_bound, &partner_ids).await,
                         };
-                        sets.push(ArrivalSet {
+                        sets.push(InferredSet::Eta(ArrivalSet {
                             stops: arrivals,
                             segment_metres: straight_segment_metres(&partner_coords),
                             segment_secs: scheduled_segment_secs(
@@ -4464,7 +4667,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                                 "1",
                                 partner_ids.len(),
                             ),
-                        });
+                        }));
                     }
                 }
             }
@@ -4473,7 +4676,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
         RouteSelection::Gmb { choice, .. } => {
             let coords: Vec<Option<(f64, f64)>> =
                 stops.iter().map(|stop| stop.lat.zip(stop.lon)).collect();
-            vec![ArrivalSet {
+            vec![InferredSet::Eta(ArrivalSet {
                 stops: join_all(stops.iter().map(|stop| {
                     let choice = &choice;
                     async move {
@@ -4494,9 +4697,22 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<A
                     "",
                     stops.len(),
                 ),
-            }]
+            })]
         }
-        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => Vec::new(),
+        RouteSelection::Rail {
+            code,
+            light_rail,
+            direction,
+        } => {
+            if *light_rail {
+                Vec::new()
+            } else {
+                mtr_ranked_sets(code, *direction, chrono::Utc::now().timestamp()).await
+            }
+        }
+        RouteSelection::Tram { direction } => {
+            vec![tram_ranked_set(*direction, stops, chrono::Utc::now().timestamp()).await]
+        }
     }
 }
 
@@ -4741,6 +4957,45 @@ fn RouteDetail(
                             drew_estimate = true;
                         }
                     }
+                    // Rail and trams interpolate markers on their own
+                    // geometry: rail rides one track polyline per travel
+                    // leg (branch stops carry a `#leg` id suffix), trams
+                    // ride the bundled network already drawn by set_track.
+                    match &route {
+                        RouteSelection::Rail {
+                            code,
+                            light_rail: false,
+                            direction,
+                        } => {
+                            if let Some((lines, markers)) =
+                                rail_marker_geometry(code, *direction, &map_stops)
+                            {
+                                let track: Vec<Vec<[f64; 2]>> = lines
+                                    .iter()
+                                    .map(|line| line.iter().map(|&(lat, lon)| [lon, lat]).collect())
+                                    .collect();
+                                map::set_track(&track, &colour);
+                                projected_map_stops.set(markers);
+                            } else {
+                                map::set_route(&fallback, &colour, true);
+                            }
+                            return;
+                        }
+                        RouteSelection::Tram { .. } => {
+                            // Draw the direction's own track, not the whole
+                            // network: the flattened route is also the marker
+                            // interpolation space, and the unordered bundled
+                            // pieces would send trams through unrelated
+                            // fragments.
+                            let (path, markers) = tram_route_geometry(&map_stops);
+                            let track: Vec<Vec<[f64; 2]>> =
+                                vec![path.iter().map(|&(lat, lon)| [lon, lat]).collect()];
+                            map::set_track(&track, &colour);
+                            projected_map_stops.set(markers);
+                            return;
+                        }
+                        _ => {}
+                    }
                     let shape = match &route {
                         RouteSelection::Bus(bus) => {
                             let operator = match bus.company {
@@ -4790,16 +5045,10 @@ fn RouteDetail(
                                 .filter(|shape| shape.len() >= 2),
                             }
                         }
-                        RouteSelection::Rail {
-                            code, light_rail, ..
-                        } => {
-                            if *light_rail {
-                                None
-                            } else {
-                                mtr_line_shape(code)
-                            }
-                        }
-                        RouteSelection::Tram { .. } => None,
+                        // Metro rail and trams return before this match;
+                        // light rail has no track geometry in the bundle, so
+                        // it falls back to the provisional chord below.
+                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
                     };
                     let Some(shape) = shape else {
                         // Real geometry unavailable — keep the road estimate
@@ -4925,12 +5174,19 @@ fn RouteDetail(
                 map::set_live_buses(selection.route(), "", &[], &stops, &[])
             }
             RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => {
-                map::set_live_buses("", "", &[], &[], &[])
+                // Rail and trams run on ranked-ETA inference only — register
+                // a live session like GMB so set_gmb_vehicles accepts pushes.
+                map::set_live_buses(selection.route(), "", &[], &stops, &[])
             }
         }
+        // Light rail has no ranked-ETA inference yet — every other selection
+        // (including metro lines and trams) runs the position loop.
         if matches!(
             selection,
-            RouteSelection::Rail { .. } | RouteSelection::Tram { .. }
+            RouteSelection::Rail {
+                light_rail: true,
+                ..
+            }
         ) {
             return;
         }
@@ -4951,24 +5207,74 @@ fn RouteDetail(
                 let mut previous: Vec<Vec<gmb::EstimatedVehicle>> = Vec::new();
                 loop {
                     let now = chrono::Utc::now().timestamp();
-                    let mut vehicles = Vec::new();
+                    let mut vehicles: Vec<(usize, gmb::EstimatedVehicle)> = Vec::new();
                     let mut next_previous = Vec::new();
                     for (index, set) in inferred_arrivals(&selection, &route_stops)
                         .await
                         .into_iter()
                         .enumerate()
                     {
-                        let inferred = gmb::infer_vehicles(
-                            &set.stops,
-                            now,
-                            previous.get(index).map(Vec::as_slice).unwrap_or(&[]),
-                            &set.segment_metres,
-                            &set.segment_secs,
-                        );
-                        vehicles.extend(inferred.iter().cloned());
+                        let previous_set = previous.get(index).map(Vec::as_slice).unwrap_or(&[]);
+                        let inferred = match &set {
+                            InferredSet::Eta(set) => gmb::infer_vehicles(
+                                &set.stops,
+                                now,
+                                previous_set,
+                                &set.segment_metres,
+                                &set.segment_secs,
+                            ),
+                            InferredSet::Ranked {
+                                stops,
+                                segment_metres,
+                                segment_secs,
+                            } => gmb::infer_ranked_vehicles(
+                                stops,
+                                now,
+                                previous_set,
+                                segment_metres,
+                                segment_secs,
+                            ),
+                        };
+                        vehicles.extend(inferred.iter().cloned().map(|v| (index, v)));
                         next_previous.push(inferred);
                     }
                     previous = next_previous;
+                    // Rail legs share the trunk: a train on the shared
+                    // section is inferred once per leg — collapse projections
+                    // that name the same stop pair with the same arrival
+                    // (on raw ids, before the leg suffix is applied below).
+                    vehicles.sort_by(|left, right| {
+                        left.1
+                            .predicted_arrival_at_next_stop
+                            .cmp(&right.1.predicted_arrival_at_next_stop)
+                    });
+                    vehicles.dedup_by(|left, right| {
+                        left.1.last_stop_id == right.1.last_stop_id
+                            && left.1.next_stop_id == right.1.next_stop_id
+                            && (left.1.predicted_arrival_at_next_stop
+                                - right.1.predicted_arrival_at_next_stop)
+                                .abs()
+                                <= 30
+                    });
+                    // Rail branch legs interpolate on their own polyline:
+                    // their marker stops carry a `#leg` suffix, so the
+                    // vehicles do too — leg 0 keeps raw ids shared with the
+                    // trunk. Only rail legs suffix: joint bus routes also
+                    // emit several sets, but the partner's stops are
+                    // registered under raw ids.
+                    let rail_suffix = matches!(selection, RouteSelection::Rail { .. });
+                    let vehicles: Vec<gmb::EstimatedVehicle> = vehicles
+                        .into_iter()
+                        .map(|(index, mut vehicle)| {
+                            if rail_suffix && index > 0 {
+                                let suffix = format!("#{index}");
+                                vehicle.id.push_str(&suffix);
+                                vehicle.last_stop_id.push_str(&suffix);
+                                vehicle.next_stop_id.push_str(&suffix);
+                            }
+                            vehicle
+                        })
+                        .collect();
                     map::set_gmb_vehicles(&label, live_direction, &stops, &vehicles, &colour);
                     Delay::new(Duration::from_secs(30)).await;
                 }
@@ -5669,52 +5975,419 @@ fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
     )
 }
 
-/// Track geometry for an MTR line from the bundled `mtr_routes.geojson`
-/// dataset, as `(lat, lon)` pairs for the shape pipeline.
-fn mtr_line_shape(code: &str) -> Option<Vec<(f64, f64)>> {
+/// All bundled track polylines for an MTR line — every feature named for it
+/// in `mtr_routes.geojson` (a main run and its branch routings alike), each
+/// as `(lat, lon)` points.
+fn mtr_line_shape_parts(code: &str) -> Vec<Vec<(f64, f64)>> {
     use std::sync::OnceLock;
     static GEOJSON: OnceLock<Option<serde_json::Value>> = OnceLock::new();
-    let name_en = rail_data::mtr_line(code)?.name_en;
-    let document = GEOJSON
+    let Some(name_en) = rail_data::mtr_line(code).map(|line| line.name_en) else {
+        return Vec::new();
+    };
+    let Some(document) = GEOJSON
         .get_or_init(|| {
             serde_json::from_str(include_str!("../../assets/datasets/mtr_routes.geojson")).ok()
         })
-        .as_ref()?;
-    document
-        .get("features")?
-        .as_array()?
+        .as_ref()
+    else {
+        return Vec::new();
+    };
+    let Some(features) = document
+        .get("features")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    features
         .iter()
-        .find(|feature| {
+        .filter(|feature| {
             feature
                 .pointer("/properties/line_name")
                 .and_then(serde_json::Value::as_str)
                 == Some(name_en)
         })
-        .and_then(|feature| {
-            let geometry = feature.get("geometry")?;
-            let lines: Vec<&Vec<serde_json::Value>> = match geometry.get("type")?.as_str()? {
-                "LineString" => geometry
-                    .get("coordinates")?
-                    .as_array()
-                    .map(|line| vec![line])?,
-                "MultiLineString" => geometry
-                    .get("coordinates")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(serde_json::Value::as_array)
-                    .collect(),
-                _ => return None,
-            };
-            let shape = lines
+        .flat_map(|feature| {
+            let lines: Vec<&serde_json::Value> =
+                match feature.pointer("/geometry/type").and_then(|t| t.as_str()) {
+                    Some("LineString") => feature
+                        .pointer("/geometry/coordinates")
+                        .into_iter()
+                        .collect(),
+                    Some("MultiLineString") => feature
+                        .pointer("/geometry/coordinates")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|lines| lines.iter().collect())
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+            lines
                 .into_iter()
-                .flat_map(|line| line.iter())
-                .filter_map(|point| {
-                    let pair = point.as_array()?;
-                    Some((pair.get(1)?.as_f64()?, pair.first()?.as_f64()?))
+                .filter_map(serde_json::Value::as_array)
+                .map(|line| {
+                    line.iter()
+                        .filter_map(|point| {
+                            let pair = point.as_array()?;
+                            Some((pair.get(1)?.as_f64()?, pair.first()?.as_f64()?))
+                        })
+                        .collect::<Vec<_>>()
                 })
-                .collect::<Vec<_>>();
-            (shape.len() >= 2).then_some(shape)
+                .filter(|line| line.len() >= 2)
+                .collect::<Vec<_>>()
         })
+        .collect()
+}
+
+fn polyline_covers(part: &[(f64, f64)], stop: (f64, f64), metres: f64) -> bool {
+    part.iter()
+        .any(|&p| api::shape::haversine_m(p, stop) <= metres)
+}
+
+/// The stretch of `shape` between two along-track distances, with the exact
+/// cut points interpolated at both ends.
+fn slice_polyline(shape: &[(f64, f64)], distances: &[f64], from: f64, to: f64) -> Vec<(f64, f64)> {
+    let total = distances.last().copied().unwrap_or(0.0);
+    let (from, to) = (from.clamp(0.0, total), to.clamp(0.0, total));
+    if to <= from {
+        return Vec::new();
+    }
+    let mut out = vec![api::shape::point_at_distance(shape, distances, from)];
+    for (point, &d) in shape.iter().zip(distances) {
+        if d > from && d < to {
+            out.push(*point);
+        }
+    }
+    out.push(api::shape::point_at_distance(shape, distances, to));
+    out
+}
+
+/// Flip `part` so the projection of `stops[0]` comes before that of the
+/// last stop — bundled track is stored in one canonical direction.
+fn orient_polyline(mut part: Vec<(f64, f64)>, stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if stops.len() < 2 {
+        return part;
+    }
+    let distances = api::shape::cumulative_distances(&part);
+    let first = api::shape::project_stop_onto_shape(&part, &distances, stops[0]);
+    let last = api::shape::project_stop_onto_shape(&part, &distances, *stops.last().unwrap());
+    if last < first {
+        part.reverse();
+    }
+    part
+}
+
+/// The path one travel leg follows, spliced from bundled track polylines:
+/// the part covering most of the leg's stops trimmed to them, extended at
+/// either end with the part covering an uncovered branch tail (e.g. the
+/// LHP spur or the LMC approach). Falls back to the stop-to-stop chord when
+/// nothing covers the leg.
+fn leg_track_shape(parts: &[Vec<(f64, f64)>], stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if stops.len() < 2 {
+        return stops.to_vec();
+    }
+    const COVER: f64 = 300.0;
+    // Rank a part by how many of the leg's stops it covers, breaking ties by
+    // total distance to the covered stops — a branch alignment hugging the
+    // main line (e.g. the 馬場 loop passing ~80m from 火炭) covers the same
+    // stations but sits farther from them than the real track.
+    let cover = |part: &Vec<(f64, f64)>| {
+        let mut count = 0_i64;
+        let mut metres = 0.0_f64;
+        for &s in stops {
+            let d = part
+                .iter()
+                .map(|&p| api::shape::haversine_m(p, s))
+                .fold(f64::MAX, f64::min);
+            if d <= COVER {
+                count += 1;
+                metres += d;
+            }
+        }
+        (count, -(metres * 1000.0) as i64)
+    };
+    let Some((base_i, base)) = parts.iter().enumerate().max_by_key(|(_, part)| cover(part)) else {
+        return stops.to_vec();
+    };
+    let base = orient_polyline(base.clone(), stops);
+    let Some(fc) = stops.iter().position(|&s| polyline_covers(&base, s, COVER)) else {
+        return stops.to_vec();
+    };
+    let lc = stops
+        .iter()
+        .rposition(|&s| polyline_covers(&base, s, COVER))
+        .unwrap_or(fc);
+    let distances = api::shape::cumulative_distances(&base);
+    let a0 = api::shape::project_stop_onto_shape(&base, &distances, stops[fc]);
+    let a1 = api::shape::project_stop_onto_shape(&base, &distances, stops[lc]);
+    let mut out = slice_polyline(&base, &distances, a0.min(a1), a0.max(a1));
+    // An uncovered run at either end rides on a different part — find it,
+    // orient it, and attach it at the vertex nearest the cut point.
+    for (at_start, run) in [(true, &stops[..fc]), (false, &stops[lc + 1..])] {
+        if run.is_empty() {
+            continue;
+        }
+        let Some(tail) = parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != base_i)
+            .max_by_key(|(_, part)| {
+                run.iter()
+                    .filter(|&&s| polyline_covers(part, s, COVER))
+                    .count()
+            })
+            .map(|(_, part)| part)
+        else {
+            continue;
+        };
+        let mut tail = orient_polyline(tail.clone(), run);
+        let anchor = if at_start {
+            *out.first().unwrap()
+        } else {
+            *out.last().unwrap()
+        };
+        let locate = |tail: &[(f64, f64)]| {
+            let junction = tail
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    api::shape::haversine_m(**a, anchor)
+                        .partial_cmp(&api::shape::haversine_m(**b, anchor))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            let tail_dists = api::shape::cumulative_distances(tail);
+            let edge = api::shape::project_stop_onto_shape(
+                tail,
+                &tail_dists,
+                if at_start {
+                    run[0]
+                } else {
+                    *run.last().unwrap()
+                },
+            );
+            (junction, tail_dists, edge)
+        };
+        // The tail must run from the leg into the uncovered run: junction
+        // before edge for a suffix, after it for a prefix. Flip otherwise.
+        let (mut junction, mut tail_dists, mut edge) = locate(&tail);
+        if (at_start && tail_dists[junction] < edge) || (!at_start && edge < tail_dists[junction]) {
+            tail.reverse();
+            (junction, tail_dists, edge) = locate(&tail);
+        }
+        let piece = if at_start {
+            slice_polyline(&tail, &tail_dists, 0.0, tail_dists[junction] + f64::EPSILON)
+        } else {
+            slice_polyline(
+                &tail,
+                &tail_dists,
+                tail_dists[junction],
+                edge.max(tail_dists[junction]),
+            )
+        };
+        if at_start {
+            let mut joined = piece;
+            joined.extend(out.iter().copied());
+            out = joined;
+        } else {
+            out.extend(piece);
+        }
+    }
+    out
+}
+
+type RailMarkerGeometry = (Vec<Vec<(f64, f64)>>, Vec<super::map::MapStop>);
+
+/// Marker interpolation space for a rail direction: one track polyline per
+/// travel leg (main plus each branch leg), drawn as a MultiLineString, and
+/// one marker stop list where branch-leg stations get a `#leg` id suffix so
+/// each leg's trains interpolate on their own geometry.
+fn rail_marker_geometry(
+    code: &str,
+    direction: u8,
+    map_stops: &[super::map::MapStop],
+) -> Option<RailMarkerGeometry> {
+    let legs = rail_legs(code, direction);
+    if legs.is_empty() {
+        return None;
+    }
+    let by_code = |code: &str| map_stops.iter().find(|stop| stop.id == code);
+    let parts = mtr_line_shape_parts(code);
+    let leg_shapes: Vec<Vec<(f64, f64)>> = legs
+        .iter()
+        .map(|leg| {
+            let lls: Vec<(f64, f64)> = leg
+                .iter()
+                .filter_map(|c| by_code(c).map(|s| (s.lat, s.lon)))
+                .collect();
+            leg_track_shape(&parts, &lls)
+        })
+        .collect();
+    // Mirror map.js flattenRouteCoords on the drawn leg shapes so marker
+    // alongs index the same flattened polyline the JS interpolates over:
+    // a leg whose END meets the accumulated tail is reversed and joined.
+    let mut glued_parts: Vec<Vec<(f64, f64)>> = Vec::new();
+    // `flattened` is the array map.js interpolates over, including the
+    // chord it draws between two disconnected parts — marker offsets must
+    // come from ITS cumulative distances or a leg after a gap (e.g. the
+    // Admiralty→Lok Ma Chau jump) lands kilometres early.
+    let mut flattened: Vec<(f64, f64)> = Vec::new();
+    let mut part_starts: Vec<usize> = Vec::new();
+    for part in &leg_shapes {
+        let mut part = part.clone();
+        if let (Some(&tail), Some(&first), Some(&last)) =
+            (flattened.last(), part.first(), part.last())
+        {
+            if first != tail && last == tail {
+                part.reverse();
+            }
+        }
+        // When the leg's first vertex is the shared junction, the dedup
+        // below drops it — the leg's along-0 then maps to the vertex the
+        // tail already holds, one index before this part's first pushed
+        // point, not the vertex after it.
+        let dedup_head = flattened.last() == part.first();
+        part_starts.push(flattened.len() - dedup_head as usize);
+        for &point in &part {
+            if flattened.last() != Some(&point) {
+                flattened.push(point);
+            }
+        }
+        glued_parts.push(part);
+    }
+    let flat_distances = api::shape::cumulative_distances(&flattened);
+    let mut markers = Vec::new();
+    for (index, (leg, shape)) in legs.iter().zip(glued_parts.iter()).enumerate() {
+        let offset = flat_distances
+            .get(part_starts[index])
+            .copied()
+            .unwrap_or(0.0);
+        let distances = api::shape::cumulative_distances(shape);
+        for code in leg {
+            let Some(stop) = by_code(code) else {
+                continue;
+            };
+            let along =
+                api::shape::project_stop_onto_shape(shape, &distances, (stop.lat, stop.lon));
+            markers.push(super::map::MapStop {
+                id: if index == 0 {
+                    (*code).to_string()
+                } else {
+                    format!("{code}#{index}")
+                },
+                name: stop.name.clone(),
+                lat: stop.lat,
+                lon: stop.lon,
+                distance_along: Some(offset + along),
+            });
+        }
+    }
+    Some((leg_shapes, markers))
+}
+
+/// The track a tram direction actually rides: walk the stop list in order,
+/// splicing in the best-covering bundled piece for each uncovered stretch.
+/// The bundled `tram_track.geojson` parts are unordered, so indexing the
+/// whole-network concatenation sends markers through unrelated fragments —
+/// the marker space must be this connected path instead.
+fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if stops.len() < 2 {
+        return stops.to_vec();
+    }
+    let parts: Vec<Vec<(f64, f64)>> = tram::track()
+        .iter()
+        .map(|line| line.iter().map(|&[lon, lat]| (lat, lon)).collect())
+        .collect();
+    const COVER: f64 = 120.0;
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut uncovered = 0usize;
+    let mut guard = 0usize;
+    while uncovered < stops.len() && guard < parts.len() + 2 {
+        guard += 1;
+        // The piece riding the longest contiguous covered run from the
+        // earliest uncovered stop wins — a piece that reaches a later
+        // stop while skipping one in between can't be the track here.
+        let best = parts
+            .iter()
+            .filter(|part| polyline_covers(part, stops[uncovered], COVER))
+            .map(|part| {
+                let last = (uncovered + 1..stops.len())
+                    .take_while(|&i| polyline_covers(part, stops[i], COVER))
+                    .last()
+                    .unwrap_or(uncovered);
+                (part, last)
+            })
+            .max_by_key(|(_, last)| *last);
+        let Some((part, last)) = best else {
+            // No track near this stop — keep a chord vertex so the marker
+            // still progresses past it.
+            out.push(stops[uncovered]);
+            uncovered += 1;
+            continue;
+        };
+        let seg = &stops[uncovered..=last];
+        let part = orient_polyline(part.clone(), seg);
+        let dists = api::shape::cumulative_distances(&part);
+        let a0 = api::shape::project_stop_onto_shape(&part, &dists, seg[0]);
+        let a1 = api::shape::project_stop_onto_shape(&part, &dists, *seg.last().unwrap());
+        let mut lo = a0.min(a1);
+        let hi = a0.max(a1);
+        if let Some(&tail) = out.last() {
+            // Splice at the shared rail junction BEFORE trimming to the
+            // covered range: among the vertices at or before the covered
+            // start, the one nearest the accumulated tail is where this
+            // piece continues the path. Only look there — a vertex past
+            // the stretch is the rail's far end; splicing to it either
+            // reverses the piece out of travel order or draws a shortcut
+            // chord across the streets.
+            let junction = part
+                .iter()
+                .enumerate()
+                .take_while(|(index, _)| dists[*index] <= lo + f64::EPSILON)
+                .min_by(|(_, a), (_, b)| {
+                    api::shape::haversine_m(**a, tail)
+                        .partial_cmp(&api::shape::haversine_m(**b, tail))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(i, _)| dists[i]);
+            if let Some(junction) = junction {
+                lo = lo.min(junction);
+            }
+        }
+        let mut piece = slice_polyline(&part, &dists, lo, hi);
+        if piece.is_empty() {
+            // Degenerate slice (junction coincides with the covered end):
+            // keep the last covered stop's on-rail point so the marker
+            // still progresses past it.
+            piece.push(api::shape::point_at_distance(&part, &dists, a0.max(a1)));
+        }
+        out.extend(piece);
+        uncovered = last + 1;
+    }
+    out
+}
+
+/// Marker interpolation space for a tram direction: the direction's own
+/// track path (see `tram_route_track`) to draw, plus each stop's along onto
+/// it, so trams interpolate along real rails in travel order.
+fn tram_route_geometry(
+    map_stops: &[super::map::MapStop],
+) -> (Vec<(f64, f64)>, Vec<super::map::MapStop>) {
+    let lls: Vec<(f64, f64)> = map_stops.iter().map(|stop| (stop.lat, stop.lon)).collect();
+    let path = tram_route_track(&lls);
+    let distances = api::shape::cumulative_distances(&path);
+    let markers = map_stops
+        .iter()
+        .map(|stop| {
+            let mut stop = stop.clone();
+            stop.distance_along = Some(api::shape::project_stop_onto_shape(
+                &path,
+                &distances,
+                (stop.lat, stop.lon),
+            ));
+            stop
+        })
+        .collect();
+    (path, markers)
 }
 
 async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, String> {
@@ -8649,6 +9322,7 @@ mod tests {
         valid_route_letters, viewed_route, BusCompany, SearchEntry, SearchMode,
     };
     use crate::api::gmb::RouteSummary;
+    use crate::api::rail_data;
 
     #[test]
     fn stop_offsets_follow_wheels_timeline_for_kmb_7m() {
@@ -8957,5 +9631,79 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].len(), 2);
         assert!(groups.iter().all(|group| group[0].show_variant));
+    }
+
+    fn rail_test_stops(codes: &[&str]) -> Vec<super::map::MapStop> {
+        codes
+            .iter()
+            .filter_map(|code| {
+                rail_data::mtr_station(code).map(|station| super::map::MapStop {
+                    id: (*code).to_owned(),
+                    name: station.name_en.to_owned(),
+                    lat: station.lat,
+                    lon: station.lon,
+                    distance_along: None,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rail_marker_geometry_gives_each_branch_leg_its_own_track() {
+        let codes: Vec<&str> = rail_data::mtr_line("EAL").unwrap().all_station_codes();
+        let stops = rail_test_stops(&codes);
+        let (shapes, markers) = super::rail_marker_geometry("EAL", 1, &stops).unwrap();
+        // Main leg plus the Lok Ma Chau and race-day Racecourse branch legs.
+        assert_eq!(shapes.len(), 3);
+        // Every leg station gets a marker; branch-leg ids carry the suffix.
+        assert!(markers.iter().any(|stop| stop.id == "ADM"));
+        assert!(markers.iter().any(|stop| stop.id == "LMC#1"));
+        assert!(markers.iter().any(|stop| stop.id == "ADM#1"));
+        // The race-day leg calls at Racecourse (大學 → 馬場 → 沙田) and its
+        // track actually runs through the station, not via Fo Tan.
+        assert!(markers.iter().any(|stop| stop.id == "RAC#2"));
+        let rac = rail_data::mtr_station("RAC").unwrap();
+        let near_rac = shapes[2]
+            .iter()
+            .any(|&p| crate::api::shape::haversine_m(p, (rac.lat, rac.lon)) < 100.0);
+        assert!(near_rac, "race-day leg shape must pass through RAC");
+        assert!(markers
+            .iter()
+            .all(|stop| stop.distance_along.unwrap_or(-1.0) >= 0.0));
+        // The branch leg's track actually reaches Lok Ma Chau.
+        let lmc = rail_data::mtr_station("LMC").unwrap();
+        let near_terminus = shapes[1]
+            .iter()
+            .any(|&p| crate::api::shape::haversine_m(p, (lmc.lat, lmc.lon)) < 300.0);
+        assert!(near_terminus, "branch leg shape must reach LMC");
+    }
+
+    #[test]
+    fn rail_marker_geometry_reverses_direction_and_covers_spur() {
+        let codes: Vec<&str> = rail_data::mtr_line("TKL").unwrap().all_station_codes();
+        let stops = rail_test_stops(&codes);
+        let (shapes, markers) = super::rail_marker_geometry("TKL", 2, &stops).unwrap();
+        assert_eq!(shapes.len(), 2);
+        // Direction 2's branch leg runs NOP…TIK then out the spur to LHP.
+        assert!(markers.iter().any(|stop| stop.id == "LHP#1"));
+        let lhp = rail_data::mtr_station("LHP").unwrap();
+        let near_terminus = shapes[1]
+            .iter()
+            .any(|&p| crate::api::shape::haversine_m(p, (lhp.lat, lhp.lon)) < 300.0);
+        assert!(near_terminus, "spur leg shape must reach LHP");
+    }
+
+    #[test]
+    fn tram_marker_stops_gain_track_alongs() {
+        let stops = vec![super::map::MapStop {
+            id: "x".to_owned(),
+            name: "x".to_owned(),
+            lat: 22.2866,
+            lon: 114.1417,
+            distance_along: None,
+        }];
+        let (path, markers) = super::tram_route_geometry(&stops);
+        assert!(markers[0].distance_along.is_some());
+        assert!(!path.is_empty());
     }
 }

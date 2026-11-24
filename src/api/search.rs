@@ -262,7 +262,11 @@ pub fn search_routes<'a>(routes: &'a [SearchRoute], query: &str) -> Vec<&'a Sear
             ]
             .into_iter()
             .any(|name| name.to_ascii_uppercase().contains(&query))
-                || (row.operator == "MTR" && mtr::line_name(number).contains(&query))
+                || (row.operator == "MTR"
+                    && rail_data::mtr_line(number).is_some_and(|line| {
+                        line.name_zh.contains(&query)
+                            || line.name_en.to_ascii_uppercase().contains(&query)
+                    }))
             {
                 3
             } else {

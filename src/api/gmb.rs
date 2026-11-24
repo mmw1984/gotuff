@@ -182,6 +182,19 @@ const MAX_BACKTRACK_SEGMENTS: usize = 6;
 /// per-stop ETAs can't resolve vehicles bunched tighter than a segment.
 const MIN_VEHICLE_SEPARATION_SEGMENTS: f64 = 1.0;
 
+/// Share of a segment's arrival-to-arrival span spent actually moving. The
+/// ETA feed's consecutive-arrival deltas (and GTFS runtimes alike) include
+/// the dwell at the segment's first stop — the tracker feed's own departure
+/// follows ~19s after that arrival — so a vehicle still inside the dwell
+/// tail is parked on the stop rather than already easing down the road.
+/// Fitted against the Wheels live bus feed (0.92 minimises mean position
+/// error across ~5h of comparisons; see eta-watch experiments).
+const SEGMENT_MOVE_FRACTION: f64 = 0.92;
+
+/// The longest same-vehicle live segment time to trust — a bigger gap means
+/// the two ETAs are different vehicles' schedules, not one bus's leg.
+const MAX_LIVE_SEGMENT_SECONDS: i64 = 900;
+
 pub fn infer_vehicles(
     stops: &[(String, Vec<Eta>)],
     now: i64,
@@ -247,37 +260,14 @@ pub fn infer_vehicles(
         if j == 0 || continues_previous {
             continue;
         }
-        let mut remaining = (next - now) as f64;
-        let mut k = j;
-        let mut backtracked = 0;
-        while k > 0 && backtracked < MAX_BACKTRACK_SEGMENTS {
-            let segment = segment_seconds(&arrivals, segment_metres, segment_secs, k - 1);
-            if remaining < segment {
-                break;
-            }
-            remaining -= segment;
-            k -= 1;
-            backtracked += 1;
-        }
-        let (progress, departure, arrival_at_next, position) = if k == 0 {
-            // Still `remaining` seconds short of the terminus stop — render
-            // it waiting there, easing in once its departure falls due.
-            let segment = segment_seconds(&arrivals, segment_metres, segment_secs, 0);
-            (0.0, now, now + remaining as i64 + segment as i64, -1.0)
-        } else {
-            let segment = segment_seconds(&arrivals, segment_metres, segment_secs, k - 1);
-            let fraction = (1.0 - remaining / segment).clamp(0.0, 1.0);
-            (
-                eased_progress(segment - remaining, segment),
-                now + remaining as i64 - segment as i64,
-                now + remaining as i64,
-                (k - 1) as f64 + fraction,
-            )
-        };
+        let (progress, departure, arrival_at_next, position, k) =
+            project_boundary(&arrivals, j, next, now, segment_metres, segment_secs);
         // Per-stop ETAs can't resolve vehicles bunched tighter than a
         // segment: projections landing within a segment of the last kept
-        // vehicle are the same vehicle seen through noisier data.
-        if position < last_position + MIN_VEHICLE_SEPARATION_SEGMENTS {
+        // vehicle are the same vehicle seen through noisier data. The
+        // epsilon absorbs float noise — two adjacent vehicles reporting the
+        // identical fraction land exactly one segment apart.
+        if position + 1e-9 < last_position + MIN_VEHICLE_SEPARATION_SEGMENTS {
             continue;
         }
         last_position = position;
@@ -322,6 +312,177 @@ pub fn infer_vehicles(
     vehicles
 }
 
+/// An ETA at stop `j` arriving in `next - now` seconds implies a vehicle
+/// `remaining` seconds upstream: walk back through segment times until the
+/// remainder fits inside a segment. Returns (progress, departure_from_last,
+/// arrival_at_next, fractional_stop_position, k) where `k` is the index of
+/// the stop being approached (0 means still before the first listed stop).
+fn project_boundary(
+    arrivals: &[Option<i64>],
+    j: usize,
+    next: i64,
+    now: i64,
+    segment_metres: &[Option<f64>],
+    segment_secs: &[Option<u32>],
+) -> (f64, i64, i64, f64, usize) {
+    let mut remaining = (next - now) as f64;
+    let mut k = j;
+    let mut backtracked = 0;
+    while k > 0 && backtracked < MAX_BACKTRACK_SEGMENTS {
+        let segment = segment_seconds(arrivals, segment_metres, segment_secs, k - 1);
+        if remaining < segment {
+            break;
+        }
+        remaining -= segment;
+        k -= 1;
+        backtracked += 1;
+    }
+    if k == 0 {
+        // Still `remaining` seconds short of the terminus stop — render
+        // it waiting there, easing in once its departure falls due.
+        let segment = segment_seconds(arrivals, segment_metres, segment_secs, 0);
+        return (0.0, now, now + remaining as i64 + segment as i64, -1.0, 0);
+    }
+    let segment = segment_seconds(arrivals, segment_metres, segment_secs, k - 1);
+    let moving = segment * SEGMENT_MOVE_FRACTION;
+    if remaining > moving {
+        // Still dwelling at the previous stop — parked on it until
+        // the moving part of the segment begins.
+        (
+            0.0,
+            now + remaining as i64 - moving as i64,
+            now + remaining as i64,
+            (k - 1) as f64,
+            k,
+        )
+    } else {
+        let fraction = (1.0 - remaining / moving).clamp(0.0, 1.0);
+        (
+            eased_progress(moving - remaining, moving),
+            now + remaining as i64 - moving as i64,
+            now + remaining as i64,
+            (k - 1) as f64 + fraction,
+            k,
+        )
+    }
+}
+
+/// Same bus/train reported again: same stop pair with a close arrival, or
+/// the vehicle that was approaching `last_stop_id` and consumed that ETA.
+fn match_vehicle_id(
+    previous: &[EstimatedVehicle],
+    claimed_ids: &std::collections::HashSet<String>,
+    last_stop_id: &str,
+    next_stop_id: &str,
+    arrival_at_next: i64,
+    now: i64,
+) -> Option<String> {
+    previous
+        .iter()
+        .find(|vehicle| {
+            !claimed_ids.contains(&vehicle.id)
+                && vehicle.last_stop_id == last_stop_id
+                && vehicle.next_stop_id == next_stop_id
+                && (vehicle.predicted_arrival_at_next_stop - arrival_at_next).abs() <= 90
+        })
+        .or_else(|| {
+            previous.iter().find(|vehicle| {
+                !claimed_ids.contains(&vehicle.id)
+                    && vehicle.next_stop_id == last_stop_id
+                    && vehicle.predicted_arrival_at_next_stop <= now
+            })
+        })
+        .map(|vehicle| vehicle.id.clone())
+}
+
+/// Position inference for ordered traffic that cannot overtake — rail and
+/// trams. Unlike buses, every arrival rank at a stop is a distinct real
+/// vehicle (the API lists the next N trains, and a train's ETAs form a
+/// reliable schedule), so run the boundary pass once per rank: rank 0 finds
+/// the nearest vehicle ahead of each stop, rank 1 the one behind it, and so
+/// on. Candidates from all ranks are merged by position and deduplicated
+/// with the same segment separation — two ranks landing within a segment
+/// are the same vehicle seen through two schedules.
+pub fn infer_ranked_vehicles(
+    stops: &[(String, Vec<i64>)],
+    now: i64,
+    previous: &[EstimatedVehicle],
+    segment_metres: &[Option<f64>],
+    segment_secs: &[Option<u32>],
+) -> Vec<EstimatedVehicle> {
+    let max_rank = stops.iter().map(|(_, a)| a.len()).max().unwrap_or(0);
+    let mut candidates: Vec<(f64, usize, i64, i64)> = Vec::new();
+    for rank in 0..max_rank {
+        let mut arrivals: Vec<Option<i64>> =
+            stops.iter().map(|(_, a)| a.get(rank).copied()).collect();
+        drop_unreliable_arrivals(&mut arrivals, now);
+        let mut last_position = f64::NEG_INFINITY;
+        let mut last_eta_stop: Option<usize> = None;
+        for (j, arrival) in arrivals.iter().enumerate() {
+            let Some(next) = *arrival else {
+                continue;
+            };
+            let continues_previous = last_eta_stop.is_some_and(|previous| {
+                let expected_gap = (previous..j)
+                    .map(|k| segment_seconds(&arrivals, segment_metres, segment_secs, k))
+                    .sum::<f64>();
+                let tolerance = (expected_gap * 0.4).max(60.0);
+                ((next - arrivals[previous].unwrap()) as f64 - expected_gap).abs() <= tolerance
+            });
+            last_eta_stop = Some(j);
+            if j == 0 || continues_previous {
+                continue;
+            }
+            let (_progress, departure, arrival_at_next, position, k) =
+                project_boundary(&arrivals, j, next, now, segment_metres, segment_secs);
+            if position + 1e-9 < last_position + MIN_VEHICLE_SEPARATION_SEGMENTS {
+                continue;
+            }
+            last_position = position;
+            candidates.push((position, k, departure, arrival_at_next));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut claimed_ids = std::collections::HashSet::new();
+    let mut vehicles = Vec::new();
+    let mut last_position = f64::NEG_INFINITY;
+    for (position, k, departure, arrival_at_next) in candidates {
+        if position + 1e-9 < last_position + MIN_VEHICLE_SEPARATION_SEGMENTS {
+            continue;
+        }
+        last_position = position;
+        let (last_stop_id, next_stop_id, progress) = if k == 0 {
+            (stops[0].0.clone(), stops[1].0.clone(), 0.0)
+        } else {
+            (
+                stops[k - 1].0.clone(),
+                stops[k].0.clone(),
+                (position - (k - 1) as f64).clamp(0.0, APPROACH_PROGRESS),
+            )
+        };
+        let id = match_vehicle_id(
+            previous,
+            &claimed_ids,
+            &last_stop_id,
+            &next_stop_id,
+            arrival_at_next,
+            now,
+        )
+        .unwrap_or_else(|| format!("rail-{}-{}", k.saturating_sub(1), arrival_at_next));
+        claimed_ids.insert(id.clone());
+        vehicles.push(EstimatedVehicle {
+            id,
+            last_stop_id,
+            next_stop_id,
+            progress,
+            departure_time_from_last_stop: departure,
+            predicted_arrival_at_next_stop: arrival_at_next,
+            last_seen_timestamp: now,
+        });
+    }
+    vehicles
+}
+
 /// A vehicle whose arrival is still pending is rendered approaching the
 /// stop, never parked on it — the map-side advance (`advancedProgress`)
 /// caps at the same value until the segment actually turns over.
@@ -336,7 +497,10 @@ fn eased_progress(elapsed: f64, segment_time: f64) -> f64 {
     ((1.0 - (std::f64::consts::PI * fraction).cos()) / 2.0).min(APPROACH_PROGRESS)
 }
 
-/// Travel-time estimate for a segment missing the previous stop's ETA. A
+/// Travel-time estimate for a segment missing the previous stop's ETA. When
+/// both stops of the segment report earliest ETAs from the same vehicle's
+/// chain, their difference is that vehicle's live segment time — it beats
+/// every static estimate because it carries today's traffic. Otherwise a
 /// bundled GTFS scheduled runtime for this exact segment wins — the
 /// timetable knows this stretch's speed better than a route-wide median.
 /// Otherwise, when stop coordinates are known, explicit gaps elsewhere on
@@ -349,6 +513,15 @@ fn segment_seconds(
     segment_secs: &[Option<u32>],
     index: usize,
 ) -> f64 {
+    if let (Some(first), Some(second)) = (
+        arrivals.get(index).copied().flatten(),
+        arrivals.get(index + 1).copied().flatten(),
+    ) {
+        let delta = second - first;
+        if (1..MAX_LIVE_SEGMENT_SECONDS).contains(&delta) {
+            return delta as f64;
+        }
+    }
     if let Some(seconds) = segment_secs.get(index).copied().flatten() {
         return f64::from(seconds);
     }
@@ -437,8 +610,10 @@ mod vehicle_tests {
         assert_eq!(vehicles.len(), 1);
         assert_eq!(vehicles[0].last_stop_id, "a");
         assert_eq!(vehicles[0].next_stop_id, "b");
-        // elapsed=180 of a 240s segment → sine(0.75) = (1-cos(135°))/2 ≈ 0.854
-        assert!((vehicles[0].progress - 0.8535534).abs() < 1e-6);
+        // The a->b gap gives a 240s segment; 220.8s of it is moving time and
+        // 60s remain → sine of 160.8/220.8.
+        let moving = 240.0 * SEGMENT_MOVE_FRACTION;
+        assert!((vehicles[0].progress - eased_progress(moving - 60.0, moving)).abs() < 1e-6);
         assert_eq!(vehicles[0].predicted_arrival_at_next_stop, 160);
         assert!(infer_vehicles(&stops, 120, &[], &[], &[])[0].progress > vehicles[0].progress);
     }
@@ -469,7 +644,13 @@ mod vehicle_tests {
     #[test]
     fn uses_default_after_missing_eta_and_clamps_progress() {
         let stops = vec![("a".into(), vec![]), ("b".into(), vec![eta(160, "")])];
-        assert!((infer_vehicles(&stops, 100, &[], &[], &[])[0].progress - 0.5).abs() < 1e-9);
+        let moving = FALLBACK_SEGMENT_SECONDS * SEGMENT_MOVE_FRACTION;
+        assert!(
+            (infer_vehicles(&stops, 100, &[], &[], &[])[0].progress
+                - eased_progress(moving - 60.0, moving))
+            .abs()
+                < 1e-9
+        );
         assert_eq!(infer_vehicles(&stops, 0, &[], &[], &[])[0].progress, 0.0);
         assert_eq!(
             infer_vehicles(&stops, 160, &[], &[], &[])[0].progress,
@@ -509,8 +690,9 @@ mod vehicle_tests {
             .iter()
             .find(|vehicle| vehicle.next_stop_id == "f")
             .unwrap();
-        assert_eq!(vehicle.progress, eased_progress(250.0, 350.0));
-        assert_eq!(vehicle.departure_time_from_last_stop, -250);
+        let moving = 350.0 * SEGMENT_MOVE_FRACTION;
+        assert_eq!(vehicle.progress, eased_progress(moving - 100.0, moving));
+        assert_eq!(vehicle.departure_time_from_last_stop, 100 - moving as i64);
     }
 
     #[test]
@@ -538,8 +720,9 @@ mod vehicle_tests {
             .iter()
             .find(|vehicle| vehicle.next_stop_id == "f")
             .unwrap();
-        assert_eq!(vehicle.departure_time_from_last_stop, -200);
-        assert!((vehicle.progress - eased_progress(200.0, 300.0)).abs() < 1e-9);
+        let moving = 300.0 * SEGMENT_MOVE_FRACTION;
+        assert_eq!(vehicle.departure_time_from_last_stop, 100 - moving as i64);
+        assert!((vehicle.progress - eased_progress(moving - 100.0, moving)).abs() < 1e-9);
     }
 
     #[test]
@@ -625,8 +808,12 @@ mod vehicle_tests {
         // than waiting at b.
         assert_eq!(vehicles[0].last_stop_id, "a");
         assert_eq!(vehicles[0].next_stop_id, "b");
-        assert_eq!(vehicles[0].progress, eased_progress(40.0, 120.0));
-        assert_eq!(vehicles[0].departure_time_from_last_stop, -40);
+        let moving = FALLBACK_SEGMENT_SECONDS * SEGMENT_MOVE_FRACTION;
+        assert_eq!(vehicles[0].progress, eased_progress(moving - 80.0, moving));
+        assert_eq!(
+            vehicles[0].departure_time_from_last_stop,
+            80 - moving as i64
+        );
     }
 
     #[test]
@@ -838,5 +1025,62 @@ mod tests {
                 )
             });
         assert_eq!(point, Some((22.32, 114.17)));
+    }
+
+    #[test]
+    fn ranked_inference_places_each_listed_train() {
+        // 5 stations A..E, one segment ~90s apart. Train 1 is between B and C
+        // (arrives C in 40s); train 2 trails by ~180s; train 3 hasn't entered.
+        let now = 1_700_000_000i64;
+        let stops = vec![
+            ("A".to_string(), vec![now + 40]),
+            ("B".to_string(), vec![now + 130, now + 310]),
+            ("C".to_string(), vec![now + 40, now + 220, now + 400]),
+            ("D".to_string(), vec![now + 130, now + 310]),
+            ("E".to_string(), vec![now + 220, now + 400]),
+        ];
+        let segment_secs = vec![None; 4];
+        let segment_metres = vec![None; 4];
+        let vehicles = infer_ranked_vehicles(&stops, now, &[], &segment_metres, &segment_secs);
+        assert!(
+            vehicles.len() >= 2,
+            "expected at least two trains: {vehicles:?}"
+        );
+        // The closest train approaches C (40s out of a ~130s live segment
+        // means it's inside B->C) — some vehicle sits on a middle segment.
+        assert!(
+            vehicles.iter().any(|vehicle| {
+                (vehicle.last_stop_id == "B"
+                    && vehicle.next_stop_id == "C"
+                    && vehicle.progress > 0.0)
+                    || (vehicle.last_stop_id == "C" && vehicle.next_stop_id == "D")
+            }),
+            "one train should sit inside B->C or at C: {vehicles:?}"
+        );
+        // Vehicles are emitted in travel order with distinct ids.
+        let mut ids = std::collections::HashSet::new();
+        for vehicle in &vehicles {
+            assert!(ids.insert(vehicle.id.clone()));
+        }
+    }
+
+    #[test]
+    fn ranked_inference_dedupes_ranks_seeing_one_train() {
+        // A single train between A and B listed at rank 0 of B and rank 1 of
+        // A's two-entry list must produce exactly one vehicle.
+        let now = 1_700_000_000i64;
+        let stops = vec![
+            ("A".to_string(), vec![now + 240]),
+            ("B".to_string(), vec![now + 40]),
+            ("C".to_string(), vec![now + 130]),
+            ("D".to_string(), vec![now + 220]),
+        ];
+        let segment_secs = vec![None; 3];
+        let segment_metres = vec![None; 3];
+        let vehicles = infer_ranked_vehicles(&stops, now, &[], &segment_metres, &segment_secs);
+        assert_eq!(vehicles.len(), 1, "{vehicles:?}");
+        assert_eq!(vehicles[0].last_stop_id, "A");
+        assert_eq!(vehicles[0].next_stop_id, "B");
+        assert!(vehicles[0].progress > 0.0);
     }
 }
