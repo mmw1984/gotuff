@@ -4448,6 +4448,27 @@ fn mtr_arrival_ts(time: &str) -> Option<i64> {
         .map(|time| time.timestamp())
 }
 
+/// Whether a special-service station's branch is live: it has upcoming
+/// arrivals now, or had some within the time a just-departed train takes to
+/// reach the next station (the API only lists upcoming arrivals, so the last
+/// train would otherwise drop off the branch the moment it leaves).
+fn special_service_active(station: &str, arrivals: &HashMap<String, Vec<i64>>, now: i64) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    const GRACE_SECS: i64 = 240;
+    static LAST_SEEN: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    let mut last_seen = LAST_SEEN
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if arrivals.get(station).is_some_and(|times| !times.is_empty()) {
+        last_seen.insert(station.to_owned(), now);
+        return true;
+    }
+    last_seen
+        .get(station)
+        .is_some_and(|&seen| now - seen < GRACE_SECS)
+}
+
 async fn mtr_ranked_sets(code: &str, direction: u8, now: i64) -> Vec<InferredSet> {
     let legs = rail_legs(code, direction);
     if legs.is_empty() {
@@ -4490,10 +4511,11 @@ async fn mtr_ranked_sets(code: &str, direction: u8, now: i64) -> Vec<InferredSet
             // A leg serving a special-service station only runs while that
             // station is open — otherwise regular trains get projected
             // onto its alignment and duplicate (e.g. Fo Tan trains on the
-            // 馬場 loop off race days).
+            // 馬場 loop off race days). Once it reports arrivals the leg
+            // stays live a few minutes more, so the last train keeps its
+            // branch tracking while it runs to the next station.
             leg.iter().all(|code| {
-                !specials.contains(code)
-                    || arrivals.get(*code).is_some_and(|times| !times.is_empty())
+                !specials.contains(code) || special_service_active(code, &arrivals, now)
             })
         })
         .map(|leg| {
@@ -6016,11 +6038,24 @@ fn leg_track_shape(parts: &[Vec<(f64, f64)>], stops: &[(f64, f64)]) -> Vec<(f64,
         return stops.to_vec();
     }
     const COVER: f64 = 300.0;
+    // Rank a part by how many of the leg's stops it covers, breaking ties by
+    // total distance to the covered stops — a branch alignment hugging the
+    // main line (e.g. the 馬場 loop passing ~80m from 火炭) covers the same
+    // stations but sits farther from them than the real track.
     let cover = |part: &Vec<(f64, f64)>| {
-        stops
-            .iter()
-            .filter(|&&s| polyline_covers(part, s, COVER))
-            .count()
+        let mut count = 0_i64;
+        let mut metres = 0.0_f64;
+        for &s in stops {
+            let d = part
+                .iter()
+                .map(|&p| api::shape::haversine_m(p, s))
+                .fold(f64::MAX, f64::min);
+            if d <= COVER {
+                count += 1;
+                metres += d;
+            }
+        }
+        (count, -(metres * 1000.0) as i64)
     };
     let Some((base_i, base)) = parts.iter().enumerate().max_by_key(|(_, part)| cover(part)) else {
         return stops.to_vec();
