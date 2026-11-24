@@ -6146,7 +6146,12 @@ fn rail_marker_geometry(
                 part.reverse();
             }
         }
-        part_starts.push(flattened.len());
+        // When the leg's first vertex is the shared junction, the dedup
+        // below drops it — the leg's along-0 then maps to the vertex the
+        // tail already holds, one index before this part's first pushed
+        // point, not the vertex after it.
+        let dedup_head = flattened.last() == part.first();
+        part_starts.push(flattened.len() - dedup_head as usize);
         for &point in &part {
             if flattened.last() != Some(&point) {
                 flattened.push(point);
@@ -6203,15 +6208,16 @@ fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut guard = 0usize;
     while uncovered < stops.len() && guard < parts.len() + 2 {
         guard += 1;
-        // The piece covering the earliest uncovered stop and the most
-        // stops after it rides the longest stretch of the route.
+        // The piece riding the longest contiguous covered run from the
+        // earliest uncovered stop wins — a piece that reaches a later
+        // stop while skipping one in between can't be the track here.
         let best = parts
             .iter()
             .filter(|part| polyline_covers(part, stops[uncovered], COVER))
             .map(|part| {
-                let last = stops
-                    .iter()
-                    .rposition(|&s| polyline_covers(part, s, COVER))
+                let last = (uncovered + 1..stops.len())
+                    .take_while(|&i| polyline_covers(part, stops[i], COVER))
+                    .last()
                     .unwrap_or(uncovered);
                 (part, last)
             })
@@ -6228,11 +6234,13 @@ fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
         let dists = api::shape::cumulative_distances(&part);
         let a0 = api::shape::project_stop_onto_shape(&part, &dists, seg[0]);
         let a1 = api::shape::project_stop_onto_shape(&part, &dists, *seg.last().unwrap());
-        let mut piece = slice_polyline(&part, &dists, a0.min(a1), a0.max(a1));
+        let mut start = a0.min(a1);
         if let Some(&tail) = out.last() {
-            // Splice at the vertex nearest the accumulated tail so the new
-            // piece starts where the previous one left off.
-            let junction = piece
+            // Splice at the shared rail junction BEFORE trimming to the
+            // covered range: the vertex nearest the accumulated tail is
+            // where this piece continues the path — trimming first drops
+            // that vertex and draws a chord across the streets.
+            let junction = part
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| {
@@ -6240,10 +6248,12 @@ fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
                         .partial_cmp(&api::shape::haversine_m(**b, tail))
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            piece = piece.split_off(junction.min(piece.len().saturating_sub(1)));
+                .map(|(i, _)| dists[i]);
+            if let Some(junction) = junction {
+                start = start.min(junction);
+            }
         }
+        let piece = slice_polyline(&part, &dists, start, a0.max(a1));
         out.extend(piece);
         uncovered = last + 1;
     }
