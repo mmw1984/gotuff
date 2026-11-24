@@ -4964,7 +4964,17 @@ fn RouteDetail(
                             if *light_rail {
                                 None
                             } else {
-                                mtr_line_shape(code)
+                                // Bundled track where it exists — the Airport
+                                // Express is missing from the dataset, so it
+                                // rides a stop-to-stop chord rather than
+                                // dropping its markers. The shape is flipped
+                                // to the direction's stop order: the bundled
+                                // geometry is stored in one canonical order
+                                // and the projection cannot walk backwards.
+                                let shape = mtr_line_shape(code).unwrap_or_else(|| {
+                                    map_stops.iter().map(|stop| (stop.lat, stop.lon)).collect()
+                                });
+                                Some(orient_shape_to_stops(shape, &map_stops))
                             }
                         }
                         RouteSelection::Tram { .. } => None,
@@ -4972,8 +4982,11 @@ fn RouteDetail(
                     let Some(shape) = shape else {
                         // Real geometry unavailable — keep the road estimate
                         // if one is up; only draw the stop-to-stop chord when
-                        // there is nothing better on screen.
-                        if !drew_estimate {
+                        // there is nothing better on screen. Trams skip the
+                        // chord entirely: the bundled network is already
+                        // drawn by set_track, and a provisional line would
+                        // suppress the inferred markers.
+                        if !drew_estimate && !matches!(route, RouteSelection::Tram { .. }) {
                             map::set_route(&fallback, &colour, true);
                         }
                         return;
@@ -5093,7 +5106,9 @@ fn RouteDetail(
                 map::set_live_buses(selection.route(), "", &[], &stops, &[])
             }
             RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => {
-                map::set_live_buses("", "", &[], &[], &[])
+                // Rail and trams run on ranked-ETA inference only — register
+                // a live session like GMB so set_gmb_vehicles accepts pushes.
+                map::set_live_buses(selection.route(), "", &[], &stops, &[])
             }
         }
         // Light rail has no ranked-ETA inference yet — every other selection
@@ -5835,6 +5850,25 @@ fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
             })
             .collect(),
     )
+}
+
+/// `project_stops_onto_shape` only walks forward, so the shape must run in
+/// the same order as the selected direction's stop list. Bundled MTR
+/// geometry is stored in one canonical order — flip it when its start sits
+/// nearer the direction's last stop than its first.
+fn orient_shape_to_stops(shape: Vec<(f64, f64)>, stops: &[super::map::MapStop]) -> Vec<(f64, f64)> {
+    let (Some(&start), Some(first_stop), Some(last_stop)) =
+        (shape.first(), stops.first(), stops.last())
+    else {
+        return shape;
+    };
+    let to_first = api::shape::haversine_m(start, (first_stop.lat, first_stop.lon));
+    let to_last = api::shape::haversine_m(start, (last_stop.lat, last_stop.lon));
+    if to_last < to_first {
+        shape.into_iter().rev().collect()
+    } else {
+        shape
+    }
 }
 
 /// Track geometry for an MTR line from the bundled `mtr_routes.geojson`
