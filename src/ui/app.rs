@@ -9457,12 +9457,14 @@ mod tests {
         let codes: Vec<&str> = rail_data::mtr_line("EAL").unwrap().all_station_codes();
         let stops = rail_test_stops(&codes);
         let (shapes, markers) = super::rail_marker_geometry("EAL", 1, &stops).unwrap();
-        // Main leg plus the Lok Ma Chau branch leg.
-        assert_eq!(shapes.len(), 2);
+        // Main leg plus the Lok Ma Chau and race-day Racecourse branch legs.
+        assert_eq!(shapes.len(), 3);
         // Every leg station gets a marker; branch-leg ids carry the suffix.
         assert!(markers.iter().any(|stop| stop.id == "ADM"));
         assert!(markers.iter().any(|stop| stop.id == "LMC#1"));
         assert!(markers.iter().any(|stop| stop.id == "ADM#1"));
+        // The race-day leg calls at Racecourse (大學 → 馬場 → 沙田).
+        assert!(markers.iter().any(|stop| stop.id == "RAC#2"));
         assert!(markers
             .iter()
             .all(|stop| stop.distance_along.unwrap_or(-1.0) >= 0.0));

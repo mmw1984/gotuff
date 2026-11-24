@@ -67,6 +67,11 @@ pub struct MtrLine {
     pub special_service_stations: &'static [&'static str],
 }
 
+/// Where a special-service station sits in the main sequence, as
+/// `(line, special, code it immediately follows)` — the open data file has
+/// no ordering for stations it omits, so it is declared here.
+const SPECIAL_SERVICE_ORDER: &[(&str, &str, &str)] = &[("EAL", "RAC", "UNI")];
+
 impl MtrLine {
     /// Every station code on the line (main line, branches, special service), without duplicates.
     pub fn all_station_codes(&self) -> Vec<&'static str> {
@@ -80,6 +85,17 @@ impl MtrLine {
         {
             if !codes.contains(code) {
                 codes.push(code);
+            }
+        }
+        // Special-service stations append at the end by construction; move
+        // each to its declared place in the sequence (馬場 goes 大學 → 馬場 → 火炭).
+        for &(line, special, after) in SPECIAL_SERVICE_ORDER {
+            if line != self.code || !codes.contains(&special) {
+                continue;
+            }
+            codes.retain(|&code| code != special);
+            if let Some(index) = codes.iter().position(|&code| code == after) {
+                codes.insert(index + 1, special);
             }
         }
         codes
@@ -267,15 +283,26 @@ pub static MTR_LINES: &[MtrLine] = &[
             "LOW", "SHS", "FAN", "TWO", "TAP", "UNI", "FOT", "SHT", "TAW", "KOT", "MKK", "HUH",
             "EXC", "ADM",
         ],
-        branches: &[Branch {
-            code: "LMC",
-            name_en: "Lok Ma Chau Spur Line",
-            name_zh: "落馬洲支線",
-            stations: &[
-                "LMC", "SHS", "FAN", "TWO", "TAP", "UNI", "FOT", "SHT", "TAW", "KOT", "MKK", "HUH",
-                "EXC", "ADM",
-            ],
-        }],
+        branches: &[
+            Branch {
+                code: "LMC",
+                name_en: "Lok Ma Chau Spur Line",
+                name_zh: "落馬洲支線",
+                stations: &[
+                    "LMC", "SHS", "FAN", "TWO", "TAP", "UNI", "FOT", "SHT", "TAW", "KOT", "MKK",
+                    "HUH", "EXC", "ADM",
+                ],
+            },
+            // Race-day service: trains call at Racecourse instead of Fo Tan.
+            Branch {
+                code: "RAC",
+                name_en: "Racecourse",
+                name_zh: "馬場",
+                stations: &[
+                    "UNI", "RAC", "SHT", "TAW", "KOT", "MKK", "HUH", "EXC", "ADM",
+                ],
+            },
+        ],
         interchanges: &["TAW", "KOT", "HUH", "ADM"],
         special_service_stations: &["RAC"],
     },
@@ -2102,6 +2129,12 @@ mod tests {
         assert_eq!(lok_ma_chau.stations.first(), Some(&"LMC"));
         assert_eq!(lok_ma_chau.stations[1], "SHS");
         assert_eq!(east_rail.special_service_stations, &["RAC"]);
+
+        // Racecourse runs between University and Fo Tan, not at the list tail.
+        let codes = east_rail.all_station_codes();
+        let uni = codes.iter().position(|&code| code == "UNI").unwrap();
+        assert_eq!(codes[uni + 1], "RAC");
+        assert_eq!(codes[uni + 2], "FOT");
 
         let tko = mtr_line("TKL").unwrap();
         assert_eq!(tko.branches[0].stations, &["LHP", "TKO", "TIK"]);
