@@ -78,6 +78,8 @@ pub fn MapView(on_event: EventHandler<MapEvent>, lang: crate::i18n::Lang) -> Ele
             "kmbLogo": asset!("/assets/logos/kmb.svg").to_string(),
             "ctbLogo": asset!("/assets/logos/ctb.svg").to_string(),
             "lrt": asset!("/assets/icons/chip-lightrail.svg").to_string(),
+            "liveTrain": asset!("/assets/icons/chip-train.svg").to_string(),
+            "liveTram": asset!("/assets/icons/chip-tram.svg").to_string(),
             "toilet": asset!("/assets/icons/toilet.svg").to_string(),
             "droplet": asset!("/assets/icons/droplet.svg").to_string(),
             "userLocation": asset!("/assets/icons/user-location.svg").to_string(),
@@ -230,13 +232,16 @@ pub fn set_journey(segments: &[JourneySegment]) {
 
 /// `bounds` maps each agency to the bound letter it uses for this direction —
 /// joint operators count direction codes oppositely (a KMB `O` leg is a CTB
-/// `I` leg), so each socket needs its own expected bound.
+/// `I` leg), so each socket needs its own expected bound. `kind` names the
+/// vehicle family ("bus", "gmb", "rail", "tram") so the JS side can pick the
+/// marker figure.
 pub fn set_live_buses(
     route: &str,
     direction: &str,
     agencies: &[&str],
     stops: &[MapStop],
     bounds: &[(&str, &str)],
+    kind: &str,
 ) {
     let bounds: serde_json::Map<String, serde_json::Value> = bounds
         .iter()
@@ -248,6 +253,7 @@ pub fn set_live_buses(
         "agencies": agencies,
         "bounds": bounds,
         "stops": stops,
+        "kind": kind,
     });
     let Ok(payload) = serde_json::to_string(&payload) else {
         return;

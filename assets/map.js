@@ -715,7 +715,9 @@
   // Wheels-style marker: 32px white disc ringed in the operator colour, the
   // route number in the same colour, a pulsing ring, and a conic progress
   // arc for the share of the segment travelled. ETA-inferred and tracked
-  // buses look identical.
+  // buses look identical. Rail and tram vehicles swap the text badge for a
+  // front-view vehicle figure — a line code like "KTL" reads as noise next
+  // to route numbers.
   function addLiveMarker(key, agency, coordinates, routeNumber, progress) {
     const estimated = agency === "eta";
     const colour =
@@ -734,7 +736,20 @@
     element.appendChild(pulse);
     const badge = document.createElement("span");
     badge.className = "live-bus-badge";
-    if (routeNumber) {
+    const vehicleIcon =
+      liveConfig?.kind === "tram"
+        ? markerIcons.liveTram
+        : liveConfig?.kind === "rail"
+          ? markerIcons.liveTrain
+          : null;
+    if (vehicleIcon) {
+      const image = document.createElement("img");
+      image.src = vehicleIcon;
+      image.alt = "";
+      image.width = 20;
+      image.height = 20;
+      badge.appendChild(image);
+    } else if (routeNumber) {
       badge.textContent = routeNumber;
       badge.style.fontSize =
         routeNumber.length <= 2
@@ -1066,6 +1081,7 @@
           ? config.bounds
           : {},
       stops: Array.isArray(config?.stops) ? config.stops : [],
+      kind: String(config?.kind || ""),
     };
     // An empty route means "no live session" (leaving a route screen);
     // GMB routes pass their number with no socket agencies — they run on
@@ -2286,6 +2302,7 @@
         bounds: liveConfig?.bounds || {},
         stops: config.stops?.length ? config.stops : liveConfig?.stops || [],
         colour: config.colour || liveConfig?.colour || null,
+        kind: liveConfig?.kind || "",
       };
       handleLiveMessage("eta", {
         data: JSON.stringify({ active_buses: config.vehicles || [] }),

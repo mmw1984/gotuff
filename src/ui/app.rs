@@ -5107,7 +5107,7 @@ fn RouteDetail(
         if let Some(task) = map_task.write().take() {
             task.cancel();
         }
-        map::set_live_buses("", "", &[], &[], &[]);
+        map::set_live_buses("", "", &[], &[], &[], "");
     });
     use_effect(use_reactive!(|(
         route_for_live_buses,
@@ -5167,15 +5167,20 @@ fn RouteDetail(
                 if matches!(pref, Some(LiveSource::Eta)) {
                     agencies.clear();
                 }
-                map::set_live_buses(&bus.route, direction, &agencies, &stops, &bounds);
+                map::set_live_buses(&bus.route, direction, &agencies, &stops, &bounds, "bus");
             }
             RouteSelection::Gmb { .. } => {
-                map::set_live_buses(selection.route(), "", &[], &stops, &[])
+                map::set_live_buses(selection.route(), "", &[], &stops, &[], "gmb")
             }
             RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => {
                 // Rail and trams run on ranked-ETA inference only — register
                 // a live session like GMB so set_gmb_vehicles accepts pushes.
-                map::set_live_buses(selection.route(), "", &[], &stops, &[])
+                let kind = if matches!(selection, RouteSelection::Tram { .. }) {
+                    "tram"
+                } else {
+                    "rail"
+                };
+                map::set_live_buses(selection.route(), "", &[], &stops, &[], kind)
             }
         }
         // Light rail has no ranked-ETA inference yet — every other selection
