@@ -6235,15 +6235,19 @@ fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
         let a0 = api::shape::project_stop_onto_shape(&part, &dists, seg[0]);
         let a1 = api::shape::project_stop_onto_shape(&part, &dists, *seg.last().unwrap());
         let mut lo = a0.min(a1);
-        let mut hi = a0.max(a1);
+        let hi = a0.max(a1);
         if let Some(&tail) = out.last() {
             // Splice at the shared rail junction BEFORE trimming to the
-            // covered range: the vertex nearest the accumulated tail is
-            // where this piece continues the path — trimming first drops
-            // that vertex and draws a chord across the streets.
+            // covered range: among the vertices at or before the covered
+            // start, the one nearest the accumulated tail is where this
+            // piece continues the path. Only look there — a vertex past
+            // the stretch is the rail's far end; splicing to it either
+            // reverses the piece out of travel order or draws a shortcut
+            // chord across the streets.
             let junction = part
                 .iter()
                 .enumerate()
+                .take_while(|(index, _)| dists[*index] <= lo + f64::EPSILON)
                 .min_by(|(_, a), (_, b)| {
                     api::shape::haversine_m(**a, tail)
                         .partial_cmp(&api::shape::haversine_m(**b, tail))
@@ -6251,12 +6255,7 @@ fn tram_route_track(stops: &[(f64, f64)]) -> Vec<(f64, f64)> {
                 })
                 .map(|(i, _)| dists[i]);
             if let Some(junction) = junction {
-                // The splice can sit past the covered stretch (e.g. a one-stop
-                // run like Hong Kong Cemetery): extend whichever end holds it
-                // — but never emit the piece backward, or `out` leaves travel
-                // order and markers move the wrong way along the path.
                 lo = lo.min(junction);
-                hi = hi.max(junction);
             }
         }
         let mut piece = slice_polyline(&part, &dists, lo, hi);
