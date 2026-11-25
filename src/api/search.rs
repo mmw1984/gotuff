@@ -8,7 +8,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use futures_timer::Delay;
 use serde::Deserialize;
 
-use super::{catalog, ctb, get_response_with, kmb, mtr, rail_data};
+use super::{catalog, client_builder, ctb, get_response_with, kmb, mtr, rail_data};
 
 const CATALOG: &str = "https://data.hkbus.app/routeFareList.min.json";
 const CATALOG_MIRROR: &str = "https://hkbus.github.io/hk-bus-crawling/routeFareList.min.json";
@@ -467,8 +467,7 @@ fn xml_field<'a>(record: &'a str, field: &str) -> Option<&'a str> {
 }
 
 async fn fetch_routes() -> Result<Vec<SearchRoute>, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
+    let client = client_builder(Duration::from_secs(10), Duration::from_secs(30))
         .build()
         .map_err(|error| error.to_string())?;
     let (catalog, bus_xml, gmb_xml, kmb_routes, ctb_routes) = futures::try_join!(

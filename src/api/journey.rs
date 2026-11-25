@@ -161,11 +161,16 @@ pub fn graph() -> Result<&'static JourneyGraph, String> {
 
 /// Start building the graph off the calling thread so the first journey
 /// request does not stall the UI (~1.6s debug, faster in release).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn warm() {
     std::thread::spawn(|| {
         let _ = journey();
     });
 }
+
+/// WebAssembly cannot spawn native threads; the graph is built lazily on first use.
+#[cfg(target_arch = "wasm32")]
+pub fn warm() {}
 
 /// Strip the GTFS "OPERATOR-" prefix to recover the operator-native id used
 /// by live ETA APIs (e.g. KMB-2BF4… -> 2BF4…).

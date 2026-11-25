@@ -2651,7 +2651,7 @@ body.spring-back .mode-chip:nth-child(5) {
 /* The bottom white fade is background wash — fade it in, never rise as a
    lagging rectangle under the card. */
 body.spring-back .home-bottom-glass {
-  animation: home-glass-fade 420ms ease-out 140ms both;
+  animation: home-glass-fade 160ms ease-out both;
 }
 
 /* Before the launch entrance fires, hold the animated elements at the

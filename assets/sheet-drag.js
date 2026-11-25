@@ -102,12 +102,13 @@
     // `.morph-under`'s `animation/transition: none !important` can't freeze
     // it.
     //
-    // On close the sheet stays parked below until the closing page has fully
-    // cleared the sheet region, then the whole sheet slides up — showing the
-    // card underneath mid-exit read as "card already there, then a pop".
+    // On close the sheet starts returning while the closing page is still
+    // sliding away. Holding it parked until the flip left a visible dead
+    // beat; a short hold only avoids the first-frame pop, then the sheet
+    // rises underneath the exiting page so Back feels immediate.
     // handle_navigation_back calls this twice on an animated exit landing on
-    // a home-family screen: "hold" while the exit plays (keep the live sheet
-    // parked below), then the bare call after the flip releases the slide-up.
+    // a home-family screen: "hold" when the exit starts, then the bare call
+    // after the flip (usually a no-op because the timed release already ran).
     // Non-morph paths (immediate flip, a tap that led nowhere) call it bare
     // once and slide up right away.
     //
@@ -148,13 +149,13 @@
     window.__hkMorphFlipCancel = (mode) => {
         const f = window.__hkMorphFlip;
         if (mode === "hold") {
-            // Keep every remount of the sheet parked below the viewport while
-            // the closing page owns the region — the flip's follow-up call
-            // releases the slide-up. This arms for ANY home-family landing
-            // (station/journey returns show the same bare-region-then-rise),
-            // not just route morphs: without a parked record the offset is
-            // measured off the live sheet. Safety: release on its own after
-            // ~1.5s.
+            // Keep every remount of the sheet parked only for the first beat
+            // of the exit, then release it underneath the closing page. The
+            // old full-exit hold made Back feel unresponsive: the map was
+            // visible but the sheet/chrome arrived a moment later. Arms for
+            // ANY home-family landing (station/journey returns use the same
+            // reveal), with or without a parked record. Safety: release on
+            // its own even if the flip follow-up never arrives.
             const rec =
                 f || (window.__hkMorphFlip = { sheet: null, offset: 0 });
             rec.holding = true;
@@ -169,7 +170,7 @@
                     }
                     moveParts(rec, rec.offset);
                 }
-                if (now - t0 < 1500) {
+                if (now - t0 < 60) {
                     requestAnimationFrame(park);
                 } else {
                     window.__hkMorphFlipCancel();
@@ -208,7 +209,7 @@
             }
         }, 900);
         const t0 = performance.now();
-        const DUR = 300;
+        const DUR = 260;
         const ease = (t) => 1 - Math.pow(1 - t, 3);
         const back = (now) => {
             const sheet = liveSheet(f);
