@@ -99,7 +99,10 @@
   let liveAnimationFrame = null;
 
   function resetCameraPadding() {
-    map.stop();
+    // Do not stop() here: shell mutations and stop selection apply this while a
+    // route fit is already animating, and cancelling that camera leaves the
+    // route zoomed in/off-screen. Starting a new easeTo/fitBounds already
+    // interrupts any older camera move that truly conflicts with it.
     map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
   }
 
@@ -310,7 +313,7 @@
     const detail =
       !!document.querySelector(".route-detail") ||
       !!document.querySelector(".journey-screen");
-    if (!home && wasHome && loaded) resetCameraPadding();
+    if (!home && wasHome && loaded && !detail) resetCameraPadding();
     if (home && !wasHome && loaded) {
       requestAnimationFrame(() => {
         map.resize();

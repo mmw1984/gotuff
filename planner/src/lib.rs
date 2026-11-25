@@ -162,7 +162,11 @@ pub struct Itinerary {
 }
 
 pub trait JourneyDataSource {
+    #[cfg(not(target_arch = "wasm32"))]
     fn load(&self) -> impl Future<Output = Result<Network, String>> + Send;
+
+    #[cfg(target_arch = "wasm32")]
+    fn load(&self) -> impl Future<Output = Result<Network, String>>;
 }
 
 /// Process-local cache. Concurrent requests share one build, and a failed or

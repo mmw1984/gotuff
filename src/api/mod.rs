@@ -150,7 +150,7 @@ pub async fn get_route_json<T: DeserializeOwned>(url: &str) -> Result<T, String>
                 .await
                 .map_err(|error| {
                     (
-                        error.is_connect() || error.is_timeout(),
+                        retriable_connect_error(&error),
                         format!("網絡連線失敗：{error}"),
                     )
                 })?;
@@ -189,13 +189,36 @@ where
     attempt().await.map_err(|(_, error)| error)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn retriable_connect_error(error: &reqwest::Error) -> bool {
+    error.is_connect() || error.is_timeout()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn retriable_connect_error(error: &reqwest::Error) -> bool {
+    error.is_timeout()
+}
+
+pub(crate) fn client_builder(
+    connect_timeout: std::time::Duration,
+    timeout: std::time::Duration,
+) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    #[cfg(not(target_arch = "wasm32"))]
+    let builder = builder.connect_timeout(connect_timeout).timeout(timeout);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (connect_timeout, timeout);
+    builder
+}
+
 fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(4))
-            .timeout(std::time::Duration::from_secs(8))
-            .build()
-            .expect("HTTP client")
+        client_builder(
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_secs(8),
+        )
+        .build()
+        .expect("HTTP client")
     });
     &CLIENT
 }

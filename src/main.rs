@@ -5,8 +5,14 @@ mod store;
 mod ui;
 
 fn main() {
-    std::thread::spawn(api::catalog::initialise_stops);
-    std::thread::spawn(api::schedule::warm);
+    #[cfg(target_arch = "wasm32")]
+    console_error_panic_hook::set_once();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::spawn(api::catalog::initialise_stops);
+        std::thread::spawn(api::schedule::warm);
+    }
     #[cfg(feature = "desktop")]
     {
         dioxus::LaunchBuilder::desktop().launch(ui::App);
