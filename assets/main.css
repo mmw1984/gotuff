@@ -273,7 +273,7 @@ button:disabled {
 }
 
 .home-locate:active {
-  transform: scale(0.85);
+  transform: scale(0.96);
 }
 
 .home-locate .asset-mask-icon,
@@ -342,7 +342,7 @@ button:disabled {
 }
 
 .mode-chip:active {
-  transform: scale(0.8);
+  transform: scale(0.96);
 }
 
 .mode-icon {
@@ -420,7 +420,7 @@ button:disabled {
 .round-action:active,
 .search-pill:active,
 .nearby-scroll-top:active {
-  transform: scale(0.9);
+  transform: scale(0.96);
 }
 
 .round-action {
@@ -1121,7 +1121,6 @@ body.nav-exiting-search .search-screen.search-under {
    white must not cover the page or it shows past the fill's rounded shape. */
 .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask {
   background: transparent;
-  will-change: inset;
 }
 
 .search-morph-pill-anchor {
@@ -1860,7 +1859,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .back-button:active {
-  transform: translateY(9px) scale(0.9);
+  transform: translateY(9px) scale(0.96);
   background: rgba(0, 0, 0, 0.05);
 }
 
@@ -2274,7 +2273,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .route-keypad button:active {
-  transform: scale(0.88);
+  transform: scale(0.96);
 }
 
 .keypad-special .asset-mask-icon {
@@ -2377,7 +2376,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .map-tool:active {
-  transform: scale(0.9);
+  transform: scale(0.96);
 }
 
 .map-tool.close {
@@ -2403,7 +2402,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .map-tool.close:active {
-  transform: scale(0.8);
+  transform: scale(0.96);
 }
 
 .map-tool.locate {
@@ -4422,7 +4421,7 @@ button.favourite-card:active {
 }
 
 .onboarding-button:active {
-  transform: scale(0.98);
+  transform: scale(0.96);
 }
 
 .confetti-overlay {
@@ -4660,7 +4659,7 @@ button.favourite-card:active {
 }
 
 .pick-bar-go:not(:disabled):active {
-  transform: scale(0.94);
+  transform: scale(0.96);
 }
 
 /* Journey planner results */
@@ -5356,7 +5355,7 @@ button.favourite-card:active {
 }
 
 .walk-nav-reroute:not(:disabled):active {
-  transform: scale(0.94);
+  transform: scale(0.96);
 }
 
 .walk-nav-eta {
@@ -5425,13 +5424,15 @@ button.favourite-card:active {
 
 .walk-nav-progress::before {
   display: block;
-  width: var(--progress, 0%);
+  width: 100%;
   height: 100%;
   border-radius: 3px;
   /* Brand green, matching the ETA figure beside it and the home accents. */
   background: #16834c;
   content: "";
-  transition: width 200ms linear;
+  transform: scaleX(var(--progress, 0));
+  transform-origin: left center;
+  transition: transform 200ms linear;
 }
 
 .walk-nav-exit {
@@ -5462,7 +5463,7 @@ button.favourite-card:active {
 }
 
 .walk-nav-exit:active {
-  transform: scale(0.92);
+  transform: scale(0.96);
 }
 
 .walk-nav-recenter {
@@ -5490,7 +5491,7 @@ button.favourite-card:active {
 }
 
 .walk-nav-recenter:active {
-  transform: scale(0.92);
+  transform: scale(0.96);
 }
 
 /* Ground-aligned navigation arrow: drawn pointing north, MapLibre rotates
@@ -5550,7 +5551,7 @@ button.favourite-card:active {
 }
 
 .walk-nav-start:active {
-  transform: scale(0.94);
+  transform: scale(0.96);
 }
 
 @keyframes nav-card-in {
@@ -6272,7 +6273,7 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
 }
 
 .amenity-map-btn:active {
-  transform: scale(0.95);
+  transform: scale(0.96);
 }
 
 .amenity-updated {

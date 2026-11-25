@@ -9000,6 +9000,7 @@ fn WalkNavigationScreen(
     let remaining_metres = (path_len - walked).max(0.0);
     let remaining_minutes = (plan.total_minutes * (1.0 - walked / path_len)).max(0.0);
     let percent = (walked / path_len * 100.0).clamp(0.0, 100.0);
+    let progress = percent / 100.0;
     let eta = (chrono::Local::now()
         + chrono::Duration::seconds((remaining_minutes * 60.0).round() as i64))
     .format("%H:%M")
@@ -9113,7 +9114,7 @@ fn WalkNavigationScreen(
                     }
                     div {
                         class: "walk-nav-progress",
-                        style: "--progress: {percent:.1}%",
+                        style: "--progress: {progress:.4}",
                     }
                 }
                 button {
