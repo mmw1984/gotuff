@@ -33,6 +33,7 @@
   // gesture ends instead of fighting it.
   let userCameraGesture = false;
   let pinMarkers = [];
+  let pinRenderToken = 0;
   let selectedMarker = null;
   let userMarker = null;
   let userLocation = [114.1722, 22.2976];
@@ -575,11 +576,14 @@
   }
 
   function renderPinMarkers() {
+    pinRenderToken += 1;
+    const token = pinRenderToken;
     pinMarkers.forEach((marker) => marker.remove());
     pinMarkers = [];
     if (!loaded) return;
     const index = mtrRoutes ? mtrLineIndex() : null;
-    pins.features.forEach((feature) => {
+    const features = pins.features;
+    const addMarker = (feature) => {
       let coordinates = feature.geometry.coordinates;
       const lines = feature.properties?.lines;
       if (index && Array.isArray(lines) && lines.length) {
@@ -598,7 +602,18 @@
         .setLngLat(coordinates)
         .addTo(map);
       pinMarkers.push(marker);
-    });
+    };
+    // Large amenity pin sets used to create up to 150 DOM markers in one
+    // frame, freezing Back animations for hundreds of milliseconds. Build
+    // them in small rAF batches; newer renders invalidate older batches.
+    let cursor = 0;
+    const renderBatch = () => {
+      if (token !== pinRenderToken) return;
+      const end = Math.min(cursor + 12, features.length);
+      for (; cursor < end; cursor += 1) addMarker(features[cursor]);
+      if (cursor < features.length) requestAnimationFrame(renderBatch);
+    };
+    renderBatch();
   }
 
   function renderSelectedMarker() {
@@ -2395,6 +2410,7 @@
       // resurrected by a stale inferred-arrivals push.
       routeProvisional = true;
       selectedStop = null;
+      pinRenderToken += 1;
       pinMarkers.forEach((marker) => marker.remove());
       pinMarkers = [];
       if (selectedMarker) {
