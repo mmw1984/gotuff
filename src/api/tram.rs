@@ -165,13 +165,69 @@ pub struct StopDirectory {
     pub westbound: Arc<Vec<String>>,
 }
 
+fn bundled_stop_directory() -> Result<StopDirectory, String> {
+    let data: serde_json::Value = serde_json::from_str(include_str!("../../data/tram_stops.json"))
+        .map_err(|error| error.to_string())?;
+    let mut stops = Vec::new();
+    let mut orders: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+    for (index, key) in ["eastbound", "westbound"].iter().enumerate() {
+        for row in data[key].as_array().ok_or("電車站列表格式錯誤")? {
+            let code = row[0].as_str().ok_or("電車站代碼錯誤")?.to_owned();
+            if !stops.iter().any(|stop: &Stop| stop.code == code) {
+                stops.push(Stop {
+                    code: code.clone(),
+                    name_en: row[1].as_str().unwrap_or_default().to_owned(),
+                    name_tc: row[2].as_str().unwrap_or_default().to_owned(),
+                    lat: row[3].as_f64().ok_or("電車站座標錯誤")?,
+                    lon: row[4].as_f64().ok_or("電車站座標錯誤")?,
+                });
+            }
+            orders[index].push(code);
+        }
+    }
+    if stops.is_empty() {
+        return Err("電車站列表為空".to_owned());
+    }
+    let [mut eastbound, westbound] = orders;
+    eastbound.reverse();
+    let loop_block = |codes: &String| is_loop_code(codes);
+    if let Some(start) = eastbound.iter().position(loop_block) {
+        let end = eastbound[start..]
+            .iter()
+            .position(|c| !loop_block(c))
+            .map(|gap| start + gap)
+            .unwrap_or(eastbound.len());
+        eastbound[start..end].reverse();
+    }
+    Ok(StopDirectory {
+        stops: Arc::new(stops),
+        eastbound: Arc::new(eastbound),
+        westbound: Arc::new(westbound),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn load_stop_directory() -> Result<StopDirectory, String> {
+    // www.hktramways.com does not allow browser cross-origin reads. The stop
+    // metadata is static and already bundled for journey planning, so web uses
+    // that copy instead of failing every tram route open on a CORS error.
+    bundled_stop_directory()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn load_stop_directory() -> Result<StopDirectory, String> {
+    match super::get_text(&format!("{SITE}js/googleMap.js?v=1"), SITE).await {
+        Ok(text) => parse_stops(&text),
+        Err(error) => bundled_stop_directory().map_err(|_| error),
+    }
+}
+
 async fn directory() -> Result<Arc<StopDirectory>, String> {
     let mut cache = STOPS.lock().await;
     if let Some(directory) = &*cache {
         return Ok(Arc::clone(directory));
     }
-    let text = super::get_text(&format!("{SITE}js/googleMap.js?v=1"), SITE).await?;
-    let directory = Arc::new(parse_stops(&text)?);
+    let directory = Arc::new(load_stop_directory().await?);
     *cache = Some(Arc::clone(&directory));
     Ok(directory)
 }
