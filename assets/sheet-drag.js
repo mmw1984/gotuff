@@ -750,6 +750,7 @@
         let tx = 0;
         let ty = 0;
         let pan;
+        let mousePan;
         let pinch;
         let tap;
         const clampPan = () => {
@@ -788,6 +789,22 @@
             dblclick.preventDefault();
             setScale(scale > 1 ? 1 : 2.5);
         });
+        viewer.addEventListener("mousedown", (mouse) => {
+            if (mouse.button !== 0 || scale <= 1 || mouse.target.closest?.("button")) return;
+            mousePan = { x: mouse.clientX, y: mouse.clientY, tx, ty };
+            mouse.preventDefault();
+        });
+        viewer.addEventListener("mousemove", (mouse) => {
+            if (!mousePan) return;
+            tx = mousePan.tx + mouse.clientX - mousePan.x;
+            ty = mousePan.ty + mouse.clientY - mousePan.y;
+            apply();
+        });
+        const endMousePan = () => {
+            mousePan = undefined;
+        };
+        viewer.addEventListener("mouseup", endMousePan);
+        viewer.addEventListener("mouseleave", endMousePan);
 
         const midpoint = (a, b) => ({
             x: (a.clientX + b.clientX) / 2,
