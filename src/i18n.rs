@@ -121,6 +121,7 @@ translations! {
     Edit => "編輯", "Edit";
     Done => "完成", "Done";
     Close => "關閉", "Close";
+    EnlargePhoto => "放大相片", "Enlarge photo";
 
     MissingLineColumn => "找不到路線欄位", "Missing line column";
     MissingDirectionColumn => "找不到方向欄位", "Missing direction column";
