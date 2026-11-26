@@ -742,8 +742,10 @@
         zoomIn.setAttribute("aria-label", "Zoom in");
         zoomIn.textContent = "+";
         stage.append(image);
+        const returnFocus = document.activeElement?.closest?.("[data-photo-src]");
         viewer.append(stage, close, zoomOut, zoomIn);
         document.body.append(viewer);
+        close.focus();
         requestAnimationFrame(() => viewer.classList.add("open"));
 
         let scale = 1;
@@ -777,8 +779,24 @@
         const dismiss = () => {
             viewer.classList.add("closing");
             viewer.classList.remove("open");
+            returnFocus?.focus?.();
             setTimeout(() => viewer.remove(), 180);
         };
+        const controls = [close, zoomOut, zoomIn];
+        viewer.addEventListener("keydown", (key) => {
+            if (key.key === "Escape") {
+                key.preventDefault();
+                dismiss();
+                return;
+            }
+            if (key.key !== "Tab") return;
+            key.preventDefault();
+            const current = controls.indexOf(document.activeElement);
+            const next = current === -1
+                ? (key.shiftKey ? controls.length - 1 : 0)
+                : (current + (key.shiftKey ? -1 : 1) + controls.length) % controls.length;
+            controls[next].focus();
+        });
         close.addEventListener("click", dismiss);
         viewer.addEventListener("click", (click) => {
             if (click.target === viewer) dismiss();
