@@ -338,6 +338,11 @@
         },
         true,
     );
+    document.addEventListener?.("keydown", (event) => {
+        if ((event.key === "Enter" || event.key === " ") && event.target.closest?.("[data-photo-src]")) {
+            openAmenityPhoto(event);
+        }
+    });
 
     let stagedSearch;
     const armSearch = () => {

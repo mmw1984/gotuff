@@ -871,6 +871,8 @@ fn ToiletRow(toilet: Toilet, lang: Lang) -> Element {
                             key: "p{i}",
                             src: "{url}",
                             "data-photo-src": "{url}",
+                            role: "button",
+                            tabindex: "0",
                             loading: "lazy",
                             alt: "",
                         }
@@ -1035,6 +1037,8 @@ fn FountainDetail(fountain: Fountain, lang: Lang, on_map: EventHandler<()>) -> E
                                     key: "p{i}",
                                     src: "{url}",
                                     "data-photo-src": "{url}",
+                                    role: "button",
+                                    tabindex: "0",
                                     loading: "lazy",
                                     alt: "",
                                 }

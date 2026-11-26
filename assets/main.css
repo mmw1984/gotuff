@@ -6274,6 +6274,11 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   cursor: zoom-in;
 }
 
+.amenity-photos img:focus-visible {
+  outline: 3px solid rgba(10, 102, 194, 0.75);
+  outline-offset: 2px;
+}
+
 .amenity-photo-viewer {
   position: fixed;
   z-index: 80;
