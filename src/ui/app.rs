@@ -1190,11 +1190,17 @@ pub fn App() -> Element {
                     window.location.href
                 );
                 window.addEventListener("popstate", (event) => {
+                    document.querySelector(".amenity-photo-viewer")?.remove();
                     if (event.state && event.state.hkTransit) {
                         dioxus.send({ id: "", kind: "back" });
                     }
                 });
                 window.addEventListener("hk-back", () => {
+                    const photoViewer = document.querySelector(".amenity-photo-viewer");
+                    if (photoViewer) {
+                        photoViewer.querySelector(".amenity-photo-close")?.click();
+                        return;
+                    }
                     const state = window.history.state;
                     if (state && state.hkTransit && !state.root) {
                         window.history.back();
@@ -2886,6 +2892,7 @@ fn handle_navigation_back(
                 Screen::WalkNavigation(_) => "walknav",
                 Screen::PickDestination => "picker",
                 Screen::MtrStation { .. } => "station",
+                Screen::AmenitySpot(_) => "amenity",
                 _ => "",
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
@@ -6884,10 +6891,10 @@ fn eta_num_class(label: &str, live: bool) -> String {
     if live {
         class.push_str(" live");
     }
-    // "Now" is the primary zero-minute state and keeps the big numeric size;
+    // "NOW" is the primary zero-minute state and keeps the big numeric size;
     // longer word labels (Departing/即將開出) use the compact text variant.
     let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
-    if is_word && label != "Now" {
+    if is_word && label != "NOW" {
         class.push_str(" text");
     }
     class
@@ -7060,7 +7067,7 @@ fn remove_favourite(mut favourites: Signal<Vec<Favourite>>, item: &Favourite) {
 
 pub fn format_route_minutes(minutes: i64) -> String {
     if minutes <= 0 {
-        "Now".to_owned()
+        "NOW".to_owned()
     } else if minutes < 60 {
         format!("{minutes}m")
     } else {
@@ -9537,7 +9544,7 @@ mod tests {
 
     #[test]
     fn route_minutes_are_formatted_for_the_map_sheet() {
-        assert_eq!(format_route_minutes(0), "Now");
+        assert_eq!(format_route_minutes(0), "NOW");
         assert_eq!(format_route_minutes(7), "7m");
         assert_eq!(format_route_minutes(60), "1h00m");
         assert_eq!(format_route_minutes(70), "1h10m");
@@ -9545,10 +9552,10 @@ mod tests {
 
     #[test]
     fn now_keeps_the_big_eta_size() {
-        assert_eq!(eta_num_class("Now", true), "wrc-eta-num live");
+        assert_eq!(eta_num_class("NOW", true), "wrc-eta-num live");
         assert_eq!(eta_num_class("7m", true), "wrc-eta-num live");
         assert_eq!(eta_num_class("即將開出", true), "wrc-eta-num live text");
-        assert_eq!(tram_favourite_minutes_label(0), "Now");
+        assert_eq!(tram_favourite_minutes_label(0), "NOW");
         assert_eq!(tram_favourite_minutes_label(3), "3 分鐘");
     }
 
@@ -9566,7 +9573,7 @@ mod tests {
             route_code: None,
             tram_no: None,
         };
-        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "Now");
+        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "NOW");
 
         let departing = crate::api::tram::Departure {
             estimated_dep_time: Some("2026-11-26T22:00:00+08:00".into()),
