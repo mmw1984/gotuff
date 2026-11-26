@@ -6654,6 +6654,14 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
     }
 }
 
+fn tram_route_eta_label(departure: &tram::Departure, lang: Lang) -> String {
+    if departure.minutes_until <= 0 && departure.estimated_dep_time.is_some() {
+        text(lang, Text::DepartingSoon).to_owned()
+    } else {
+        format_route_minutes(departure.minutes_until)
+    }
+}
+
 async fn fetch_route_etas(
     route: &RouteSelection,
     stop: &RouteStop,
@@ -6854,15 +6862,7 @@ async fn fetch_route_etas(
                         &departure.destination_en,
                     );
                     EtaDisplay {
-                        label: if departure.minutes_until <= 0 {
-                            if departure.estimated_dep_time.is_some() {
-                                text(lang, Text::DepartingSoon).to_owned()
-                            } else {
-                                text(lang, Text::Arriving).to_owned()
-                            }
-                        } else {
-                            format_route_minutes(departure.minutes_until)
-                        },
+                        label: tram_route_eta_label(departure, lang),
                         clock: clock_from_minutes(departure.minutes_until),
                         live: !departure.scheduled,
                         minutes: Some(departure.minutes_until),
@@ -6877,17 +6877,17 @@ async fn fetch_route_etas(
     }
 }
 
-/// Big ETA number cell: word labels like 即將開出 get the smaller .text
+/// Big ETA number cell: long word labels like 即將開出 get the smaller .text
 /// variant so they stay on one line inside the narrow cell.
 fn eta_num_class(label: &str, live: bool) -> String {
     let mut class = String::from("wrc-eta-num");
     if live {
         class.push_str(" live");
     }
-    // Word labels (Arriving/Departing/即將抵達) get the smaller .text
-    // variant; numeric labels ("4m") keep the big size.
+    // "Now" is the primary zero-minute state and keeps the big numeric size;
+    // longer word labels (Departing/即將開出) use the compact text variant.
     let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
-    if is_word {
+    if is_word && label != "Now" {
         class.push_str(" text");
     }
     class
@@ -7671,6 +7671,14 @@ fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
     )
 }
 
+fn tram_favourite_minutes_label(minutes: i64) -> String {
+    if minutes <= 0 {
+        format_route_minutes(minutes)
+    } else {
+        api::minutes_label(Some(minutes))
+    }
+}
+
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
 /// keeps the slot honest when the feed has nothing.
 async fn favourite_etas(item: &Favourite) -> Vec<String> {
@@ -7857,7 +7865,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
             let labels = kept
                 .into_iter()
                 .take(2)
-                .map(|(minutes, ..)| api::minutes_label(Some(minutes)))
+                .map(|(minutes, ..)| tram_favourite_minutes_label(minutes))
                 .collect::<Vec<_>>();
             if labels.is_empty() {
                 vec![api::minutes_label(None)]
@@ -9452,7 +9460,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        default_search_entries, format_route_minutes, search_entries, valid_route_digits,
+        default_search_entries, eta_num_class, format_route_minutes, search_entries,
+        tram_favourite_minutes_label, tram_route_eta_label, valid_route_digits,
         valid_route_letters, viewed_route, BusCompany, SearchEntry, SearchMode,
     };
     use crate::api::gmb::RouteSummary;
@@ -9532,6 +9541,41 @@ mod tests {
         assert_eq!(format_route_minutes(7), "7m");
         assert_eq!(format_route_minutes(60), "1h00m");
         assert_eq!(format_route_minutes(70), "1h10m");
+    }
+
+    #[test]
+    fn now_keeps_the_big_eta_size() {
+        assert_eq!(eta_num_class("Now", true), "wrc-eta-num live");
+        assert_eq!(eta_num_class("7m", true), "wrc-eta-num live");
+        assert_eq!(eta_num_class("即將開出", true), "wrc-eta-num live text");
+        assert_eq!(tram_favourite_minutes_label(0), "Now");
+        assert_eq!(tram_favourite_minutes_label(3), "3 分鐘");
+    }
+
+    #[test]
+    fn tram_arrivals_use_now_unless_they_are_terminus_departures() {
+        let departure = crate::api::tram::Departure {
+            destination_code: "SKT".into(),
+            destination_en: "Shau Kei Wan".into(),
+            destination_tc: "筲箕灣".into(),
+            minutes_until: 0,
+            scheduled: false,
+            estimated_arrival_time: None,
+            estimated_dep_time: None,
+            route_stations: Vec::new(),
+            route_code: None,
+            tram_no: None,
+        };
+        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "Now");
+
+        let departing = crate::api::tram::Departure {
+            estimated_dep_time: Some("2026-11-26T22:00:00+08:00".into()),
+            ..departure
+        };
+        assert_eq!(
+            tram_route_eta_label(&departing, super::Lang::ZhHk),
+            "即將開出"
+        );
     }
 
     #[test]
