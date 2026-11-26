@@ -752,7 +752,16 @@
         let pan;
         let pinch;
         let tap;
+        const clampPan = () => {
+            const width = image.clientWidth * scale;
+            const height = image.clientHeight * scale;
+            const maxX = Math.max(0, (width - window.innerWidth) / 2);
+            const maxY = Math.max(0, (height - window.innerHeight) / 2);
+            tx = Math.min(maxX, Math.max(-maxX, tx));
+            ty = Math.min(maxY, Math.max(-maxY, ty));
+        };
         const apply = () => {
+            clampPan();
             image.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
         };
         const setScale = (next) => {
