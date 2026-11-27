@@ -521,12 +521,6 @@ class HkNativeBridge private constructor(
         }
     }
 
-    override fun onPause(owner: LifecycleOwner) {
-        if (!closed) {
-            webView.evaluateJavascript("window.dispatchEvent(new Event('hk-app-background'))", null)
-        }
-    }
-
     override fun onDestroy(owner: LifecycleOwner) {
         closed = true
         pending = null

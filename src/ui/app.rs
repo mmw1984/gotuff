@@ -101,11 +101,6 @@ static SEARCH_REVEALED: GlobalSignal<u32> = Signal::global(|| 0);
 /// is cleared by the bridge's `hk-unpinned` event.
 static PINNED_DEPARTURE: GlobalSignal<bool> = Signal::global(|| false);
 
-/// Android lifecycle visibility mirrored into the UI so stale network errors
-/// can be hidden while the app is not visible.
-static APP_FOREGROUND: GlobalSignal<bool> = Signal::global(|| true);
-static SUPPRESS_ETA_ERROR: GlobalSignal<bool> = Signal::global(|| false);
-
 fn live_source_label(lang: Lang) -> String {
     match LIVE_PREF() {
         Some(LiveSource::Wheels) => "Wheels".to_owned(),
@@ -1208,18 +1203,12 @@ pub fn App() -> Element {
                 const retryStaleEta = () => document.querySelector(".route-eta-retry")?.click();
                 window.addEventListener("hk-app-resume", () => {
                     // WebView timers/network callbacks can be suspended while the
-                    // activity is in the background. If an ETA fetch already
-                    // fell into its manual-retry state, foregrounding should
-                    // retry it immediately rather than leaving the error up for
-                    // the user to dismiss.
-                    dioxus.send({ id: "", kind: "app-resume" });
+                    // activity is in the background. If an ETA fetch is waiting
+                    // for its retry delay, foregrounding retries it immediately.
                     retryStaleEta();
                     window.setTimeout(retryStaleEta, 250);
                     window.setTimeout(retryStaleEta, 1000);
                     window.__hkRequestLocation?.();
-                });
-                window.addEventListener("hk-app-background", () => {
-                    dioxus.send({ id: "", kind: "app-background" });
                 });
                 window.addEventListener("hk-pin-started", () => {
                     dioxus.send({ id: "", kind: "pin-started" });
@@ -1255,13 +1244,6 @@ pub fn App() -> Element {
             match event.kind.as_str() {
                 "back" => {
                     handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
-                }
-                "app-resume" => {
-                    *APP_FOREGROUND.write() = true;
-                }
-                "app-background" => {
-                    *APP_FOREGROUND.write() = false;
-                    *SUPPRESS_ETA_ERROR.write() = true;
                 }
                 "pin-started" => {
                     *PINNED_DEPARTURE.write() = true;
@@ -5485,23 +5467,22 @@ fn RouteDetail(
             };
             let refresh_etas = async {
                 let interval = Duration::from_secs(30);
+                let mut retry_delay = Duration::from_secs(5);
                 loop {
                     match fetch_route_etas(&route, &stop, lang).await {
                         Ok(rows) => {
-                            *SUPPRESS_ETA_ERROR.write() = false;
+                            retry_delay = Duration::from_secs(5);
                             eta_rows.set(Some(Ok(rows)));
                             Delay::new(interval).await;
                         }
                         Err(_) => {
-                            if *APP_FOREGROUND.peek() {
-                                *SUPPRESS_ETA_ERROR.write() = false;
-                            }
                             let (retry, requested) = oneshot::channel();
                             retry_eta.set(Some(retry));
                             eta_rows.set(Some(Err(())));
-                            let _ = future::select(requested, Delay::new(interval)).await;
+                            let _ = future::select(requested, Delay::new(retry_delay)).await;
                             retry_eta.set(None);
                             eta_rows.set(None);
+                            retry_delay = (retry_delay + Duration::from_secs(5)).min(interval);
                         }
                     }
                 }
@@ -5914,22 +5895,6 @@ fn RouteDetail(
                                             }
                                         }
                                     },
-                                    Some(Err(())) if !SUPPRESS_ETA_ERROR() => rsx! {
-                                        div { class: "wrc-eta-message eta-message-with-action",
-                                            span { role: "status", {text(lang, Text::LiveArrivalsUnavailable)} }
-                                            button {
-                                                class: "route-eta-retry",
-                                                onclick: move |_| {
-                                                    *SUPPRESS_ETA_ERROR.write() = true;
-                                                    eta_rows.set(None);
-                                                    if let Some(retry) = retry_eta.write().take() {
-                                                        let _ = retry.send(());
-                                                    }
-                                                },
-                                                {text(lang, Text::Retry)}
-                                            }
-                                        }
-                                    },
                                     Some(Err(())) => rsx! {
                                         div { class: "wrc-eta-message", role: "status", {text(lang, Text::LoadingArrivals)} }
                                         button {
@@ -5938,7 +5903,6 @@ fn RouteDetail(
                                             tabindex: "-1",
                                             aria_hidden: "true",
                                             onclick: move |_| {
-                                                *SUPPRESS_ETA_ERROR.write() = true;
                                                 eta_rows.set(None);
                                                 if let Some(retry) = retry_eta.write().take() {
                                                     let _ = retry.send(());
