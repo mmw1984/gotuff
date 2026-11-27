@@ -5495,16 +5495,13 @@ fn RouteDetail(
                         Err(_) => {
                             if *APP_FOREGROUND.peek() {
                                 *SUPPRESS_ETA_ERROR.write() = false;
-                                let (retry, requested) = oneshot::channel();
-                                retry_eta.set(Some(retry));
-                                eta_rows.set(Some(Err(())));
-                                let _ = future::select(requested, Delay::new(interval)).await;
-                                retry_eta.set(None);
-                                eta_rows.set(None);
-                            } else {
-                                eta_rows.set(None);
-                                Delay::new(interval).await;
                             }
+                            let (retry, requested) = oneshot::channel();
+                            retry_eta.set(Some(retry));
+                            eta_rows.set(Some(Err(())));
+                            let _ = future::select(requested, Delay::new(interval)).await;
+                            retry_eta.set(None);
+                            eta_rows.set(None);
                         }
                     }
                 }
