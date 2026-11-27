@@ -2422,6 +2422,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   flex-direction: column;
   color: #172325;
   text-shadow: 0 1px 4px rgba(255, 255, 255, 0.9);
+  transform: translateY(var(--route-label-scroll, 0px));
   animation: route-label-in 360ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms backwards;
   pointer-events: none;
 }

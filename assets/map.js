@@ -1659,6 +1659,20 @@
     return { top: 90, right: 48, bottom: Math.min(covered + 36, mapRect.height * 0.6), left: 48 };
   }
 
+  // The sheet is scroll-driven: as the user drags it up or down, keep the
+  // map's padded viewport in lockstep so the route visually travels with the
+  // sheet instead of remaining pinned to its compact-sheet position.
+  let routePaddingFrame = 0;
+  function syncRoutePadding() {
+    if (!loaded || navActive || userCameraGesture || routePaddingFrame) return;
+    routePaddingFrame = window.requestAnimationFrame(() => {
+      routePaddingFrame = 0;
+      if (!loaded || navActive || userCameraGesture) return;
+      if (!document.querySelector(".route-detail, .journey-screen, .amenity-sheet")) return;
+      map.easeTo({ padding: routePadding(), duration: 140, essential: true });
+    });
+  }
+
   // Walking navigation camera: the arrow sits in the lower third, so the
   // instruction card at the top and the ETA card at the bottom never cover
   // the road ahead.
@@ -2426,6 +2440,9 @@
         map.getSource("hk-journey-walk")?.setData(EMPTY);
         renderWalkLine();
       }
+    },
+    syncRoutePadding() {
+      syncRoutePadding();
     },
     fit(coordinates, focus = null) {
       pendingFit = coordinates;

@@ -110,6 +110,8 @@ translations! {
 
     StopSaved => "★ 已收藏", "★ Saved";
     SaveStop => "☆ 收藏車站", "☆ Save stop";
+    PinDeparture => "釘選班次", "Pin departure";
+    UnpinDeparture => "取消釘選", "Unpin departure";
     FrequentStops => "常用車站", "Frequent stops";
     SaveFrequentStops => "收藏常用車站，方便快速查看", "Save your frequent stops for quick access";
     FavouritesHelp => "喺巴士、小巴、港鐵、輕鐵或電車路線入面撳「收藏」，就可以喺呢度睇即時資訊。", "Save a stop from a bus, minibus, MTR, Light Rail or tram route to see its live arrivals here.";

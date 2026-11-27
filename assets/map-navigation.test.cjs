@@ -8,7 +8,7 @@ function harness() {
   const elements = {};
   const camera = { padding: {}, calls: [] };
   const context = {
-    window: { addEventListener: (name, fn) => { listeners[name] = fn; }, matchMedia: () => ({ matches: false }) },
+    window: { addEventListener: (name, fn) => { listeners[name] = fn; }, matchMedia: () => ({ matches: false }), requestAnimationFrame: (fn) => { fn(); return 1; } },
     document: { querySelector: (selector) => elements[selector], documentElement: {} },
     MutationObserver: class { observe() {} },
     setTimeout, clearTimeout,
@@ -23,7 +23,7 @@ function harness() {
       stop: () => camera.calls.push('stop'),
       setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
       getZoom: () => 15,
-      easeTo: () => camera.calls.push('ease'),
+      easeTo: (options) => { camera.calls.push('ease'); camera.easeOptions = options; },
       fitBounds: () => camera.calls.push('fit'),
     };
     function pointFeature(item)`);
@@ -80,7 +80,7 @@ test('route framing clears retained Home padding before single-stop and route fi
     camera.calls = [];
     window.hkMap.fit(coordinates);
     assert.equal(JSON.stringify(camera.padding), '{"top":0,"bottom":0,"left":0,"right":0}');
-    assert.deepEqual(camera.calls, ['stop', 'padding', coordinates.length === 1 ? 'ease' : 'fit']);
+    assert.deepEqual(camera.calls, ['padding', coordinates.length === 1 ? 'ease' : 'fit']);
   }
 });
 
@@ -94,6 +94,17 @@ test('route bottom padding follows the journey sheet when present', () => {
   // A journey sheet wins over the route sheet when both are mounted.
   elements['.journey-sheet'] = { getBoundingClientRect: () => ({ top: 360, bottom: 600, height: 240 }) };
   assert.equal(window.routePadding().bottom, 276);
+});
+
+test('route padding sync eases toward the sheet-covering inset', () => {
+  const { window, elements, camera } = harness();
+  elements['.route-detail, .journey-screen, .amenity-sheet'] = {};
+  elements['.route-sheet'] = { getBoundingClientRect: () => ({ top: 300, bottom: 600, height: 300 }) };
+  camera.calls = [];
+  window.hkMap.syncRoutePadding();
+  assert.deepEqual(camera.calls, ['ease']);
+  assert.equal(camera.easeOptions.padding.bottom, 336);
+  assert.equal(camera.easeOptions.duration, 140);
 });
 
 test('regular width pads the right edge by the side column instead', () => {

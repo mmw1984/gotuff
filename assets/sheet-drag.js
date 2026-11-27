@@ -393,6 +393,11 @@
                 if (max <= 0) return;
                 const expand = scroller.scrollTop > Math.min(120, max * 0.5);
                 const isExpanded = panel.classList.contains("timeline-expanded");
+                scroller.querySelector(".route-map-label")?.style.setProperty(
+                    "--route-label-scroll",
+                    `${-scroller.scrollTop}px`,
+                );
+                window.hkMap?.syncRoutePadding?.();
                 if (expand !== isExpanded) action.click();
                 return;
             }

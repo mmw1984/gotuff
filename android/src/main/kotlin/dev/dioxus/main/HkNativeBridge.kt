@@ -515,6 +515,12 @@ class HkNativeBridge private constructor(
         main.post { if (!closed) action() }
     }
 
+    override fun onResume(owner: LifecycleOwner) {
+        if (!closed) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('hk-app-resume'))", null)
+        }
+    }
+
     override fun onDestroy(owner: LifecycleOwner) {
         closed = true
         pending = null

@@ -96,6 +96,11 @@ static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
 /// resource restarts so the list reflects routes viewed while it sat under.
 static SEARCH_REVEALED: GlobalSignal<u32> = Signal::global(|| 0);
 
+/// Whether the native pinned-departure Live Update is currently active.
+/// Android owns the notification itself; this only mirrors the UI state and
+/// is cleared by the bridge's `hk-unpinned` event.
+static PINNED_DEPARTURE: GlobalSignal<bool> = Signal::global(|| false);
+
 fn live_source_label(lang: Lang) -> String {
     match LIVE_PREF() {
         Some(LiveSource::Wheels) => "Wheels".to_owned(),
@@ -1195,6 +1200,21 @@ pub fn App() -> Element {
                         dioxus.send({ id: "", kind: "back" });
                     }
                 });
+                window.addEventListener("hk-app-resume", () => {
+                    // WebView timers/network callbacks can be suspended while the
+                    // activity is in the background. If an ETA fetch already
+                    // fell into its manual-retry state, foregrounding should
+                    // retry it immediately rather than leaving the error up for
+                    // the user to dismiss.
+                    const retryStaleEta = () => document.querySelector(".route-eta-retry")?.click();
+                    retryStaleEta();
+                    window.setTimeout(retryStaleEta, 250);
+                    window.setTimeout(retryStaleEta, 1000);
+                    window.__hkRequestLocation?.();
+                });
+                window.addEventListener("hk-unpinned", () => {
+                    dioxus.send({ id: "", kind: "unpinned" });
+                });
                 window.addEventListener("hk-back", () => {
                     const photoViewer = document.querySelector(".amenity-photo-viewer");
                     if (photoViewer) {
@@ -1223,6 +1243,9 @@ pub fn App() -> Element {
             match event.kind.as_str() {
                 "back" => {
                     handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
+                }
+                "unpinned" => {
+                    *PINNED_DEPARTURE.write() = false;
                 }
                 "home-sheet" => {
                     let expanded = nearby_sheet_expanded();
@@ -5517,6 +5540,19 @@ fn RouteDetail(
         .and_then(|result| result.as_ref().ok())
         .and_then(|rows| rows.first())
         .and_then(|eta| eta.minutes);
+    let pin_target = active_stop.as_ref().and_then(|stop| {
+        eta_data
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|rows| {
+                rows.iter()
+                    .filter_map(|eta| eta.minutes)
+                    .find(|minutes| *minutes > 0)
+            })
+            .map(|minutes| (minutes, stop.name(lang).into_owned()))
+    });
+    let pin_route_label = route.route_display(lang).to_string();
+    let pin_destination = route.destination(lang).to_string();
     let interchange_rows = interchanges();
     let selected_index = selected_id
         .as_deref()
@@ -5605,6 +5641,32 @@ fn RouteDetail(
             CloseIcon {}
         }
         div { class: "route-map-tools",
+            button {
+                class: if PINNED_DEPARTURE() { "map-tool saved" } else { "map-tool" },
+                aria_label: if PINNED_DEPARTURE() { "{text(lang, Text::UnpinDeparture)}" } else { "{text(lang, Text::PinDeparture)}" },
+                disabled: !PINNED_DEPARTURE() && pin_target.is_none(),
+                onclick: move |_| {
+                    haptic(Haptic::Medium);
+                    if PINNED_DEPARTURE() {
+                        *PINNED_DEPARTURE.write() = false;
+                        let _ = document::eval("window.HkAndroid?.unpinRoute?.();");
+                    } else if let Some((minutes, stop_name)) = pin_target.clone() {
+                        let wait_ms = minutes.max(1) * 60_000;
+                        let payload = serde_json::json!({
+                            "route": pin_route_label,
+                            "destination": pin_destination,
+                            "stop": stop_name,
+                            "departureEpochMs": chrono::Utc::now().timestamp_millis() + wait_ms,
+                            "windowMs": wait_ms,
+                        });
+                        *PINNED_DEPARTURE.write() = true;
+                        let _ = document::eval(&format!(
+                            "window.HkAndroid?.pinRoute?.(JSON.stringify({payload}));"
+                        ));
+                    }
+                },
+                AssetMaskIcon { src: asset!("/assets/icons/pin.svg").to_string() }
+            }
             button {
                 class: if is_favourite { "map-tool saved" } else { "map-tool" },
                 aria_label: "{text(lang, Text::SaveThisStop)}",
