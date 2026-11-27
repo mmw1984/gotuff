@@ -1212,6 +1212,9 @@ pub fn App() -> Element {
                     window.setTimeout(retryStaleEta, 1000);
                     window.__hkRequestLocation?.();
                 });
+                window.addEventListener("hk-pin-started", () => {
+                    dioxus.send({ id: "", kind: "pin-started" });
+                });
                 window.addEventListener("hk-unpinned", () => {
                     dioxus.send({ id: "", kind: "unpinned" });
                 });
@@ -1243,6 +1246,9 @@ pub fn App() -> Element {
             match event.kind.as_str() {
                 "back" => {
                     handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
+                }
+                "pin-started" => {
+                    *PINNED_DEPARTURE.write() = true;
                 }
                 "unpinned" => {
                     *PINNED_DEPARTURE.write() = false;
@@ -5546,11 +5552,17 @@ fn RouteDetail(
             .and_then(|result| result.as_ref().ok())
             .and_then(|rows| {
                 rows.iter()
-                    .filter_map(|eta| eta.minutes)
-                    .find(|minutes| *minutes > 0)
+                    .find(|eta| eta.minutes.is_some_and(|minutes| minutes > 0))
             })
-            .map(|minutes| (minutes, stop.name(lang).into_owned()))
+            .map(|eta| {
+                (
+                    eta.minutes.unwrap_or_default(),
+                    stop.name(lang).into_owned(),
+                    eta.agency.clone(),
+                )
+            })
     });
+    let pin_is_tram = matches!(&route, RouteSelection::Tram { .. });
     let pin_route_label = route.route_display(lang).to_string();
     let pin_destination = route.destination(lang).to_string();
     let interchange_rows = interchanges();
@@ -5650,19 +5662,24 @@ fn RouteDetail(
                     if PINNED_DEPARTURE() {
                         *PINNED_DEPARTURE.write() = false;
                         let _ = document::eval("window.HkAndroid?.unpinRoute?.();");
-                    } else if let Some((minutes, stop_name)) = pin_target.clone() {
+                    } else if let Some((minutes, stop_name, short_destination)) = pin_target.clone() {
                         let wait_ms = minutes.max(1) * 60_000;
+                        let destination = if pin_is_tram {
+                            short_destination.unwrap_or_else(|| pin_destination.clone())
+                        } else {
+                            pin_destination.clone()
+                        };
                         let payload = serde_json::json!({
                             "route": pin_route_label,
-                            "destination": pin_destination,
+                            "destination": destination,
                             "stop": stop_name,
                             "departureEpochMs": chrono::Utc::now().timestamp_millis() + wait_ms,
                             "windowMs": wait_ms,
                         });
-                        *PINNED_DEPARTURE.write() = true;
-                        let _ = document::eval(&format!(
-                            "window.HkAndroid?.pinRoute?.(JSON.stringify({payload}));"
-                        ));
+                        let script = format!(
+                            "if (typeof window.HkAndroid?.pinRoute === 'function') {{ window.HkAndroid.pinRoute(JSON.stringify({payload})); window.dispatchEvent(new Event('hk-pin-started')); }} else {{ window.dispatchEvent(new Event('hk-unpinned')); }}"
+                        );
+                        let _ = document::eval(&script);
                     }
                 },
                 AssetMaskIcon { src: asset!("/assets/icons/pin.svg").to_string() }
