@@ -5742,23 +5742,14 @@ fn RouteDetail(
         .and_then(|result| result.as_ref().ok())
         .and_then(|rows| rows.first())
         .and_then(|eta| eta.minutes);
-    let pin_target = active_stop.as_ref().and_then(|stop| {
-        eta_data
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|eta| eta.minutes.is_some_and(|minutes| minutes > 0))
-            })
-            .map(|eta| {
-                (
-                    eta.minutes.unwrap_or_default(),
-                    eta.departure_epoch_ms,
-                    stop.name(lang).into_owned(),
-                    eta.agency.clone(),
-                )
-            })
-    });
+    let pin_stop_name = active_stop
+        .as_ref()
+        .map(|stop| stop.name(lang).into_owned());
+    let pin_rows = eta_data.clone();
+    let pin_target = pin_rows
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|rows| pin_eta_candidate(rows, chrono::Utc::now().timestamp_millis()));
     let pin_is_tram = matches!(&route, RouteSelection::Tram { .. });
     let pin_route_label = route.route_display(lang).to_string();
     let pin_destination = route.destination(lang).to_string();
@@ -5859,8 +5850,15 @@ fn RouteDetail(
                     if PINNED_DEPARTURE() {
                         *PINNED_DEPARTURE.write() = false;
                         let _ = document::eval("window.HkAndroid?.unpinRoute?.();");
-                    } else if let Some((minutes, departure_epoch_ms, stop_name, short_destination)) = pin_target.clone() {
+                    } else if let Some(stop_name) = pin_stop_name.clone() {
                         let now_ms = chrono::Utc::now().timestamp_millis();
+                        let click_target = pin_rows
+                            .as_ref()
+                            .and_then(|result| result.as_ref().ok())
+                            .and_then(|rows| pin_eta_candidate(rows, now_ms));
+                        let Some((minutes, departure_epoch_ms, short_destination)) = click_target else {
+                            return;
+                        };
                         let wait_ms = departure_wait_ms(minutes, departure_epoch_ms, now_ms);
                         let destination = if pin_is_tram {
                             short_destination.unwrap_or_else(|| pin_destination.clone())
@@ -7169,6 +7167,24 @@ async fn fetch_route_etas(
                 .collect())
         }
     }
+}
+
+fn pin_eta_candidate(
+    rows: &[EtaDisplay],
+    now_ms: i64,
+) -> Option<(i64, Option<i64>, Option<String>)> {
+    rows.iter()
+        .find(|eta| match eta.departure_epoch_ms {
+            Some(epoch) => epoch > now_ms,
+            None => eta.minutes.is_some_and(|minutes| minutes > 0),
+        })
+        .map(|eta| {
+            (
+                eta.minutes.unwrap_or_default(),
+                eta.departure_epoch_ms,
+                eta.agency.clone(),
+            )
+        })
 }
 
 fn departure_wait_ms(rounded_minutes: i64, departure_epoch_ms: Option<i64>, now_ms: i64) -> i64 {
@@ -9942,8 +9958,9 @@ mod tests {
 
     use super::{
         default_search_entries, departure_wait_ms, eta_num_class, format_route_minutes,
-        search_entries, tram_favourite_minutes_label, tram_route_eta_label, valid_route_digits,
-        valid_route_letters, viewed_route, BusCompany, SearchEntry, SearchMode,
+        pin_eta_candidate, search_entries, tram_favourite_minutes_label, tram_route_eta_label,
+        valid_route_digits, valid_route_letters, viewed_route, BusCompany, EtaDisplay, SearchEntry,
+        SearchMode,
     };
     use crate::api::gmb::RouteSummary;
     use crate::api::rail_data;
@@ -10039,6 +10056,25 @@ mod tests {
         assert_eq!(departure_wait_ms(1, Some(now_ms + 45_000), now_ms), 45_000);
         assert_eq!(departure_wait_ms(1, None, now_ms), 60_000);
         assert_eq!(departure_wait_ms(1, Some(now_ms - 1), now_ms), 1_000);
+    }
+
+    #[test]
+    fn pin_candidate_skips_expired_exact_departures() {
+        let now_ms = 100_000;
+        let row = |minutes, departure_epoch_ms| EtaDisplay {
+            label: format!("{minutes}m"),
+            clock: String::new(),
+            live: true,
+            minutes: Some(minutes),
+            departure_epoch_ms,
+            agency: None,
+        };
+        let rows = vec![row(1, Some(now_ms - 5_000)), row(24, Some(now_ms + 45_000))];
+        assert_eq!(
+            pin_eta_candidate(&rows, now_ms),
+            Some((24, Some(now_ms + 45_000), None))
+        );
+        assert_eq!(pin_eta_candidate(&rows[..1], now_ms), None);
     }
 
     #[test]
