@@ -603,18 +603,25 @@ async fn minibus_departures(
                 let stop = NearbyStop::from(stop);
                 let services = routes
                     .iter()
-                    .map(|&id| {
+                    .filter_map(|&id| {
                         let row = &catalog::routes()[id];
-                        Service {
+                        (!matches!(
+                            schedule::service_window(row, &stop.stop),
+                            schedule::ServiceWindow::Inactive
+                        ))
+                        .then(|| Service {
                             route: row.number().to_owned(),
                             id: row.id.clone(),
                             direction: row.direction.clone(),
                             destination: row.destination.clone(),
                             destination_en: row.destination_en.clone(),
                             region: row.region.clone(),
-                        }
+                        })
                     })
                     .collect::<Vec<_>>();
+                if services.is_empty() {
+                    return Ok(Vec::<NearbyDeparture>::new());
+                }
                 Ok(gmb_rows(&stop, distance, &services, {
                     let _slot = eta_slot().await;
                     with_timeout("GMB ETA", ETA_REQUEST_TIMEOUT, gmb::stop_etas(&stop.stop)).await?
