@@ -7559,7 +7559,7 @@ fn SettingsSheet(
                             class: if thermal_optimization() { "settings-toggle selected" } else { "settings-toggle" },
                             role: "switch",
                             aria_label: text(lang, Text::ThermalOptimizationSetting),
-                            aria_pressed: thermal_optimization(),
+                            aria_checked: thermal_optimization(),
                             onclick: move |_| {
                                 haptic(Haptic::Light);
                                 let next = !thermal_optimization();

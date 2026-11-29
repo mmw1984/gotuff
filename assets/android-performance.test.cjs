@@ -34,6 +34,8 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /window\.__hkPerfConfig/);
   assert.match(app, /config\.performanceMode === 'on'/);
   assert.match(app, /config\.thermalOptimization !== false/);
+  assert.match(app, /role: "switch",\s*aria_label: text\(lang, Text::ThermalOptimizationSetting\),\s*aria_checked: thermal_optimization\(\),/);
+  assert.doesNotMatch(app, /aria_pressed: thermal_optimization\(\),/);
   assert.match(app, /rawHeadroom >= 0\.8/);
   assert.doesNotMatch(app, /headroom < 0\.5/);
   assert.match(bridge, /if \(headroom\.isNaN\(\)\) -1\.0/);
