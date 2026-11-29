@@ -3157,12 +3157,18 @@ fn nearby_for_modes(
         .collect()
 }
 
-/// Drop direction pages without an ETA (neither live nor scheduled) and
-/// hide cards whose pages all went — an empty "—" slot carries no
-/// information, and a row reappears as soon as a prediction lands.
+/// Drop direction pages without an ETA (neither live nor scheduled), except
+/// green-minibus rows: their static stop coverage is useful even when the feed
+/// has no prediction, so those rows remain visible with a dash.
 fn keep_eta_rows(rows: &mut Vec<api::nearby::NearbyRow>) {
     for row in rows.iter_mut() {
-        row.pages.retain(|page| page.minutes.is_some());
+        row.pages.retain(|page| {
+            page.minutes.is_some()
+                || page
+                    .kinds
+                    .iter()
+                    .any(|kind| matches!(kind, api::nearby::DepartureKind::Gmb { .. }))
+        });
     }
     rows.retain(|row| !row.pages.is_empty());
 }
@@ -7551,6 +7557,8 @@ fn SettingsSheet(
                         }
                         button {
                             class: if thermal_optimization() { "settings-toggle selected" } else { "settings-toggle" },
+                            role: "switch",
+                            aria_label: text(lang, Text::ThermalOptimizationSetting),
                             aria_pressed: thermal_optimization(),
                             onclick: move |_| {
                                 haptic(Haptic::Light);
