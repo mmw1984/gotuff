@@ -604,6 +604,8 @@ fn ToiletGroupRow(
         div { class: "amenity-item",
             button {
                 class: "amenity-row",
+                "data-morph-src": "amenity",
+                "data-morph-key": "amenity-toilet-{group.id}",
                 onclick: move |_| on_open.call(()),
                 span { class: "amenity-badge toilet",
                     {toilet_glyph()}
@@ -868,6 +870,10 @@ fn ToiletRow(toilet: Toilet, lang: Lang) -> Element {
                         img {
                             key: "p{i}",
                             src: "{url}",
+                            "data-photo-src": "{url}",
+                            role: "button",
+                            aria_label: "{text(lang, Text::EnlargePhoto)}",
+                            tabindex: "0",
                             loading: "lazy",
                             alt: "",
                         }
@@ -908,6 +914,8 @@ fn FountainRow(
         div { class: "amenity-item",
             button {
                 class: "amenity-row",
+                "data-morph-src": "amenity",
+                "data-morph-key": "amenity-water-{fountain.id}",
                 onclick: move |_| on_open.call(()),
                 span { class: "amenity-badge water",
                     {water_glyph()}
@@ -1029,6 +1037,10 @@ fn FountainDetail(fountain: Fountain, lang: Lang, on_map: EventHandler<()>) -> E
                                 img {
                                     key: "p{i}",
                                     src: "{url}",
+                                    "data-photo-src": "{url}",
+                                    role: "button",
+                                    aria_label: "{text(lang, Text::EnlargePhoto)}",
+                                    tabindex: "0",
                                     loading: "lazy",
                                     alt: "",
                                 }

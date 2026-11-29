@@ -89,9 +89,11 @@
                       ? "picker"
                       : el.matches?.(".walk-nav")
                         ? "walknav"
-                        : el.matches?.(".station-sheet")
-                          ? "station"
-                          : document.documentElement.dataset.morphActive || "";
+                        : el.matches?.(".amenity-spot")
+                          ? "amenity"
+                          : el.matches?.(".station-sheet")
+                            ? "station"
+                            : document.documentElement.dataset.morphActive || "";
             document.documentElement.dataset.morphDone = target;
             document.documentElement.dataset.morphActive = "";
         },
@@ -140,12 +142,34 @@
             parts.push(chips);
             f.chips = chips;
         }
+        // The bottom navigation and its white wash belong to the same home
+        // sheet region. Leaving them behind until the keep-alive overlay
+        // unmounts reads as a hard flash during route open.
+        parts.push(...(document.querySelectorAll?.(".home-actions, .home-bottom-glass") || []));
         return parts;
     };
     const moveParts = (f, off) => {
         for (const el of liveParts(f)) {
             el.style.visibility = "";
             el.style.transform = `translateY(${off}px)`;
+        }
+    };
+    // Map chrome that is not anchored to the sheet fades instead of popping
+    // away when the temporary keep-alive Home overlay unmounts.
+    const fadeParts = (f, opacity) => {
+        for (const el of document.querySelectorAll?.(".home-locate, .home-map-watermark") || []) {
+            el.style.transition = "opacity 160ms ease-out";
+            el.style.opacity = String(opacity);
+        }
+    };
+    const clearParts = (f) => {
+        for (const el of liveParts(f)) {
+            el.style.visibility = "";
+            el.style.transform = "";
+        }
+        for (const el of document.querySelectorAll?.(".home-locate, .home-map-watermark") || []) {
+            el.style.transition = "";
+            el.style.opacity = "";
         }
     };
     window.__hkMorphFlipCancel = (mode) => {
@@ -187,12 +211,7 @@
             window.__hkMorphFlip = null;
             f.dead = true;
             f.holding = false;
-            for (const el of [f.sheet, f.chips]) {
-                if (el) {
-                    el.style.visibility = "";
-                    el.style.transform = "";
-                }
-            }
+            clearParts(f);
             return;
         }
         window.__hkMorphFlip = null;
@@ -225,12 +244,11 @@
             const t = Math.min(1, (now - t0) / DUR);
             const off = from * (1 - ease(t));
             moveParts(f, off);
+            fadeParts(f, ease(t));
             if (t < 1) {
                 requestAnimationFrame(back);
             } else {
-                for (const el of [f.sheet, f.chips]) {
-                    if (el) el.style.transform = "";
-                }
+                clearParts(f);
             }
         };
         requestAnimationFrame(back);
@@ -252,6 +270,7 @@
             const t = Math.min(1, (now - t0) / DUR);
             f.offset = distance * ease(t);
             moveParts(f, f.offset);
+            fadeParts(f, Math.max(0, 1 - t * 1.35));
             if (t < 1) {
                 requestAnimationFrame(step);
                 return;
@@ -277,6 +296,7 @@
     document.addEventListener?.(
         "click",
         (event) => {
+            if (openAmenityPhoto(event)) return;
             const pill = event.target.closest?.(".search-pill");
             if (pill) {
                 if (document.documentElement.dataset.searchAnim !== "b") {
@@ -299,11 +319,32 @@
                 target,
             );
             if (target === "route") {
-                slideRouteSheetOut(src);
+                // Do not start the home sheet's exit in the click-capture
+                // phase: Dioxus still has to mount the route page, so the
+                // sheet finishes first and exposes a bare-map flash. Arm it
+                // here, then start both slides on the first frame where the
+                // route scroller exists. If the tap led nowhere the home
+                // sheet simply never moves.
+                const ticket = (window.__hkRouteOpenN = (window.__hkRouteOpenN || 0) + 1);
+                const started = performance.now();
+                const startTogether = () => {
+                    if (ticket !== window.__hkRouteOpenN) return;
+                    if (document.querySelector(".route-detail")) {
+                        slideRouteSheetOut(src);
+                    } else if (performance.now() - started < 500) {
+                        requestAnimationFrame(startTogether);
+                    }
+                };
+                requestAnimationFrame(startTogether);
             }
         },
         true,
     );
+    document.addEventListener?.("keydown", (event) => {
+        if ((event.key === "Enter" || event.key === " ") && event.target.closest?.("[data-photo-src]")) {
+            openAmenityPhoto(event);
+        }
+    });
 
     let stagedSearch;
     const armSearch = () => {
@@ -354,6 +395,11 @@
                 if (max <= 0) return;
                 const expand = scroller.scrollTop > Math.min(120, max * 0.5);
                 const isExpanded = panel.classList.contains("timeline-expanded");
+                scroller.querySelector(".route-map-label")?.style.setProperty(
+                    "--route-label-scroll",
+                    `${-scroller.scrollTop}px`,
+                );
+                window.hkMap?.syncRoutePadding?.();
                 if (expand !== isExpanded) action.click();
                 return;
             }
@@ -668,5 +714,213 @@
 
     for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
         root.addEventListener(event, finish);
+    }
+
+    // --- Amenity photos: tap a thumbnail for a native-style zoom viewer ----
+    function openAmenityPhoto(event) {
+        const photo = event.target.closest?.("[data-photo-src]");
+        if (!photo) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        const src = photo.getAttribute("data-photo-src") || photo.currentSrc || photo.src;
+        if (!src) return false;
+
+        document.querySelector(".amenity-photo-viewer")?.remove();
+        const viewer = document.createElement("div");
+        viewer.className = "amenity-photo-viewer";
+        const stage = document.createElement("div");
+        stage.className = "amenity-photo-stage";
+        const image = document.createElement("img");
+        image.src = src;
+        image.alt = "";
+        image.draggable = false;
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "amenity-photo-close";
+        close.setAttribute("aria-label", "Close");
+        close.textContent = "×";
+        const zoomOut = document.createElement("button");
+        zoomOut.type = "button";
+        zoomOut.className = "amenity-photo-zoom out";
+        zoomOut.setAttribute("aria-label", "Zoom out");
+        zoomOut.textContent = "−";
+        const zoomIn = document.createElement("button");
+        zoomIn.type = "button";
+        zoomIn.className = "amenity-photo-zoom in";
+        zoomIn.setAttribute("aria-label", "Zoom in");
+        zoomIn.textContent = "+";
+        stage.append(image);
+        const returnFocus = document.activeElement?.closest?.("[data-photo-src]");
+        viewer.append(stage, close, zoomOut, zoomIn);
+        document.body.append(viewer);
+        close.focus();
+        requestAnimationFrame(() => viewer.classList.add("open"));
+
+        let scale = 1;
+        let tx = 0;
+        let ty = 0;
+        let pan;
+        let mousePan;
+        let pinch;
+        let tap;
+        const clampPan = () => {
+            const width = image.clientWidth * scale;
+            const height = image.clientHeight * scale;
+            const maxX = Math.max(0, (width - window.innerWidth) / 2);
+            const maxY = Math.max(0, (height - window.innerHeight) / 2);
+            tx = Math.min(maxX, Math.max(-maxX, tx));
+            ty = Math.min(maxY, Math.max(-maxY, ty));
+        };
+        const apply = () => {
+            clampPan();
+            image.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+        };
+        const setScale = (next) => {
+            const before = scale;
+            scale = Math.min(5, Math.max(1, next));
+            if (scale === 1 && before !== 1) {
+                tx = 0;
+                ty = 0;
+            }
+            apply();
+        };
+        const dismiss = () => {
+            viewer.classList.add("closing");
+            viewer.classList.remove("open");
+            returnFocus?.focus?.();
+            setTimeout(() => viewer.remove(), 180);
+        };
+        const controls = [close, zoomOut, zoomIn];
+        viewer.addEventListener("keydown", (key) => {
+            if (key.key === "Escape") {
+                key.preventDefault();
+                dismiss();
+                return;
+            }
+            if (key.key !== "Tab") return;
+            key.preventDefault();
+            const current = controls.indexOf(document.activeElement);
+            const next = current === -1
+                ? (key.shiftKey ? controls.length - 1 : 0)
+                : (current + (key.shiftKey ? -1 : 1) + controls.length) % controls.length;
+            controls[next].focus();
+        });
+        close.addEventListener("click", dismiss);
+        viewer.addEventListener("click", (click) => {
+            if (click.target === viewer) dismiss();
+        });
+        zoomIn.addEventListener("click", () => setScale(scale + 0.75));
+        zoomOut.addEventListener("click", () => setScale(scale - 0.75));
+        viewer.addEventListener("dblclick", (dblclick) => {
+            dblclick.preventDefault();
+            setScale(scale > 1 ? 1 : 2.5);
+        });
+        viewer.addEventListener("mousedown", (mouse) => {
+            if (mouse.button !== 0 || scale <= 1 || mouse.target.closest?.("button")) return;
+            mousePan = { x: mouse.clientX, y: mouse.clientY, tx, ty };
+            mouse.preventDefault();
+        });
+        viewer.addEventListener("mousemove", (mouse) => {
+            if (!mousePan) return;
+            tx = mousePan.tx + mouse.clientX - mousePan.x;
+            ty = mousePan.ty + mouse.clientY - mousePan.y;
+            apply();
+        });
+        const endMousePan = () => {
+            mousePan = undefined;
+        };
+        viewer.addEventListener("mouseup", endMousePan);
+        viewer.addEventListener("mouseleave", endMousePan);
+
+        const midpoint = (a, b) => ({
+            x: (a.clientX + b.clientX) / 2,
+            y: (a.clientY + b.clientY) / 2,
+        });
+        const distance = (a, b) => Math.hypot(
+            a.clientX - b.clientX,
+            a.clientY - b.clientY,
+        );
+        viewer.addEventListener(
+            "touchstart",
+            (touch) => {
+                if (touch.touches.length === 2) {
+                    const [a, b] = touch.touches;
+                    const mid = midpoint(a, b);
+                    pinch = {
+                        distance: distance(a, b),
+                        scale,
+                        x: mid.x,
+                        y: mid.y,
+                        tx,
+                        ty,
+                    };
+                    pan = undefined;
+                    tap = undefined;
+                } else if (touch.touches.length === 1) {
+                    const point = touch.touches[0];
+                    pan = scale > 1
+                        ? { x: point.clientX, y: point.clientY, tx, ty }
+                        : undefined;
+                    tap = {
+                        x: point.clientX,
+                        y: point.clientY,
+                        when: Date.now(),
+                    };
+                }
+            },
+            { passive: true },
+        );
+        viewer.addEventListener(
+            "touchmove",
+            (touch) => {
+                if (pinch && touch.touches.length === 2) {
+                    touch.preventDefault();
+                    const [a, b] = touch.touches;
+                    const mid = midpoint(a, b);
+                    scale = Math.min(
+                        5,
+                        Math.max(1, pinch.scale * distance(a, b) / Math.max(1, pinch.distance)),
+                    );
+                    tx = pinch.tx + mid.x - pinch.x;
+                    ty = pinch.ty + mid.y - pinch.y;
+                    apply();
+                } else if (pan && touch.touches.length === 1) {
+                    touch.preventDefault();
+                    const point = touch.touches[0];
+                    tx = pan.tx + point.clientX - pan.x;
+                    ty = pan.ty + point.clientY - pan.y;
+                    apply();
+                }
+                tap = undefined;
+            },
+            { passive: false },
+        );
+        viewer.addEventListener(
+            "touchend",
+            (touch) => {
+                if (touch.touches.length < 2) pinch = undefined;
+                if (touch.touches.length === 0) {
+                    pan = undefined;
+                    if (scale === 1) {
+                        tx = 0;
+                        ty = 0;
+                        apply();
+                    }
+                    if (
+                        tap &&
+                        Date.now() - tap.when < 260 &&
+                        Date.now() - (viewer.__lastTap || 0) < 320
+                    ) {
+                        setScale(scale > 1 ? 1 : 2.5);
+                        viewer.__lastTap = 0;
+                    } else if (tap) {
+                        viewer.__lastTap = Date.now();
+                    }
+                    tap = undefined;
+                }
+            },
+            { passive: true },
+        );
+        return true;
     }
 })();

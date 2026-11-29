@@ -100,6 +100,11 @@ static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
 /// resource restarts so the list reflects routes viewed while it sat under.
 static SEARCH_REVEALED: GlobalSignal<u32> = Signal::global(|| 0);
 
+/// Whether the native pinned-departure Live Update is currently active.
+/// Android owns the notification itself; this only mirrors the UI state and
+/// is cleared by the bridge's `hk-unpinned` event.
+static PINNED_DEPARTURE: GlobalSignal<bool> = Signal::global(|| false);
+
 fn live_source_label(lang: Lang) -> String {
     match LIVE_PREF() {
         Some(LiveSource::Wheels) => "Wheels".to_owned(),
@@ -1230,11 +1235,33 @@ pub fn App() -> Element {
                     window.location.href
                 );
                 window.addEventListener("popstate", (event) => {
+                    document.querySelector(".amenity-photo-viewer")?.remove();
                     if (event.state && event.state.hkTransit) {
                         dioxus.send({ id: "", kind: "back" });
                     }
                 });
+                const retryStaleEta = () => document.querySelector(".route-eta-retry")?.click();
+                window.addEventListener("hk-app-resume", () => {
+                    // WebView timers/network callbacks can be suspended while the
+                    // activity is in the background. If an ETA fetch is waiting
+                    // for its retry delay, foregrounding retries it immediately.
+                    retryStaleEta();
+                    window.setTimeout(retryStaleEta, 250);
+                    window.setTimeout(retryStaleEta, 1000);
+                    window.__hkRequestLocation?.();
+                });
+                window.addEventListener("hk-pin-started", () => {
+                    dioxus.send({ id: "", kind: "pin-started" });
+                });
+                window.addEventListener("hk-unpinned", () => {
+                    dioxus.send({ id: "", kind: "unpinned" });
+                });
                 window.addEventListener("hk-back", () => {
+                    const photoViewer = document.querySelector(".amenity-photo-viewer");
+                    if (photoViewer) {
+                        photoViewer.querySelector(".amenity-photo-close")?.click();
+                        return;
+                    }
                     const state = window.history.state;
                     if (state && state.hkTransit && !state.root) {
                         window.history.back();
@@ -1257,6 +1284,12 @@ pub fn App() -> Element {
             match event.kind.as_str() {
                 "back" => {
                     handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
+                }
+                "pin-started" => {
+                    *PINNED_DEPARTURE.write() = true;
+                }
+                "unpinned" => {
+                    *PINNED_DEPARTURE.write() = false;
                 }
                 "home-sheet" => {
                     let expanded = nearby_sheet_expanded();
@@ -3015,6 +3048,7 @@ fn handle_navigation_back(
                 Screen::WalkNavigation(_) => "walknav",
                 Screen::PickDestination => "picker",
                 Screen::MtrStation { .. } => "station",
+                Screen::AmenitySpot(_) => "amenity",
                 _ => "",
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
@@ -5581,9 +5615,11 @@ fn RouteDetail(
             };
             let refresh_etas = async {
                 let interval = Duration::from_secs(30);
+                let mut retry_delay = Duration::from_secs(5);
                 loop {
                     match fetch_route_etas(&route, &stop, lang).await {
                         Ok(rows) => {
+                            retry_delay = Duration::from_secs(5);
                             eta_rows.set(Some(Ok(rows)));
                             Delay::new(interval).await;
                         }
@@ -5591,9 +5627,10 @@ fn RouteDetail(
                             let (retry, requested) = oneshot::channel();
                             retry_eta.set(Some(retry));
                             eta_rows.set(Some(Err(())));
-                            let _ = future::select(requested, Delay::new(interval)).await;
+                            let _ = future::select(requested, Delay::new(retry_delay)).await;
                             retry_eta.set(None);
                             eta_rows.set(None);
+                            retry_delay = (retry_delay + Duration::from_secs(5)).min(interval);
                         }
                     }
                 }
@@ -5658,6 +5695,25 @@ fn RouteDetail(
         .and_then(|result| result.as_ref().ok())
         .and_then(|rows| rows.first())
         .and_then(|eta| eta.minutes);
+    let pin_target = active_stop.as_ref().and_then(|stop| {
+        eta_data
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|eta| eta.minutes.is_some_and(|minutes| minutes > 0))
+            })
+            .map(|eta| {
+                (
+                    eta.minutes.unwrap_or_default(),
+                    stop.name(lang).into_owned(),
+                    eta.agency.clone(),
+                )
+            })
+    });
+    let pin_is_tram = matches!(&route, RouteSelection::Tram { .. });
+    let pin_route_label = route.route_display(lang).to_string();
+    let pin_destination = route.destination(lang).to_string();
     let interchange_rows = interchanges();
     let selected_index = selected_id
         .as_deref()
@@ -5746,6 +5802,37 @@ fn RouteDetail(
             CloseIcon {}
         }
         div { class: "route-map-tools",
+            button {
+                class: if PINNED_DEPARTURE() { "map-tool saved" } else { "map-tool" },
+                aria_label: if PINNED_DEPARTURE() { "{text(lang, Text::UnpinDeparture)}" } else { "{text(lang, Text::PinDeparture)}" },
+                disabled: !PINNED_DEPARTURE() && pin_target.is_none(),
+                onclick: move |_| {
+                    haptic(Haptic::Medium);
+                    if PINNED_DEPARTURE() {
+                        *PINNED_DEPARTURE.write() = false;
+                        let _ = document::eval("window.HkAndroid?.unpinRoute?.();");
+                    } else if let Some((minutes, stop_name, short_destination)) = pin_target.clone() {
+                        let wait_ms = minutes.max(1) * 60_000;
+                        let destination = if pin_is_tram {
+                            short_destination.unwrap_or_else(|| pin_destination.clone())
+                        } else {
+                            pin_destination.clone()
+                        };
+                        let payload = serde_json::json!({
+                            "route": pin_route_label,
+                            "destination": destination,
+                            "stop": stop_name,
+                            "departureEpochMs": chrono::Utc::now().timestamp_millis() + wait_ms,
+                            "windowMs": wait_ms,
+                        });
+                        let script = format!(
+                            "if (typeof window.HkAndroid?.pinRoute === 'function') {{ window.HkAndroid.pinRoute(JSON.stringify({payload})); window.dispatchEvent(new Event('hk-pin-started')); }} else {{ window.dispatchEvent(new Event('hk-unpinned')); }}"
+                        );
+                        let _ = document::eval(&script);
+                    }
+                },
+                AssetMaskIcon { src: asset!("/assets/icons/pin.svg").to_string() }
+            }
             button {
                 class: if is_favourite { "map-tool saved" } else { "map-tool" },
                 aria_label: "{text(lang, Text::SaveThisStop)}",
@@ -5957,17 +6044,19 @@ fn RouteDetail(
                                         }
                                     },
                                     Some(Err(())) => rsx! {
-                                        div { class: "wrc-eta-message eta-message-with-action",
-                                            span { role: "status", {text(lang, Text::LiveArrivalsUnavailable)} }
-                                            button {
-                                                class: "route-eta-retry",
-                                                onclick: move |_| {
-                                                    if let Some(retry) = retry_eta.write().take() {
-                                                        let _ = retry.send(());
-                                                    }
-                                                },
-                                                {text(lang, Text::Retry)}
-                                            }
+                                        div { class: "wrc-eta-message", role: "status", {text(lang, Text::LoadingArrivals)} }
+                                        button {
+                                            class: "route-eta-retry",
+                                            style: "position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none;",
+                                            tabindex: "-1",
+                                            aria_hidden: "true",
+                                            onclick: move |_| {
+                                                eta_rows.set(None);
+                                                if let Some(retry) = retry_eta.write().take() {
+                                                    let _ = retry.send(());
+                                                }
+                                            },
+                                            {text(lang, Text::Retry)}
                                         }
                                     },
                                     None if active_stop.is_some() => rsx! {
@@ -7028,7 +7117,8 @@ fn eta_num_class(label: &str, live: bool) -> String {
     if live {
         class.push_str(" live");
     }
-    // "Now" is the primary zero-minute state and keeps the big numeric size.
+    // "Now" is the primary zero-minute state and keeps the big numeric size;
+    // longer word labels use the compact text variant.
     let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
     if is_word && label != "Now" {
         class.push_str(" text");

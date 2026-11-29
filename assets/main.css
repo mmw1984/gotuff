@@ -2422,6 +2422,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   flex-direction: column;
   color: #172325;
   text-shadow: 0 1px 4px rgba(255, 255, 255, 0.9);
+  transform: translateY(var(--route-label-scroll, 0px));
   animation: route-label-in 360ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms backwards;
   pointer-events: none;
 }
@@ -3112,7 +3113,7 @@ body.nav-exiting .amenity-screen.under-spot {
 
 .wrc-etas {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-around;
   gap: 18px;
   margin-top: 16px;
@@ -5707,6 +5708,7 @@ html[data-morph-active="journey"] .journey-screen:not(.nav-under):not(.detail-sc
 html[data-morph-active="detail"] .journey-screen.detail-screen,
 html[data-morph-active="picker"] .destination-picker,
 html[data-morph-active="walknav"] .walk-nav,
+html[data-morph-active="amenity"] .amenity-spot,
 html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
   animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
 }
@@ -5731,7 +5733,9 @@ html[data-morph-active="detail"] .journey-header:not(.nav-under) {
    transform. The mode pills move as part of the sheet, so their chip-pop
    stagger is held off too; the rest of the chrome still springs. */
 body.morph-sheet-return .nearby-sheet,
-body.morph-sheet-return .mode-chip {
+body.morph-sheet-return .mode-chip,
+body.morph-sheet-return .home-actions > *,
+body.morph-sheet-return .home-bottom-glass {
   animation: none !important;
 }
 
@@ -5746,6 +5750,7 @@ html[data-morph-done="journey"] .journey-screen:not(.nav-under):not(.detail-scre
 html[data-morph-done="detail"] .journey-screen.detail-screen,
 html[data-morph-done="picker"] .destination-picker,
 html[data-morph-done="walknav"] .walk-nav,
+html[data-morph-done="amenity"] .amenity-spot,
 html[data-morph-done="station"] .sheet-backdrop > .station-sheet {
   animation-duration: 0s;
   animation-delay: 0s;
@@ -5763,6 +5768,12 @@ body.morph-closing .journey-screen[data-dismissed] {
 body.morph-closing .destination-picker[data-closing],
 body.morph-closing .walk-nav[data-closing],
 body.morph-closing .sheet-backdrop[data-closing] > * {
+  animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
+}
+
+body.morph-closing .amenity-spot[data-closing] {
+  transform: none !important;
+  transition: none !important;
   animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
 }
 
@@ -5815,7 +5826,8 @@ body.morph-closing .journey-header:not(.nav-under) {
   .pick-reticle,
   .route-map-label,
   .journey-back,
-  .walk-nav {
+  .walk-nav,
+  .amenity-spot {
     animation: none;
   }
 
@@ -5831,6 +5843,7 @@ body.morph-closing .journey-header:not(.nav-under) {
   body.morph-closing .destination-picker[data-closing],
   body.morph-closing .walk-nav[data-closing],
   body.morph-closing .sheet-backdrop[data-closing] > *,
+  body.morph-closing .amenity-spot[data-closing],
   body.morph-closing .journey-header {
     animation: none;
   }
@@ -6424,6 +6437,99 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   border-radius: 10px;
   object-fit: cover;
   background: #eee;
+  cursor: zoom-in;
+}
+
+.amenity-photos img:focus-visible {
+  outline: 3px solid rgba(10, 102, 194, 0.75);
+  outline-offset: 2px;
+}
+
+.amenity-photo-viewer {
+  position: fixed;
+  z-index: 80;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0);
+  opacity: 0;
+  touch-action: none;
+  transition:
+    opacity 180ms ease-out,
+    background-color 180ms ease-out;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.amenity-photo-viewer.open {
+  background: rgba(0, 0, 0, 0.94);
+  opacity: 1;
+}
+
+.amenity-photo-viewer.closing {
+  background: rgba(0, 0, 0, 0);
+  opacity: 0;
+}
+
+.amenity-photo-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.amenity-photo-stage img {
+  max-width: 100vw;
+  max-height: 100vh;
+  object-fit: contain;
+  transform-origin: center;
+  transition: transform 90ms ease-out;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.amenity-photo-close,
+.amenity-photo-zoom {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 26px;
+  font-weight: 500;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.amenity-photo-close {
+  top: calc(14px + env(safe-area-inset-top));
+  right: 14px;
+}
+
+.amenity-photo-zoom.in {
+  right: 14px;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+}
+
+.amenity-photo-zoom.out {
+  right: 66px;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+}
+
+.amenity-photo-close:active,
+.amenity-photo-zoom:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .amenity-map-btn {
