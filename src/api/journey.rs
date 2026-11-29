@@ -100,7 +100,7 @@ pub async fn check_pack_update() {
                 "pack-update-check",
                 1,
                 &true,
-                std::time::Duration::from_secs(24 * 86_400),
+                std::time::Duration::from_secs(86_400),
                 now_ms,
             )
             .await;

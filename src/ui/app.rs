@@ -920,7 +920,7 @@ pub fn App() -> Element {
                     "search-index-refresh",
                     1,
                     &true,
-                    Duration::from_secs(24 * 86_400),
+                    Duration::from_secs(86_400),
                     now_ms,
                 )
                 .await;
