@@ -1593,12 +1593,14 @@ pub fn App() -> Element {
                         document.documentElement.dataset.thermal = String(thermal);
                         document.documentElement.dataset.perfTier = String(tier);
                         document.documentElement.dataset.perf = tiers[tier];
+                        const perfState = {
+                            tier,
+                            thermal,
+                            headroom: headroomAvailable ? rawHeadroom : -1
+                        };
+                        window.__hkLastPerfState = perfState;
                         window.dispatchEvent(new CustomEvent('hk-perf-state', {
-                            detail: {
-                                tier,
-                                thermal,
-                                headroom: headroomAvailable ? rawHeadroom : -1
-                            }
+                            detail: perfState
                         }));
                     };
                     window.addEventListener('hk-thermal-status', window.__hkUpdatePerfMode);
@@ -1633,17 +1635,17 @@ pub fn App() -> Element {
                 window.addEventListener("hk-app-visibility", (event) => {
                     sendVisibility(event.detail?.foreground !== false);
                 });
+                const sendPerfState = (detail) => dioxus.send({
+                    id: `${detail?.tier}|${detail?.thermal}|${detail?.headroom}`,
+                    kind: "perf-state"
+                });
                 window.addEventListener("hk-perf-state", (event) => {
-                    const detail = event.detail || {};
-                    dioxus.send({
-                        id: `${detail.tier}|${detail.thermal}|${detail.headroom}`,
-                        kind: "perf-state"
-                    });
+                    sendPerfState(event.detail);
                 });
                 document.addEventListener("visibilitychange", () => {
                     sendVisibility(document.visibilityState !== "hidden");
                 });
-                window.__hkUpdatePerfMode?.();
+                if (window.__hkLastPerfState) sendPerfState(window.__hkLastPerfState);
                 await new Promise(() => {});
             "#,
         );
