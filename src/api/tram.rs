@@ -624,10 +624,27 @@ fn parse_mobile_departures(text: &str) -> Result<Vec<Departure>, MobileError> {
         .collect()
 }
 
+async fn with_deadline<T>(
+    duration: Duration,
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    use futures::future::{select, Either};
+    let timeout = futures_timer::Delay::new(duration);
+    futures::pin_mut!(future, timeout);
+    match select(future, timeout).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err("電車舊版 ETA 請求逾時".to_owned()),
+    }
+}
+
 async fn legacy_departures(stop_code: &str) -> Result<Vec<Departure>, String> {
     // Keep the fallback budget independent from the mobile feed's three
-    // seconds. The generic `get_text` client allows ninety seconds, which can
-    // consume the whole nearby-refresh budget after a slow primary failure.
+    // seconds. This logical deadline also applies on wasm, where reqwest's
+    // client timeout knob is not honoured by the browser fetch backend.
+    with_deadline(Duration::from_secs(3), legacy_departures_request(stop_code)).await
+}
+
+async fn legacy_departures_request(stop_code: &str) -> Result<Vec<Departure>, String> {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         super::client_builder(Duration::from_secs(2), Duration::from_secs(3))
             .build()
