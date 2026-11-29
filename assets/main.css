@@ -5729,6 +5729,64 @@ body.morph-closing .journey-header:not(.nav-under) {
   }
 }
 
+/* Low-power Android mode: the interface stays identical at rest, but drops
+   paint-heavy morphs and perpetual decorative motion. The 1ms no-motion
+   keyframes are intentional — Search clears its open/closing state from
+   animationend, so `animation: none` here would leave stale transition locks. */
+html[data-perf="low"] .route-keypad,
+html[data-perf="low"] .search-screen,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask::before,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-anchor,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) :is(.search-keypad-clip, .search-surface),
+html[data-perf="low"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet {
+  animation: none !important;
+}
+
+html[data-perf="low"] .search-screen.search-fresh {
+  background: #fff;
+  clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
+  animation: search-open-no-motion 1ms !important;
+}
+
+html[data-perf="low"] .search-screen.search-fresh .search-morph-pill {
+  display: none;
+}
+
+html[data-perf="low"] .search-screen.search-closing {
+  opacity: 0;
+  animation: search-close-no-motion 1ms !important;
+}
+
+html[data-perf="low"] .app-shell:has(> .search-screen.search-closing) .search-pill {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+html[data-perf="low"] .nearby-signal,
+html[data-perf="low"] .journey-wait.live::before,
+html[data-perf="low"] .nearby-skeleton span,
+html[data-perf="low"] .eta-digit,
+html[data-perf="low"] .live-bus-pulse {
+  animation: none !important;
+}
+
+html[data-perf="low"] .nearby-signal,
+html[data-perf="low"] .journey-wait.live::before {
+  opacity: 0.7;
+}
+
+html[data-perf="low"] .live-bus-pulse {
+  opacity: 0.24;
+  transform: scale(1);
+}
+
+html[data-perf="low"] .nearby-skeleton span {
+  opacity: 0.75;
+}
+
 /* ===== Amenity screens (廁所 / 水機) ===== */
 
 /* Mode-chip mask icons share the search-pill dark instead of the white

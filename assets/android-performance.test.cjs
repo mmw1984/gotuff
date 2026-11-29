@@ -1,0 +1,41 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { test } = require('node:test');
+
+const css = readFileSync(`${__dirname}/main.css`, 'utf8');
+const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
+const nearby = readFileSync(`${__dirname}/../src/api/nearby.rs`, 'utf8');
+const bridge = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/main/HkNativeBridge.kt`, 'utf8');
+
+test('low-power mode removes perpetual decorative animation without breaking search animationend state', () => {
+  assert.match(css, /html\[data-perf="low"\] \.nearby-signal,/);
+  assert.match(css, /html\[data-perf="low"\] \.live-bus-pulse \{/);
+  assert.match(css, /html\[data-perf="low"\] \.search-screen\.search-fresh \{[\s\S]*?animation: search-open-no-motion 1ms !important;/);
+  assert.match(css, /html\[data-perf="low"\] \.search-screen\.search-closing \{[\s\S]*?animation: search-close-no-motion 1ms !important;/);
+});
+
+test('live tracker sockets and interpolation suspend in the background', () => {
+  assert.match(map, /window\.addEventListener\("hk-app-visibility"/);
+  assert.match(map, /function suspendLiveBuses\(\)/);
+  assert.match(map, /function resumeLiveBuses\(\)/);
+  assert.match(map, /if \(liveSuspended \|\| !liveConfig/);
+  assert.match(map, /frameNow - liveAnimationFrameTime < 33/);
+});
+
+test('webview inspection is debug-only and Android reports foreground transitions', () => {
+  assert.match(bridge, /if \(BuildConfig\.DEBUG\) WebView\.setWebContentsDebuggingEnabled\(true\)/);
+  assert.match(bridge, /fun deviceMemoryGb\(\): Double/);
+  assert.match(map, /window\.HkAndroid\?\.deviceMemoryGb\?/);
+  assert.match(app, /window\.HkAndroid\?\.deviceMemoryGb\?/);
+  assert.match(bridge, /override fun onStop\(owner: LifecycleOwner\)[\s\S]*?emitAppVisibility\(false\)/);
+  assert.match(bridge, /override fun onStart\(owner: LifecycleOwner\)[\s\S]*?emitAppVisibility\(true\)/);
+});
+
+test('startup defers non-home work and nearby ETA fanout is globally capped', () => {
+  assert.match(app, /matches!\(screen\(\), Screen::Search\(_\)\)/);
+  assert.match(app, /Delay::new\(Duration::from_secs\(4\)\)\.await;\s*api::journey::warm\(\);/);
+  assert.match(nearby, /ETA_GLOBAL_IN_FLIGHT: usize = 6/);
+  const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];
+  assert.ok(acquisitions.length >= 6, 'every operator ETA job should acquire the global slot');
+});

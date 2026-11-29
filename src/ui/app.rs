@@ -64,6 +64,10 @@ static LIVE_SOURCE: GlobalSignal<LiveSource> = Signal::global(|| LiveSource::Whe
 /// other channel entirely.
 static LIVE_PREF: GlobalSignal<Option<LiveSource>> = Signal::global(|| None);
 
+/// False while Android reports the activity stopped. Polling loops read this
+/// so moving the app to the background does not keep ETA/network work warm.
+static APP_FOREGROUND: GlobalSignal<bool> = Signal::global(|| true);
+
 /// Locate-recenter window: while the deadline is live, every *fresh* device
 /// fix also flies the camera onto it (plain fixes only move the user dot so
 /// late updates never yank the map while browsing). Armed at app start and
@@ -890,16 +894,28 @@ pub fn App() -> Element {
     let home_modes = use_signal(|| None::<HomeMode>);
     let bus_routes = use_signal(bundled_bus_routes);
     let mut search_routes = use_signal(api::search::bundled_index);
-    use_future(move || async move {
-        if let Ok(index) = api::search::route_index().await {
-            search_routes.set(index);
+    let mut search_index_requested = use_signal(|| false);
+    // The bundled index already drives Search. The multi-megabyte online
+    // catalog refresh used to start with the app and competed with first
+    // paint/location/map startup; fetch it only when Search is first opened.
+    use_effect(move || {
+        if search_index_requested() || !matches!(screen(), Screen::Search(_)) {
+            return;
         }
+        search_index_requested.set(true);
+        spawn(async move {
+            if let Ok(index) = api::search::route_index().await {
+                search_routes.set(index);
+            }
+        });
     });
     // Timetable pack update channel: restore a downloaded pack before the
-    // graph warms so its first resolution sees it, then fetch the manifest —
-    // anything newer is stored for the next launch.
+    // graph warms so its first resolution sees it. The expensive journey
+    // graph build and network update check wait until startup has settled —
+    // they are not needed to paint Home.
     use_future(move || async move {
         api::journey::restore_pack_update().await;
+        Delay::new(Duration::from_secs(4)).await;
         api::journey::warm();
         api::journey::check_pack_update().await;
     });
@@ -1095,7 +1111,7 @@ pub fn App() -> Element {
     });
 
     use_effect(move || {
-        let home_visible = screen() == Screen::Home;
+        let home_visible = screen() == Screen::Home && APP_FOREGROUND();
         let (lat, lon) = device_location();
         let _retry = nearby_retry();
         // The card set stays fixed for the session — like Wheels, where
@@ -1453,9 +1469,40 @@ pub fn App() -> Element {
 
     use_effect(|| {
         document::eval(
-            "document.documentElement.dataset.searchAnim = localStorage.getItem('hk-search-anim') || 'a';",
+            r#"
+                document.documentElement.dataset.searchAnim = localStorage.getItem('hk-search-anim') || 'a';
+                const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
+                const memory = nativeMemory || navigator.deviceMemory || 8;
+                const cores = navigator.hardwareConcurrency || 8;
+                const saveData = navigator.connection?.saveData === true;
+                document.documentElement.dataset.perf =
+                    memory <= 6 || cores <= 4 || saveData ? 'low' : 'high';
+            "#,
         );
         document::eval(include_str!("../../assets/sheet-drag.js"));
+    });
+
+    use_future(move || async move {
+        let mut evaluation = document::eval(
+            r#"
+                const sendVisibility = (foreground) => dioxus.send({
+                    id: foreground ? "1" : "0",
+                    kind: "app-visibility"
+                });
+                window.addEventListener("hk-app-visibility", (event) => {
+                    sendVisibility(event.detail?.foreground !== false);
+                });
+                document.addEventListener("visibilitychange", () => {
+                    sendVisibility(document.visibilityState !== "hidden");
+                });
+                await new Promise(() => {});
+            "#,
+        );
+        while let Ok(event) = evaluation.recv::<MapEvent>().await {
+            if event.kind == "app-visibility" {
+                *APP_FOREGROUND.write() = event.id != "0";
+            }
+        }
     });
 
     // Entering the picker seeds the reticle with the current centre rather
@@ -4805,6 +4852,7 @@ fn RouteDetail(
     on_close: EventHandler<()>,
     on_swap: EventHandler<RouteSelection>,
 ) -> Element {
+    let app_foreground = APP_FOREGROUND();
     let mut route_stops = use_signal(|| None::<Result<Vec<RouteStop>, String>>);
     let mut eta_rows = use_signal(|| None::<Result<Vec<EtaDisplay>, ()>>);
     let mut retry_eta = use_signal(|| None::<oneshot::Sender<()>>);
@@ -5212,9 +5260,14 @@ fn RouteDetail(
         route_for_live_buses,
         route_stops,
         projected_map_stops,
+        app_foreground,
     )| {
         if let Some(previous) = eta_live_task.write().take() {
             previous.cancel();
+        }
+        if !app_foreground {
+            map::set_live_buses("", "", &[], &[], &[], "");
+            return;
         }
         let mut stops = projected_map_stops();
         let selection = route_for_live_buses;
@@ -5390,11 +5443,15 @@ fn RouteDetail(
     }));
 
     let route_for_refresh = route.clone();
-    use_effect(use_reactive!(|(route_for_refresh,)| {
+    use_effect(use_reactive!(|(route_for_refresh, app_foreground)| {
         let loaded_stops = route_stops();
         let selected_id = selected_stop();
         if let Some(previous) = refresh_task.write().take() {
             previous.cancel();
+        }
+        if !app_foreground {
+            retry_eta.set(None);
+            return;
         }
         retry_eta.set(None);
         map::select_stop(selected_id.as_deref());

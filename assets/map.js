@@ -98,6 +98,22 @@
   let liveRetries = new Map();
   let liveRetryTimers = new Map();
   let liveAnimationFrame = null;
+  let liveAnimationFrameTime = 0;
+  let liveSuspended = false;
+
+  let lowPowerModeCache = null;
+  function lowPowerMode() {
+    // Keep the JNI bridge out of the per-frame path: one lookup when the first
+    // interpolation frame runs, then a plain boolean for every later frame.
+    if (lowPowerModeCache !== null) return lowPowerModeCache;
+    if (typeof navigator === "undefined") return false;
+    const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
+    const memory = nativeMemory || navigator.deviceMemory || 8;
+    const cores = navigator.hardwareConcurrency || 8;
+    lowPowerModeCache =
+      memory <= 6 || cores <= 4 || navigator.connection?.saveData === true;
+    return lowPowerModeCache;
+  }
 
   function resetCameraPadding() {
     // Do not stop() here: shell mutations and stop selection apply this while a
@@ -895,11 +911,22 @@
     return position;
   }
 
-  function updateLiveBusPositions() {
+  function updateLiveBusPositions(frameTime) {
     liveAnimationFrame = null;
-    if (!liveConfig || !loaded) {
+    if (!liveConfig || !loaded || liveSuspended) {
       liveAnimationFrame = null;
       return;
+    }
+    // Marker interpolation does not need a 60/90/120Hz DOM write on devices
+    // with little CPU headroom. Skipping alternate display frames keeps the
+    // motion at roughly 30fps while preserving the full-rate path elsewhere.
+    const frameNow = typeof frameTime === "number" ? frameTime : Date.now();
+    if (lowPowerMode()) {
+      if (frameNow - liveAnimationFrameTime < 33) {
+        scheduleLiveAnimation();
+        return;
+      }
+      liveAnimationFrameTime = frameNow;
     }
     const now = Date.now() / 1000;
     const routeCoordinates = liveRouteCoordinates();
@@ -1046,7 +1073,7 @@
   }
 
   function connectLiveSocket(agency) {
-    if (!liveConfig || !liveConfig.agencies.includes(agency)) return;
+    if (liveSuspended || !liveConfig || !liveConfig.agencies.includes(agency)) return;
     let socket;
     try {
       socket = new WebSocket(
@@ -1071,8 +1098,48 @@
     socket.onerror = () => socket.close();
   }
 
+  function suspendLiveBuses() {
+    if (liveSuspended) return;
+    liveSuspended = true;
+    if (liveAnimationFrame !== null) {
+      window.cancelAnimationFrame(liveAnimationFrame);
+      liveAnimationFrame = null;
+    }
+    for (const timer of liveRetryTimers.values()) window.clearTimeout(timer);
+    liveRetryTimers.clear();
+    for (const socket of liveSockets.values()) {
+      socket.onclose = null;
+      socket.onerror = null;
+      try {
+        socket.close();
+      } catch {
+        // Suspending the tracker must never interrupt navigation.
+      }
+    }
+    liveSockets.clear();
+    liveRetries.clear();
+  }
+
+  function resumeLiveBuses() {
+    if (!liveSuspended) return;
+    liveSuspended = false;
+    if (!liveConfig) return;
+    for (const agency of liveConfig.agencies) connectLiveSocket(agency);
+    scheduleLiveAnimation();
+  }
+
+  window.addEventListener("hk-app-visibility", (event) => {
+    if (event.detail?.foreground === false) suspendLiveBuses();
+    else resumeLiveBuses();
+  });
+  document.addEventListener?.("visibilitychange", () => {
+    if (document.visibilityState === "hidden") suspendLiveBuses();
+    else resumeLiveBuses();
+  });
+
   function clearLiveBuses() {
     liveConfig = null;
+    liveSuspended = false;
     if (liveAnimationFrame !== null) {
       window.cancelAnimationFrame(liveAnimationFrame);
       liveAnimationFrame = null;

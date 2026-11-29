@@ -70,7 +70,7 @@ pub async fn restore_pack_update() {
 
 /// Check the update manifest for a newer pack; download, validate and store
 /// it so `restore_pack_update` can apply it next launch. Failures are silent —
-/// the bundled pack always keeps working and the check runs every launch.
+/// the bundled pack always keeps working and the network check runs at most daily.
 pub async fn check_pack_update() {
     use base64::Engine;
     #[derive(Deserialize)]
@@ -78,10 +78,35 @@ pub async fn check_pack_update() {
         date: chrono::NaiveDate,
         pack: String,
     }
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    // The manifest almost never changes within a day. Checking it on every
+    // cold start cost a network round trip (and TLS setup) even when the user
+    // only opened Home for a nearby ETA.
+    if matches!(
+        crate::store::STORE
+            .cache_get::<bool>("pack-update-check", 1, now_ms)
+            .await,
+        Ok(Some(true))
+    ) {
+        return;
+    }
     let Ok(manifest) = get_json::<Manifest>(MANIFEST_URL).await else {
         return;
     };
+    let mark_checked = || async {
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let _ = crate::store::STORE
+            .cache_put(
+                "pack-update-check",
+                1,
+                &true,
+                std::time::Duration::from_secs(24 * 86_400),
+                now_ms,
+            )
+            .await;
+    };
     if manifest.date <= pack().date() {
+        mark_checked().await;
         return;
     }
     let Some(base) = MANIFEST_URL.rsplit_once('/').map(|(base, _)| base) else {
@@ -112,6 +137,7 @@ pub async fn check_pack_update() {
             now_ms,
         )
         .await;
+    mark_checked().await;
 }
 
 /// The planning network: pack GTFS topology + bundled trams, with Chinese

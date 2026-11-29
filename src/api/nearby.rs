@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{LazyLock, Mutex};
+use std::task::{Context, Poll, Waker};
 
 use futures::{stream, FutureExt, StreamExt};
 use serde::Deserialize;
@@ -300,6 +302,7 @@ async fn buses(
     }
     let results = stream::iter(selected.into_iter().map(|(stop, distance, _)| async move {
         let stop = NearbyStop::from(stop);
+        let _slot = eta_slot().await;
         let response: DataResponse<Vec<StopEta>> = get_json(&format!(
             "{KMB}/stop-eta/{}",
             urlencoding::encode(&stop.stop)
@@ -383,6 +386,7 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
     let results = stream::iter(selected.into_iter().map(|(line, station, distance)| {
         let names = &names;
         async move {
+            let _slot = eta_slot().await;
             let schedule = mtr::schedule(&line.code, &station.code).await?;
             Ok(train_rows(line, station, distance, schedule, names))
         }
@@ -394,7 +398,66 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
 }
 
 const ETA_CONCURRENCY: usize = 6;
+/// Total live-ETA requests in flight across every operator pipeline. The six
+/// operators otherwise run at once with six jobs each — a worst-case burst of
+/// 36 concurrent HTTPS/TLS/JSON jobs, which saturates low-end Android CPUs.
+const ETA_GLOBAL_IN_FLIGHT: usize = 6;
 const OPERATOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+struct EtaSlotState {
+    in_flight: usize,
+    waiters: VecDeque<Waker>,
+}
+
+static ETA_SLOTS: LazyLock<Mutex<EtaSlotState>> = LazyLock::new(|| {
+    Mutex::new(EtaSlotState {
+        in_flight: 0,
+        waiters: VecDeque::new(),
+    })
+});
+
+struct EtaSlot;
+
+impl Drop for EtaSlot {
+    fn drop(&mut self) {
+        let Ok(mut state) = ETA_SLOTS.lock() else {
+            return;
+        };
+        state.in_flight = state.in_flight.saturating_sub(1);
+        if state.in_flight < ETA_GLOBAL_IN_FLIGHT {
+            // Cancelled waiters are harmless here: every waiter repolls and
+            // re-registers, so waking the whole small queue keeps the fair
+            // slot handoff correct even when some wakers are stale.
+            for waker in state.waiters.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+}
+
+struct EtaSlotFuture;
+
+impl std::future::Future for EtaSlotFuture {
+    type Output = EtaSlot;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = match ETA_SLOTS.lock() {
+            Ok(state) => state,
+            Err(_) => return Poll::Ready(EtaSlot),
+        };
+        if state.in_flight < ETA_GLOBAL_IN_FLIGHT {
+            state.in_flight += 1;
+            Poll::Ready(EtaSlot)
+        } else {
+            state.waiters.push_back(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+fn eta_slot() -> EtaSlotFuture {
+    EtaSlotFuture
+}
 /// Stops per operator covered by the bundled route scan and live ETA
 /// fetches. Fixed for the session so the card set never shifts mid-scroll.
 pub const NEARBY_STOP_LIMIT: usize = 8;
@@ -504,6 +567,7 @@ async fn minibus_departures(
         .take(8)
         .collect();
     stream::iter(missing.into_iter().map(|(region, route)| async move {
+        let _slot = eta_slot().await;
         if let Ok(seqs) = gmb::headways(&region, &route).await {
             schedule::record_gmb_headways(&region, &route, &seqs);
         }
@@ -530,12 +594,10 @@ async fn minibus_departures(
                         }
                     })
                     .collect::<Vec<_>>();
-                Ok(gmb_rows(
-                    &stop,
-                    distance,
-                    &services,
-                    gmb::stop_etas(&stop.stop).await?,
-                ))
+                Ok(gmb_rows(&stop, distance, &services, {
+                    let _slot = eta_slot().await;
+                    gmb::stop_etas(&stop.stop).await?
+                }))
             }),
     )
     .buffer_unordered(ETA_CONCURRENCY)
@@ -567,6 +629,7 @@ async fn citybus_departures(
     let results = stream::iter(jobs.map(|(stop, distance, route)| {
         let fetch = &fetch;
         async move {
+            let _slot = eta_slot().await;
             let etas = with_timeout(
                 "CTB ETA",
                 std::time::Duration::from_secs(3),
@@ -656,6 +719,7 @@ async fn light_rail(
         return Ok(Vec::new());
     }
     let results = stream::iter(selected.into_iter().map(|(station, distance)| async move {
+        let _slot = eta_slot().await;
         Ok(lrt_rows(
             station,
             distance,
@@ -707,6 +771,7 @@ async fn trams(
                     let name = stop.name_tc.clone();
                     let name_en = stop.name_en.clone();
                     async move {
+                        let _slot = eta_slot().await;
                         let rows = tram::upcoming_departures(&code, *direction).await?;
                         Ok((code, *direction, name, name_en, distance, rows))
                     }

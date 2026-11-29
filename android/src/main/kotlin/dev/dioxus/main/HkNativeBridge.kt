@@ -1,6 +1,7 @@
 package dev.dioxus.main
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
@@ -139,6 +140,16 @@ class HkNativeBridge private constructor(
         }
         latch.await(80, java.util.concurrent.TimeUnit.MILLISECONDS)
         return cssPx
+    }
+
+    // Physical RAM in GB for the page's low-power rendering decision.
+    // navigator.deviceMemory is coarse or missing inside some Android WebViews.
+    @JavascriptInterface
+    fun deviceMemoryGb(): Double {
+        val manager = activity.getSystemService(ActivityManager::class.java) ?: return 0.0
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        return info.totalMem / 1_000_000_000.0
     }
 
     @JavascriptInterface
@@ -511,6 +522,23 @@ class HkNativeBridge private constructor(
         }
     }
 
+    private fun emitAppVisibility(foreground: Boolean) {
+        if (!closed) {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('hk-app-visibility', { detail: { foreground: $foreground }}))",
+                null
+            )
+        }
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        emitAppVisibility(true)
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        emitAppVisibility(false)
+    }
+
     private fun onMain(action: () -> Unit) {
         main.post { if (!closed) action() }
     }
@@ -540,7 +568,9 @@ class HkNativeBridge private constructor(
         private const val WATCH_INTERVAL_MS = 1000L
 
         fun attach(activity: AppCompatActivity, webView: WebView): HkNativeBridge {
-            WebView.setWebContentsDebuggingEnabled(true)
+            // Release builds must not pay for (or expose) the WebView inspector.
+            // Local debug packaging enables it separately in MainActivity.
+            if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
             val bridge = HkNativeBridge(activity, webView)
             activity.lifecycle.addObserver(bridge)
             webView.addJavascriptInterface(bridge, "HkAndroid")
