@@ -34,6 +34,10 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /window\.__hkPerfConfig/);
   assert.match(app, /config\.performanceMode === 'on'/);
   assert.match(app, /config\.thermalOptimization !== false/);
+  assert.match(app, /rawHeadroom >= 0\.8/);
+  assert.doesNotMatch(app, /headroom < 0\.5/);
+  assert.match(bridge, /headroom\.isNaN\(\) \? -1\.0/);
+  assert.match(app, /Sheet gestures install document-level listeners/);
 });
 
 test('webview inspection is debug-only and Android reports foreground transitions', () => {
