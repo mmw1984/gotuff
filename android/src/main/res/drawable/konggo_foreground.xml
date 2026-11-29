@@ -20,7 +20,7 @@
         android:pathData="M55,34.5L70,45L55,55.5Z" />
     <path
         android:strokeColor="#FFFFFF"
-        android:strokeOpacity="0.82"
+        android:strokeAlpha="0.82"
         android:strokeWidth="4"
         android:strokeLineCap="round"
         android:pathData="M38,85L70,85" />

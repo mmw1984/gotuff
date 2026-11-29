@@ -27,6 +27,9 @@ build = root / 'build.gradle.kts'
 text = build.read_text()
 text = re.sub(r'com.android.tools.build:gradle:[^"\s]+', 'com.android.tools.build:gradle:9.1.1', text)
 text = re.sub(r'^.*classpath\("org.jetbrains.kotlin:kotlin-gradle-plugin:.*\n', '', text, flags=re.M)
+# repo.maven.apache.org rate-limits shared CI/Devin egress (HTTP 429); use
+# Google's Maven Central mirror for generated dependency resolution.
+text = text.replace('mavenCentral()', 'maven("https://maven-central.storage-download.googleapis.com/maven2/")')
 build.write_text(text)
 app = root / 'app/build.gradle.kts'
 text = app.read_text()
