@@ -25,10 +25,6 @@ fi
 
 cat >> Dioxus.toml <<EOF
 
-[android]
-compile_sdk = ${ANDROID_API_LEVEL:-37}
-target_sdk = ${ANDROID_API_LEVEL:-37}
-
 [bundle.android]
 jks_file = "android/debug.keystore"
 jks_password = "android"
