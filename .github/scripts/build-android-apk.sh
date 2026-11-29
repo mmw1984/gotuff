@@ -66,5 +66,14 @@ if ! grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging" ||
   exit 1
 fi
 
-cp "$apk" "$output"
+signing_copy="$build_root/dist/hk-transit-arm64-v8a-release.apk"
+cp "$apk" "$signing_copy"
+# Devin cloud sessions can use the same stable signature as GitHub Actions by
+# injecting matching ANDROID_KEYSTORE_* secrets; CI signs in the workflow step.
+# Keep failed signing output inside the build copy so the documented artifact
+# path never contains an installable debug-signed APK after a signing error.
+if [[ -n ${ANDROID_KEYSTORE_BASE64:-} ]]; then
+  bash "$repo_root/.github/scripts/sign-android-apk.sh" "$signing_copy"
+fi
+mv "$signing_copy" "$output"
 ls -lh "$output"
