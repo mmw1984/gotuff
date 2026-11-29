@@ -4417,6 +4417,9 @@ button.favourite-card:active {
   display: block;
   width: 64px;
   height: 64px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .onboarding-brand {
