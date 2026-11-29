@@ -248,10 +248,12 @@ button:disabled {
   box-shadow:
     0 0 0 1px rgba(64, 70, 76, 0.28),
     0 2px 5px rgba(0, 0, 0, 0.28);
-  color: #283638;
-  font-size: 15px;
-  font-weight: 800;
-  text-shadow: none;
+}
+
+.home-mark-image {
+  display: block;
+  width: 22px;
+  height: 22px;
 }
 
 .home-locate {
@@ -4412,16 +4414,9 @@ button.favourite-card:active {
 }
 
 .onboarding-logo {
-  display: flex;
+  display: block;
   width: 64px;
   height: 64px;
-  align-items: center;
-  justify-content: center;
-  border: 3px solid currentColor;
-  border-radius: 20px 20px 20px 5px;
-  color: #10272b;
-  font-size: 36px;
-  font-weight: 800;
 }
 
 .onboarding-brand {

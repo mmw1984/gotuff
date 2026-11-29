@@ -83,10 +83,11 @@ pub fn OnboardingFlow(on_finish: EventHandler<()>) -> Element {
                         class: "onboarding-page",
                         div {
                             class: "page-content",
-                            div {
+                            img {
                                 class: "onboarding-logo",
+                                src: asset!("/assets/logo-going-pin.svg").to_string(),
+                                alt: "",
                                 aria_hidden: "true",
-                                "港"
                             }
                             div {
                                 class: "onboarding-brand",
