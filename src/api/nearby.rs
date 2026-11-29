@@ -1101,9 +1101,12 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
                 )
             }
             DepartureKind::Gmb {
-                stop_id, route_seq, ..
+                stop_id,
+                route_id,
+                route_seq,
+                ..
             } => (
-                ("GMB", row.route.clone()),
+                ("GMB", route_id.clone()),
                 route_seq.clone(),
                 stop_id.clone(),
             ),
@@ -1691,6 +1694,25 @@ mod tests {
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].distance_m, 200.0);
         assert_eq!(grouped[0].minutes, Some(4));
+    }
+
+    #[test]
+    fn keeps_minibus_variants_as_separate_nearby_rows() {
+        let direct = minibus_rows(100.0)
+            .into_iter()
+            .find(
+                |row| matches!(&row.kind, DepartureKind::Gmb { route_seq, .. } if route_seq == "1"),
+            )
+            .unwrap();
+        let mut variant = direct.clone();
+        variant.destination = "經華富".into();
+        if let DepartureKind::Gmb { route_id, .. } = &mut variant.kind {
+            *route_id = "variant-via-wah-fu".into();
+        }
+        let rows = into_rows(vec![direct, variant]);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.pages.len() == 1));
+        assert!(rows.iter().any(|row| row.pages[0].destination == "經華富"));
     }
 
     #[test]
