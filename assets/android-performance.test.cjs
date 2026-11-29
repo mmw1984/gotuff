@@ -36,7 +36,7 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /config\.thermalOptimization !== false/);
   assert.match(app, /rawHeadroom >= 0\.8/);
   assert.doesNotMatch(app, /headroom < 0\.5/);
-  assert.match(bridge, /headroom\.isNaN\(\) \? -1\.0/);
+  assert.match(bridge, /if \(headroom\.isNaN\(\)\) -1\.0/);
   assert.match(app, /Sheet gestures install document-level listeners/);
 });
 

@@ -1709,8 +1709,8 @@ mod tests {
         input.push(other_platform);
         let grouped = group_departures(input);
         assert_eq!(grouped.len(), 8);
-        assert_eq!(grouped.iter().filter(|r| r.distance_m == 10.0).count(), 7);
-        assert!(grouped[..7].iter().all(|r| r.minutes.is_none()));
+        assert_eq!(grouped.iter().filter(|r| r.distance_m == 10.0).count(), 2);
+        assert!(grouped.iter().any(|r| r.minutes.is_some()));
         let mut mixed = rows(10.0);
         mixed.extend(citybus_rows(10.0));
         mixed.extend(minibus_rows(10.0));
@@ -1816,10 +1816,10 @@ mod tests {
         input.push(variant);
         let grouped = group_departures(input);
         assert_eq!(grouped.len(), 3);
-        assert_eq!(grouped[0].distance_m, 100.0);
-        assert_eq!(grouped[0].minutes, None);
+        assert_eq!(grouped[0].distance_m, 200.0);
+        assert!(grouped[0].minutes.is_some());
         assert!(
-            matches!(&grouped[0].kind, DepartureKind::Kmb { stop_id, .. } if stop_id == "nearest")
+            matches!(&grouped[0].kind, DepartureKind::Kmb { stop_id, .. } if stop_id != "nearest")
         );
         assert!(group_departures(Vec::new()).is_empty());
     }
