@@ -177,6 +177,17 @@ translations! {
     PerformanceOff => "關閉", "Off";
     ThermalOptimizationSetting => "發熱時優化效能", "Optimize when hot";
     ThermalOptimizationHint => "按熱壓分級減少動畫同埋地圖更新", "Steps down motion and map updates as heat rises";
+    PerformanceStatusSetting => "實機效能狀態", "Device performance status";
+    PerformanceTierHigh => "原裝動畫", "Full motion";
+    PerformanceTierBalanced => "平衡", "Balanced";
+    PerformanceTierLow => "低耗能", "Low power";
+    PerformanceTierCritical => "嚴格慳電", "Critical saver";
+    ThermalLevelNone => "溫度正常", "Temperature normal";
+    ThermalLevelLight => "輕微熱壓", "Light thermal pressure";
+    ThermalLevelModerate => "中度熱壓", "Moderate thermal pressure";
+    ThermalLevelSevere => "嚴重熱壓", "Severe thermal pressure";
+    ThermalHeadroomLabel => "熱壓值", "Thermal headroom";
+    PerformanceStatusPending => "等待裝置回報", "Waiting for device status";
     LanguageSetting => "語言", "Language";
     PickDestination => "選擇目的地", "Choose destination";
     Nearby => "鄰近", "Nearby";
