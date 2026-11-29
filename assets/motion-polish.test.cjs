@@ -32,3 +32,17 @@ test('walk navigation progress animates on the compositor', () => {
   assert.doesNotMatch(rule, /transition: width/);
   assert.match(app, /style: "--progress: \{progress:\.4\}",/);
 });
+
+test('route map redraws only stops belonging to the current route selection', () => {
+  assert.match(app, /route_stops_selection\.set\(None\);\s*\n\s*route_stops\.set\(None\);/);
+  assert.match(app, /route_stops_selection\.set\(Some\(route\.clone\(\)\)\);\s*\n\s*route_stops\.set\(Some\(result\)\);/);
+  const mapEffect = app.match(/use_effect\(use_reactive!\(\|\(\s*route_for_map,[\s\S]*?route_stops_selection,[\s\S]*?\)\| \{[\s\S]*?if route_stops_selection\(\)\.as_ref\(\) != Some\(&route_for_map\)/);
+  assert.ok(mapEffect, 'map effect must subscribe to route_stops and reject stale selections');
+  assert.match(app, /if let Some\(stops\) = bundled_route_stops\(&route\) \{[\s\S]*?route_stops\.set\(Some\(Ok\(stops\)\)\);\s*return;/);
+});
+
+test('route back into search reveals through the inverse morph instead of a full-page flash', () => {
+  assert.match(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: morph-reveal 240ms/);
+  assert.match(css, /@keyframes morph-reveal \{[\s\S]*var\(--morph-to-top/);
+  assert.match(css, /html\[data-perf="low"\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-reduced 160ms/);
+});

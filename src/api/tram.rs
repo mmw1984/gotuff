@@ -174,6 +174,17 @@ pub fn bundled_stops() -> Result<Arc<Vec<Stop>>, String> {
         .clone()
 }
 
+/// Bundled platform order for one bound. Route pages need this synchronously
+/// so their map can paint the new line immediately instead of waiting for a
+/// network refresh of static stop metadata.
+pub fn bundled_direction_order(direction: Direction) -> Result<Arc<Vec<String>>, String> {
+    let directory = bundled_stop_directory()?;
+    Ok(match direction {
+        Direction::Eastbound => directory.eastbound,
+        Direction::Westbound => directory.westbound,
+    })
+}
+
 fn bundled_stop_directory() -> Result<StopDirectory, String> {
     let data: serde_json::Value = serde_json::from_str(include_str!("../../data/tram_stops.json"))
         .map_err(|error| error.to_string())?;
