@@ -36,6 +36,7 @@ function renderLiveMarker(routeNumber, agency = 'ctb', progress) {
     markerIcons: { liveBus: 'bus.svg' },
     map: {},
     liveMarkers: markers,
+    liveConfig: null,
     maplibregl: { Marker: class {
       setLngLat() { return this; }
       addTo() { return this; }

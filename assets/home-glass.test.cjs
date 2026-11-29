@@ -14,7 +14,8 @@ test('home controls are solid pills over the blurred glass footer', () => {
   assert.match(shared, /background: var\(--search-pill-fill\)/);
   assert.match(css, /--search-pill-fill: linear-gradient\(180deg, #fefefe/);
   assert.match(shared, /border: none/);
-  assert.match(shared, /0 4px 30px rgba\(0, 0, 0, 0\.3\)/);
+  assert.match(shared, /box-shadow: var\(--search-pill-shadow\)/);
+  assert.match(css, /--search-pill-shadow: 0 4px 30px rgba\(0, 0, 0, 0\.3\)/);
   assert.match(rule('.round-action'), /border-radius: 1000px/);
   assert.match(rule('.search-pill'), /border-radius: 1000px/);
 });

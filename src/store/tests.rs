@@ -394,6 +394,9 @@ fn settings_defaults_partial_json_and_round_trip() {
             haptics: false,
             map_style: "liberty".into(),
             onboarded: true,
+            search_animation: crate::store::SearchAnimation::B,
+            performance_mode: crate::store::PerformanceMode::On,
+            thermal_optimization: false,
             home: Some(crate::store::QuickPlace {
                 lat: 22.3,
                 lon: 114.1,

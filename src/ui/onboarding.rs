@@ -221,12 +221,14 @@ fn persist_language(mut language: Signal<Lang>, next: Lang) {
     language.set(next);
     haptic(Haptic::Selection);
     spawn(async move {
-        let mut settings = store::STORE.load_settings().await.unwrap_or_default();
-        settings.language = match next {
-            Lang::ZhHk => store::Language::ZhHk,
-            Lang::En => store::Language::En,
-        };
-        let _ = store::STORE.save_settings(&settings).await;
+        let _ = store::STORE
+            .update_settings(|settings| {
+                settings.language = match next {
+                    Lang::ZhHk => store::Language::ZhHk,
+                    Lang::En => store::Language::En,
+                };
+            })
+            .await;
     });
 }
 

@@ -53,7 +53,7 @@ translations! {
     NoStopData => "暫時未有車站資料", "No stop data available";
     NoArrivalData => "暫時未有到站資料", "No arrival data available";
     NoScheduleData => "暫時未有班次資料", "No schedules available";
-    Arriving => "即將抵達", "Arriving";
+    Arriving => "Now", "Now";
     FullRoute => "睇完整路線", "Full route";
     CollapseRoute => "收起路線", "Collapse route";
 
@@ -166,6 +166,18 @@ translations! {
     QuickPlaceGo => "撳去", "Go";
     SetToCurrentLocation => "以當前位置設定", "Set to current location";
     SplashAnimationSetting => "開場動畫設定", "Splash animation setting";
+    SettingsTitle => "設定", "Settings";
+    SearchAnimationSetting => "搜尋展開動畫", "Search opening animation";
+    AnimationA => "動畫 A", "Animation A";
+    AnimationB => "動畫 B", "Animation B";
+    PerformanceModeSetting => "效能模式", "Performance mode";
+    PerformanceModeHint => "簡化動畫，降低地圖更新", "Simplifies animations and map updates";
+    PerformanceAuto => "自動", "Auto";
+    PerformanceOn => "開啟", "On";
+    PerformanceOff => "關閉", "Off";
+    ThermalOptimizationSetting => "發熱時優化效能", "Optimize when hot";
+    ThermalOptimizationHint => "熱壓高時自動改用低耗能效果", "Uses low-power effects when hot";
+    LanguageSetting => "語言", "Language";
     PickDestination => "選擇目的地", "Choose destination";
     Nearby => "鄰近", "Nearby";
     AimMapCentre => "對準地圖中心揀位置", "Aim the map centre at the place";
@@ -223,7 +235,7 @@ translations! {
     TramScheduled => "預定", "Sched.";
     TerminusDepartures => "總站出發", "Terminus departures";
     AllDirections => "所有方向", "All directions";
-    DepartingSoon => "即將開出", "Departing";
+    DepartingSoon => "Now", "Now";
     ServiceNotice => "服務通告", "Service update";
     DismissToday => "今日不再顯示", "Not today";
     DismissForever => "永久忽略", "Never show again";
