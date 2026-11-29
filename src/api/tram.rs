@@ -165,6 +165,15 @@ pub struct StopDirectory {
     pub westbound: Arc<Vec<String>>,
 }
 
+/// Static stop metadata bundled with the app. Nearby uses this directly so
+/// discovering whether any tram stop is close never waits on a network read.
+pub fn bundled_stops() -> Result<Arc<Vec<Stop>>, String> {
+    static STOPS: std::sync::OnceLock<Result<Arc<Vec<Stop>>, String>> = std::sync::OnceLock::new();
+    STOPS
+        .get_or_init(|| bundled_stop_directory().map(|directory| directory.stops))
+        .clone()
+}
+
 fn bundled_stop_directory() -> Result<StopDirectory, String> {
     let data: serde_json::Value = serde_json::from_str(include_str!("../../data/tram_stops.json"))
         .map_err(|error| error.to_string())?;

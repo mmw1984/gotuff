@@ -748,7 +748,9 @@ async fn trams(
     radius_m: f64,
     stop_limit: usize,
 ) -> Result<Vec<NearbyDeparture>, String> {
-    let stops = tram::stops().await?;
+    // Nearby only needs static coordinates/names; using the bundled copy keeps
+    // a slow tram metadata site from stalling the whole refresh loop.
+    let stops = tram::bundled_stops()?;
     let mut selected: Vec<_> = stops
         .iter()
         .map(|stop| (stop, haversine_distance(lat, lon, stop.lat, stop.lon)))
