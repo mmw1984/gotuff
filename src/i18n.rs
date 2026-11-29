@@ -186,6 +186,9 @@ translations! {
     ThermalLevelLight => "輕微熱壓", "Light thermal pressure";
     ThermalLevelModerate => "中度熱壓", "Moderate thermal pressure";
     ThermalLevelSevere => "嚴重熱壓", "Severe thermal pressure";
+    ThermalLevelCritical => "極端熱壓", "Critical thermal pressure";
+    ThermalLevelEmergency => "緊急熱壓", "Emergency thermal pressure";
+    ThermalLevelShutdown => "關機熱壓", "Shutdown thermal pressure";
     ThermalHeadroomLabel => "熱壓值", "Thermal headroom";
     PerformanceStatusPending => "等待裝置回報", "Waiting for device status";
     LanguageSetting => "語言", "Language";

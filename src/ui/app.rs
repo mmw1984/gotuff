@@ -7636,7 +7636,10 @@ fn performance_status_summary(lang: Lang) -> String {
         0 => text(lang, Text::ThermalLevelNone),
         1 => text(lang, Text::ThermalLevelLight),
         2 => text(lang, Text::ThermalLevelModerate),
-        _ => text(lang, Text::ThermalLevelSevere),
+        3 => text(lang, Text::ThermalLevelSevere),
+        4 => text(lang, Text::ThermalLevelCritical),
+        5 => text(lang, Text::ThermalLevelEmergency),
+        _ => text(lang, Text::ThermalLevelShutdown),
     };
     let mut summary = format!("{tier_label} · {thermal_label}");
     if let Some(headroom) = THERMAL_HEADROOM_STATE() {
