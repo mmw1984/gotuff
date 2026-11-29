@@ -4163,6 +4163,113 @@ button.favourite-card:active {
   font-size: 12.5px;
 }
 
+.settings-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  padding: 10px 0 20px;
+  overscroll-behavior: contain;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 2px;
+  border-bottom: 1px solid rgba(22, 32, 35, 0.08);
+}
+
+.settings-row:last-child {
+  border-bottom: 0;
+}
+
+.settings-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-copy strong {
+  display: block;
+  color: #1e2c2e;
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.settings-copy p {
+  margin: 3px 0 0;
+  color: #7e8d90;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.settings-segments {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(25, 42, 45, 0.07);
+}
+
+.settings-segment {
+  min-width: 42px;
+  padding: 7px 10px;
+  border-radius: 999px;
+  color: #617174;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.settings-segment.selected {
+  background: #fff;
+  color: #111c1e;
+  box-shadow: 0 1px 5px rgba(20, 34, 37, 0.14);
+}
+
+.settings-toggle {
+  position: relative;
+  flex: 0 0 auto;
+  width: 52px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(25, 42, 45, 0.18);
+  transition: background 160ms ease;
+}
+
+.settings-toggle.selected {
+  background: #16834c;
+}
+
+.settings-toggle-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(14, 22, 24, 0.24);
+  transition: transform 160ms ease;
+}
+
+.settings-toggle.selected .settings-toggle-thumb {
+  transform: translateX(20px);
+}
+
+@media (max-width: 380px) {
+  .settings-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+}
+
 .splash-screen {
   position: absolute;
   z-index: 20;
@@ -5727,6 +5834,64 @@ body.morph-closing .journey-header:not(.nav-under) {
   body.morph-closing .journey-header {
     animation: none;
   }
+}
+
+/* Low-power Android mode: the interface stays identical at rest, but drops
+   paint-heavy morphs and perpetual decorative motion. The 1ms no-motion
+   keyframes are intentional — Search clears its open/closing state from
+   animationend, so `animation: none` here would leave stale transition locks. */
+html[data-perf="low"] .route-keypad,
+html[data-perf="low"] .search-screen,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask::before,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-anchor,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip,
+html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) :is(.search-keypad-clip, .search-surface),
+html[data-perf="low"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet {
+  animation: none !important;
+}
+
+html[data-perf="low"] .search-screen.search-fresh {
+  background: #fff;
+  clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
+  animation: search-open-no-motion 1ms !important;
+}
+
+html[data-perf="low"] .search-screen.search-fresh .search-morph-pill {
+  display: none;
+}
+
+html[data-perf="low"] .search-screen.search-closing {
+  opacity: 0;
+  animation: search-close-no-motion 1ms !important;
+}
+
+html[data-perf="low"] .app-shell:has(> .search-screen.search-closing) .search-pill {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+html[data-perf="low"] .nearby-signal,
+html[data-perf="low"] .journey-wait.live::before,
+html[data-perf="low"] .nearby-skeleton span,
+html[data-perf="low"] .eta-digit,
+html[data-perf="low"] .live-bus-pulse {
+  animation: none !important;
+}
+
+html[data-perf="low"] .nearby-signal,
+html[data-perf="low"] .journey-wait.live::before {
+  opacity: 0.7;
+}
+
+html[data-perf="low"] .live-bus-pulse {
+  opacity: 0.24;
+  transform: scale(1);
+}
+
+html[data-perf="low"] .nearby-skeleton span {
+  opacity: 0.75;
 }
 
 /* ===== Amenity screens (廁所 / 水機) ===== */

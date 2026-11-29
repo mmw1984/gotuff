@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{LazyLock, Mutex};
+use std::task::{Context, Poll, Waker};
 
 use futures::{stream, FutureExt, StreamExt};
 use serde::Deserialize;
@@ -213,9 +215,13 @@ pub fn group_departures(rows: Vec<NearbyDeparture>) -> Vec<NearbyDeparture> {
         };
         match grouped.get_mut(&key) {
             Some(previous) => {
-                if row.distance_m < previous.distance_m
-                    || (row.distance_m == previous.distance_m
-                        && minute_key(row.minutes) < minute_key(previous.minutes))
+                let row_has_eta = row.minutes.is_some();
+                let previous_has_eta = previous.minutes.is_some();
+                if (row_has_eta && !previous_has_eta)
+                    || (row_has_eta == previous_has_eta
+                        && (row.distance_m < previous.distance_m
+                            || (row.distance_m == previous.distance_m
+                                && minute_key(row.minutes) < minute_key(previous.minutes))))
                 {
                     *previous = row;
                 }
@@ -300,10 +306,15 @@ async fn buses(
     }
     let results = stream::iter(selected.into_iter().map(|(stop, distance, _)| async move {
         let stop = NearbyStop::from(stop);
-        let response: DataResponse<Vec<StopEta>> = get_json(&format!(
-            "{KMB}/stop-eta/{}",
-            urlencoding::encode(&stop.stop)
-        ))
+        let _slot = eta_slot().await;
+        let response: DataResponse<Vec<StopEta>> = with_timeout(
+            "KMB ETA",
+            ETA_REQUEST_TIMEOUT,
+            get_json(&format!(
+                "{KMB}/stop-eta/{}",
+                urlencoding::encode(&stop.stop)
+            )),
+        )
         .await?;
         Ok(bus_rows(&stop, distance, response.data))
     }))
@@ -383,7 +394,13 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
     let results = stream::iter(selected.into_iter().map(|(line, station, distance)| {
         let names = &names;
         async move {
-            let schedule = mtr::schedule(&line.code, &station.code).await?;
+            let _slot = eta_slot().await;
+            let schedule = with_timeout(
+                "MTR ETA",
+                ETA_REQUEST_TIMEOUT,
+                mtr::schedule(&line.code, &station.code),
+            )
+            .await?;
             Ok(train_rows(line, station, distance, schedule, names))
         }
     }))
@@ -394,7 +411,66 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
 }
 
 const ETA_CONCURRENCY: usize = 6;
-const OPERATOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// Total live-ETA requests in flight across every operator pipeline. The six
+/// operators otherwise run at once with six jobs each — a worst-case burst of
+/// 36 concurrent HTTPS/TLS/JSON jobs, which saturates low-end Android CPUs.
+const ETA_GLOBAL_IN_FLIGHT: usize = 6;
+const ETA_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
+struct EtaSlotState {
+    in_flight: usize,
+    waiters: VecDeque<Waker>,
+}
+
+static ETA_SLOTS: LazyLock<Mutex<EtaSlotState>> = LazyLock::new(|| {
+    Mutex::new(EtaSlotState {
+        in_flight: 0,
+        waiters: VecDeque::new(),
+    })
+});
+
+struct EtaSlot;
+
+impl Drop for EtaSlot {
+    fn drop(&mut self) {
+        let Ok(mut state) = ETA_SLOTS.lock() else {
+            return;
+        };
+        state.in_flight = state.in_flight.saturating_sub(1);
+        if state.in_flight < ETA_GLOBAL_IN_FLIGHT {
+            // Cancelled waiters are harmless here: every waiter repolls and
+            // re-registers, so waking the whole small queue keeps the fair
+            // slot handoff correct even when some wakers are stale.
+            for waker in state.waiters.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+}
+
+struct EtaSlotFuture;
+
+impl std::future::Future for EtaSlotFuture {
+    type Output = EtaSlot;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = match ETA_SLOTS.lock() {
+            Ok(state) => state,
+            Err(_) => return Poll::Ready(EtaSlot),
+        };
+        if state.in_flight < ETA_GLOBAL_IN_FLIGHT {
+            state.in_flight += 1;
+            Poll::Ready(EtaSlot)
+        } else {
+            state.waiters.push_back(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+fn eta_slot() -> EtaSlotFuture {
+    EtaSlotFuture
+}
 /// Stops per operator covered by the bundled route scan and live ETA
 /// fetches. Fixed for the session so the card set never shifts mid-scroll.
 pub const NEARBY_STOP_LIMIT: usize = 8;
@@ -437,27 +513,32 @@ fn ctb_rows(
         .collect()
 }
 
+fn gmb_service_minutes(etas: &[gmb::StopEtas], service: &Service) -> Option<i64> {
+    etas.iter()
+        .find(|eta| eta.route_id == service.id && eta.route_seq == service.direction)
+        .and_then(|eta| {
+            eta.eta
+                .iter()
+                .filter_map(|eta| minutes_until(eta.eta.as_deref()))
+                .min()
+        })
+}
+
 fn gmb_rows(
     stop: &NearbyStop,
     distance_m: f64,
     services: &[Service],
     etas: Vec<gmb::StopEtas>,
 ) -> Vec<NearbyDeparture> {
-    etas.into_iter()
-        .filter_map(|eta| {
-            let service = services
-                .iter()
-                .find(|s| s.id == eta.route_id && s.direction == eta.route_seq)?;
-            let minutes = eta
-                .eta
-                .iter()
-                .filter_map(|eta| minutes_until(eta.eta.as_deref()))
-                .min();
-            Some(NearbyDeparture {
+    services
+        .iter()
+        .map(|service| {
+            let minutes = gmb_service_minutes(&etas, service);
+            NearbyDeparture {
                 kind: DepartureKind::Gmb {
                     stop_id: stop.stop.clone(),
-                    route_id: eta.route_id,
-                    route_seq: eta.route_seq,
+                    route_id: service.id.clone(),
+                    route_seq: service.direction.clone(),
                     region: service.region.clone(),
                 },
                 route: service.route.clone(),
@@ -469,7 +550,7 @@ fn gmb_rows(
                 minutes,
                 scheduled: false,
                 distance_m,
-            })
+            }
         })
         .collect()
 }
@@ -504,7 +585,14 @@ async fn minibus_departures(
         .take(8)
         .collect();
     stream::iter(missing.into_iter().map(|(region, route)| async move {
-        if let Ok(seqs) = gmb::headways(&region, &route).await {
+        let _slot = eta_slot().await;
+        if let Ok(seqs) = with_timeout(
+            "GMB headways",
+            ETA_REQUEST_TIMEOUT,
+            gmb::headways(&region, &route),
+        )
+        .await
+        {
             schedule::record_gmb_headways(&region, &route, &seqs);
         }
     }))
@@ -516,26 +604,33 @@ async fn minibus_departures(
             .into_iter()
             .map(|(stop, distance, routes)| async move {
                 let stop = NearbyStop::from(stop);
+                let etas = {
+                    let _slot = eta_slot().await;
+                    with_timeout("GMB ETA", ETA_REQUEST_TIMEOUT, gmb::stop_etas(&stop.stop)).await?
+                };
                 let services = routes
                     .iter()
-                    .map(|&id| {
+                    .filter_map(|&id| {
                         let row = &catalog::routes()[id];
-                        Service {
+                        let service = Service {
                             route: row.number().to_owned(),
                             id: row.id.clone(),
                             direction: row.direction.clone(),
                             destination: row.destination.clone(),
                             destination_en: row.destination_en.clone(),
                             region: row.region.clone(),
-                        }
+                        };
+                        // A live prediction proves the service is running even when
+                        // the timetable pack lacks this stop/variant combination.
+                        (gmb_service_minutes(&etas, &service).is_some()
+                            || !matches!(
+                                schedule::service_window(row, &stop.stop),
+                                schedule::ServiceWindow::Inactive
+                            ))
+                        .then_some(service)
                     })
                     .collect::<Vec<_>>();
-                Ok(gmb_rows(
-                    &stop,
-                    distance,
-                    &services,
-                    gmb::stop_etas(&stop.stop).await?,
-                ))
+                Ok(gmb_rows(&stop, distance, &services, etas))
             }),
     )
     .buffer_unordered(ETA_CONCURRENCY)
@@ -567,6 +662,7 @@ async fn citybus_departures(
     let results = stream::iter(jobs.map(|(stop, distance, route)| {
         let fetch = &fetch;
         async move {
+            let _slot = eta_slot().await;
             let etas = with_timeout(
                 "CTB ETA",
                 std::time::Duration::from_secs(3),
@@ -580,13 +676,6 @@ async fn citybus_departures(
     .collect()
     .await;
     combine(results)
-}
-
-async fn operator_timeout<T>(
-    name: &str,
-    future: impl std::future::Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    with_timeout(name, OPERATOR_TIMEOUT, future).await
 }
 
 async fn with_timeout<T>(
@@ -656,10 +745,11 @@ async fn light_rail(
         return Ok(Vec::new());
     }
     let results = stream::iter(selected.into_iter().map(|(station, distance)| async move {
+        let _slot = eta_slot().await;
         Ok(lrt_rows(
             station,
             distance,
-            lrt::schedule(&station.id).await?,
+            with_timeout("LRT ETA", ETA_REQUEST_TIMEOUT, lrt::schedule(&station.id)).await?,
         ))
     }))
     .buffer_unordered(ETA_CONCURRENCY)
@@ -676,7 +766,9 @@ async fn trams(
     radius_m: f64,
     stop_limit: usize,
 ) -> Result<Vec<NearbyDeparture>, String> {
-    let stops = tram::stops().await?;
+    // Nearby only needs static coordinates/names; using the bundled copy keeps
+    // a slow tram metadata site from stalling the whole refresh loop.
+    let stops = tram::bundled_stops()?;
     let mut selected: Vec<_> = stops
         .iter()
         .map(|stop| (stop, haversine_distance(lat, lon, stop.lat, stop.lon)))
@@ -707,6 +799,9 @@ async fn trams(
                     let name = stop.name_tc.clone();
                     let name_en = stop.name_en.clone();
                     async move {
+                        let _slot = eta_slot().await;
+                        // The tram client budgets its primary and fallback feeds separately;
+                        // wrapping both in one nearby deadline would starve the fallback.
                         let rows = tram::upcoming_departures(&code, *direction).await?;
                         Ok((code, *direction, name, name_en, distance, rows))
                     }
@@ -1011,9 +1106,12 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
                 )
             }
             DepartureKind::Gmb {
-                stop_id, route_seq, ..
+                stop_id,
+                route_id,
+                route_seq,
+                ..
             } => (
-                ("GMB", row.route.clone()),
+                ("GMB", route_id.clone()),
                 route_seq.clone(),
                 stop_id.clone(),
             ),
@@ -1300,12 +1398,12 @@ pub async fn nearby_departures_within(
         return Err("Invalid location or radius".into());
     }
     let operators = [
-        operator_timeout("KMB", buses(lat, lon, radius_m, stop_limit)).boxed_local(),
-        operator_timeout("MTR", trains(lat, lon, radius_m)).boxed_local(),
+        buses(lat, lon, radius_m, stop_limit).boxed_local(),
+        trains(lat, lon, radius_m).boxed_local(),
         citybus_departures(lat, lon, radius_m, stop_limit, ctb::etas).boxed_local(),
-        operator_timeout("GMB", minibus_departures(lat, lon, radius_m, stop_limit)).boxed_local(),
-        operator_timeout("LRT", light_rail(lat, lon, radius_m, stop_limit)).boxed_local(),
-        operator_timeout("TRAM", trams(lat, lon, radius_m, stop_limit)).boxed_local(),
+        minibus_departures(lat, lon, radius_m, stop_limit).boxed_local(),
+        light_rail(lat, lon, radius_m, stop_limit).boxed_local(),
+        trams(lat, lon, radius_m, stop_limit).boxed_local(),
     ];
     let mut pending = operators
         .into_iter()
@@ -1514,6 +1612,26 @@ mod tests {
         assert_eq!(minibus[0].route, "1");
         assert_eq!(minibus[0].destination, "中環(香港站公共運輸交匯處)");
         assert!(minibus[0].minutes.is_some());
+
+        let service = Service {
+            route: "15".into(),
+            id: "route-15".into(),
+            direction: "1".into(),
+            destination: "山頂".into(),
+            destination_en: "The Peak".into(),
+            region: "HKI".into(),
+        };
+        let stop = NearbyStop {
+            stop: "stop-15".into(),
+            name_tc: "中環站".into(),
+            name_en: "Central Station".into(),
+            lat: "22.282".into(),
+            lon: "114.158".into(),
+        };
+        let without_eta = gmb_rows(&stop, 0.0, &[service], vec![]);
+        assert_eq!(without_eta.len(), 1);
+        assert_eq!(without_eta[0].route, "15");
+        assert_eq!(without_eta[0].minutes, None);
         assert_eq!(minibus[1].minutes, None);
         assert!(
             matches!(&minibus[0].kind, DepartureKind::Gmb { route_id, route_seq, .. } if route_id == "2006408" && route_seq == "1")
@@ -1569,6 +1687,40 @@ mod tests {
     }
 
     #[test]
+    fn grouping_prefers_a_farther_eta_over_a_nearer_empty_row() {
+        let base = minibus_rows(10.0)[0].clone();
+        let mut nearer_empty = base.clone();
+        nearer_empty.distance_m = 10.0;
+        nearer_empty.minutes = None;
+        let mut farther_live = base;
+        farther_live.distance_m = 200.0;
+        farther_live.minutes = Some(4);
+        let grouped = group_departures(vec![nearer_empty, farther_live]);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].distance_m, 200.0);
+        assert_eq!(grouped[0].minutes, Some(4));
+    }
+
+    #[test]
+    fn keeps_minibus_variants_as_separate_nearby_rows() {
+        let direct = minibus_rows(100.0)
+            .into_iter()
+            .find(
+                |row| matches!(&row.kind, DepartureKind::Gmb { route_seq, .. } if route_seq == "1"),
+            )
+            .unwrap();
+        let mut variant = direct.clone();
+        variant.destination = "經華富".into();
+        if let DepartureKind::Gmb { route_id, .. } = &mut variant.kind {
+            *route_id = "variant-via-wah-fu".into();
+        }
+        let rows = into_rows(vec![direct, variant]);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.pages.len() == 1));
+        assert!(rows.iter().any(|row| row.pages[0].destination == "經華富"));
+    }
+
+    #[test]
     fn groups_new_operators_at_nearest_stop_without_merging_directions_or_variants() {
         let mut input = citybus_rows(200.0);
         input.extend(minibus_rows(200.0));
@@ -1591,8 +1743,8 @@ mod tests {
         input.push(other_platform);
         let grouped = group_departures(input);
         assert_eq!(grouped.len(), 8);
-        assert_eq!(grouped.iter().filter(|r| r.distance_m == 10.0).count(), 7);
-        assert!(grouped[..7].iter().all(|r| r.minutes.is_none()));
+        assert_eq!(grouped.iter().filter(|r| r.distance_m == 10.0).count(), 2);
+        assert!(grouped.iter().any(|r| r.minutes.is_some()));
         let mut mixed = rows(10.0);
         mixed.extend(citybus_rows(10.0));
         mixed.extend(minibus_rows(10.0));
@@ -1698,10 +1850,10 @@ mod tests {
         input.push(variant);
         let grouped = group_departures(input);
         assert_eq!(grouped.len(), 3);
-        assert_eq!(grouped[0].distance_m, 100.0);
-        assert_eq!(grouped[0].minutes, None);
+        assert_eq!(grouped[0].distance_m, 200.0);
+        assert!(grouped[0].minutes.is_some());
         assert!(
-            matches!(&grouped[0].kind, DepartureKind::Kmb { stop_id, .. } if stop_id == "nearest")
+            matches!(&grouped[0].kind, DepartureKind::Kmb { stop_id, .. } if stop_id != "nearest")
         );
         assert!(group_departures(Vec::new()).is_empty());
     }

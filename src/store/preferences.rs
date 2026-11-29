@@ -23,6 +23,23 @@ pub enum Language {
     En,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchAnimation {
+    #[default]
+    A,
+    B,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransportFilter {
@@ -57,6 +74,10 @@ pub struct Settings {
     pub map_style: String,
     /// True once the onboarding flow has been completed or skipped.
     pub onboarded: bool,
+    pub search_animation: SearchAnimation,
+    pub performance_mode: PerformanceMode,
+    /// Include Android thermal pressure in the automatic performance decision.
+    pub thermal_optimization: bool,
     /// Saved 屋企 quick-jump location.
     pub home: Option<QuickPlace>,
     /// Saved 公司 quick-jump location.
@@ -71,6 +92,9 @@ impl Default for Settings {
             haptics: true,
             map_style: "transit".to_owned(),
             onboarded: false,
+            search_animation: SearchAnimation::A,
+            performance_mode: PerformanceMode::Auto,
+            thermal_optimization: true,
             home: None,
             work: None,
         }
@@ -113,6 +137,19 @@ impl<B: StorageBackend> Store<B> {
 
     pub async fn save_settings(&self, settings: &Settings) -> Result<(), String> {
         self.write_json(SETTINGS_KEY, settings).await
+    }
+
+    /// Serializes read-modify-write settings changes so rapid taps cannot
+    /// overwrite one another.
+    pub async fn update_settings(
+        &self,
+        update: impl FnOnce(&mut Settings),
+    ) -> Result<Settings, String> {
+        let _guard = self.updates.lock().await;
+        let mut settings = self.read_json(SETTINGS_KEY).await?;
+        update(&mut settings);
+        self.write_json(SETTINGS_KEY, &settings).await?;
+        Ok(settings)
     }
 
     async fn read_json<T: DeserializeOwned + Default>(&self, key: &str) -> Result<T, String> {

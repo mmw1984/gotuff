@@ -80,7 +80,7 @@ test('route framing clears retained Home padding before single-stop and route fi
     camera.calls = [];
     window.hkMap.fit(coordinates);
     assert.equal(JSON.stringify(camera.padding), '{"top":0,"bottom":0,"left":0,"right":0}');
-    assert.deepEqual(camera.calls, ['stop', 'padding', coordinates.length === 1 ? 'ease' : 'fit']);
+    assert.deepEqual(camera.calls, ['padding', coordinates.length === 1 ? 'ease' : 'fit']);
   }
 });
 

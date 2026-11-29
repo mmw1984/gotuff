@@ -165,6 +165,15 @@ pub struct StopDirectory {
     pub westbound: Arc<Vec<String>>,
 }
 
+/// Static stop metadata bundled with the app. Nearby uses this directly so
+/// discovering whether any tram stop is close never waits on a network read.
+pub fn bundled_stops() -> Result<Arc<Vec<Stop>>, String> {
+    static STOPS: std::sync::OnceLock<Result<Arc<Vec<Stop>>, String>> = std::sync::OnceLock::new();
+    STOPS
+        .get_or_init(|| bundled_stop_directory().map(|directory| directory.stops))
+        .clone()
+}
+
 fn bundled_stop_directory() -> Result<StopDirectory, String> {
     let data: serde_json::Value = serde_json::from_str(include_str!("../../data/tram_stops.json"))
         .map_err(|error| error.to_string())?;
@@ -505,7 +514,7 @@ async fn mobile_departures(
         ))
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::ACCEPT_LANGUAGE, "en")
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(3))
         .send()
         .await
         .map_err(|error| format!("電車 ETA 連線失敗：{error}"))?;
@@ -615,15 +624,50 @@ fn parse_mobile_departures(text: &str) -> Result<Vec<Departure>, MobileError> {
         .collect()
 }
 
+async fn with_deadline<T>(
+    duration: Duration,
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    use futures::future::{select, Either};
+    let timeout = futures_timer::Delay::new(duration);
+    futures::pin_mut!(future, timeout);
+    match select(future, timeout).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err("電車舊版 ETA 請求逾時".to_owned()),
+    }
+}
+
 async fn legacy_departures(stop_code: &str) -> Result<Vec<Departure>, String> {
-    let xml = super::get_text(
-        &format!(
+    // Keep the fallback budget independent from the mobile feed's three
+    // seconds. This logical deadline also applies on wasm, where reqwest's
+    // client timeout knob is not honoured by the browser fetch backend.
+    with_deadline(Duration::from_secs(3), legacy_departures_request(stop_code)).await
+}
+
+async fn legacy_departures_request(stop_code: &str) -> Result<Vec<Departure>, String> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        super::client_builder(Duration::from_secs(2), Duration::from_secs(3))
+            .build()
+            .expect("tram legacy client")
+    });
+    let xml = CLIENT
+        .get(format!(
             "{SITE}nextTram/geteat.php?stop_code={}",
             urlencoding::encode(stop_code)
-        ),
-        SITE,
-    )
-    .await?;
+        ))
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (compatible; HKTransit/0.1)",
+        )
+        .header(reqwest::header::REFERER, SITE)
+        .send()
+        .await
+        .map_err(|error| format!("網絡連線失敗：{error}"))?
+        .error_for_status()
+        .map_err(|error| format!("服務暫時未能使用：{error}"))?
+        .text()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))?;
     parse_departures(&xml)
 }
 

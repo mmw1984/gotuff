@@ -64,6 +64,10 @@ static LIVE_SOURCE: GlobalSignal<LiveSource> = Signal::global(|| LiveSource::Whe
 /// other channel entirely.
 static LIVE_PREF: GlobalSignal<Option<LiveSource>> = Signal::global(|| None);
 
+/// False while Android reports the activity stopped. Polling loops read this
+/// so moving the app to the background does not keep ETA/network work warm.
+static APP_FOREGROUND: GlobalSignal<bool> = Signal::global(|| true);
+
 /// Locate-recenter window: while the deadline is live, every *fresh* device
 /// fix also flies the camera onto it (plain fixes only move the user dot so
 /// late updates never yank the map while browsing). Armed at app start and
@@ -134,6 +138,7 @@ enum Screen {
         station: String,
     },
     Favourites,
+    Settings,
     Toilets,
     Water,
     /// The amenity a list row tapped into — rendered like a route detail.
@@ -890,20 +895,52 @@ pub fn App() -> Element {
     let home_modes = use_signal(|| None::<HomeMode>);
     let bus_routes = use_signal(bundled_bus_routes);
     let mut search_routes = use_signal(api::search::bundled_index);
+    // The bundled index already drives Search. Refresh the multi-megabyte
+    // online catalog at most once a day, after startup has settled and only
+    // while Home is idle in the foreground — never as a side effect of the
+    // user opening Search.
     use_future(move || async move {
+        Delay::new(Duration::from_secs(12)).await;
+        while !APP_FOREGROUND() || !matches!(*screen.peek(), Screen::Home) {
+            Delay::new(Duration::from_secs(2)).await;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if matches!(
+            store::STORE
+                .cache_get::<bool>("search-index-refresh", 1, now_ms)
+                .await,
+            Ok(Some(true))
+        ) {
+            return;
+        }
         if let Ok(index) = api::search::route_index().await {
             search_routes.set(index);
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let _ = store::STORE
+                .cache_put(
+                    "search-index-refresh",
+                    1,
+                    &true,
+                    Duration::from_secs(86_400),
+                    now_ms,
+                )
+                .await;
         }
     });
     // Timetable pack update channel: restore a downloaded pack before the
-    // graph warms so its first resolution sees it, then fetch the manifest —
-    // anything newer is stored for the next launch.
+    // graph warms so its first resolution sees it. The expensive journey
+    // graph build and network update check wait until startup has settled —
+    // they are not needed to paint Home.
     use_future(move || async move {
         api::journey::restore_pack_update().await;
+        Delay::new(Duration::from_secs(4)).await;
         api::journey::warm();
         api::journey::check_pack_update().await;
     });
     let mut language = use_signal(Lang::default);
+    let mut search_animation = use_signal(store::SearchAnimation::default);
+    let mut performance_mode = use_signal(store::PerformanceMode::default);
+    let mut thermal_optimization = use_signal(|| true);
     let mut onboarded = use_signal(|| None::<bool>);
     let mut quick_places = use_signal(|| (None::<store::QuickPlace>, None::<store::QuickPlace>));
     let mut quick_places_open = use_signal(|| false);
@@ -1030,6 +1067,9 @@ pub fn App() -> Element {
         let settings = store::STORE.load_settings().await.unwrap_or_default();
         onboarded.set(Some(settings.onboarded));
         quick_places.set((settings.home, settings.work));
+        search_animation.set(settings.search_animation);
+        performance_mode.set(settings.performance_mode);
+        thermal_optimization.set(settings.thermal_optimization);
         language.set(match settings.language {
             store::Language::ZhHk => Lang::ZhHk,
             store::Language::En => Lang::En,
@@ -1095,7 +1135,7 @@ pub fn App() -> Element {
     });
 
     use_effect(move || {
-        let home_visible = screen() == Screen::Home;
+        let home_visible = screen() == Screen::Home && APP_FOREGROUND();
         let (lat, lon) = device_location();
         let _retry = nearby_retry();
         // The card set stays fixed for the session — like Wheels, where
@@ -1451,11 +1491,97 @@ pub fn App() -> Element {
         }
     });
 
+    use_effect(move || {
+        let animation = match search_animation() {
+            store::SearchAnimation::A => "a",
+            store::SearchAnimation::B => "b",
+        };
+        let performance = match performance_mode() {
+            store::PerformanceMode::Auto => "auto",
+            store::PerformanceMode::On => "on",
+            store::PerformanceMode::Off => "off",
+        };
+        let thermal_enabled = if thermal_optimization() {
+            "true"
+        } else {
+            "false"
+        };
+        let script = r#"
+                window.__hkPerfConfig = {
+                    searchAnim: '__ANIMATION__',
+                    performanceMode: '__PERFORMANCE__',
+                    thermalOptimization: __THERMAL_ENABLED__
+                };
+                document.documentElement.dataset.searchAnim = window.__hkPerfConfig.searchAnim;
+                localStorage.setItem('hk-search-anim', window.__hkPerfConfig.searchAnim);
+                if (!window.__hkUpdatePerfMode) {
+                    window.__hkUpdatePerfMode = () => {
+                        const config = window.__hkPerfConfig || {};
+                        const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
+                        const memory = nativeMemory || navigator.deviceMemory || 8;
+                        const cores = navigator.hardwareConcurrency || 8;
+                        const saveData = navigator.connection?.saveData === true;
+                        const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
+                        const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? -1);
+                        const headroomAvailable = Number.isFinite(rawHeadroom) && rawHeadroom >= 0;
+                        // Android's headroom is the thermal envelope in use: 1.0
+                        // is severe throttling, so high values mean heat pressure.
+                        // Moderate thermal status (2+) means the OS is already
+                        // restricting performance; 0.8 catches the approach to severe.
+                        const thermallyThrottled = config.thermalOptimization !== false &&
+                            (thermal >= 2 || (headroomAvailable && rawHeadroom >= 0.8));
+                        const automaticLow =
+                            memory <= 6 || cores <= 4 || saveData || thermallyThrottled;
+                        document.documentElement.dataset.thermal = String(thermal);
+                        document.documentElement.dataset.perf =
+                            config.performanceMode === 'on' ||
+                            (config.performanceMode !== 'off' && automaticLow)
+                                ? 'low'
+                                : 'high';
+                    };
+                    window.addEventListener('hk-thermal-status', window.__hkUpdatePerfMode);
+                    // Headroom can drift without crossing a whole status level. The
+                    // fallback poll is deliberately infrequent and skips hidden pages;
+                    // immediate changes still arrive through hk-thermal-status.
+                    setInterval(() => {
+                        if (document.visibilityState !== 'hidden') window.__hkUpdatePerfMode();
+                    }, 30000);
+                }
+                window.__hkUpdatePerfMode();
+            "#
+        .replace("__ANIMATION__", animation)
+        .replace("__PERFORMANCE__", performance)
+        .replace("__THERMAL_ENABLED__", thermal_enabled);
+        document::eval(&script);
+    });
+
+    // Sheet gestures install document-level listeners; keep them outside the
+    // settings-driven effect so changing a preference cannot duplicate them.
     use_effect(|| {
-        document::eval(
-            "document.documentElement.dataset.searchAnim = localStorage.getItem('hk-search-anim') || 'a';",
-        );
         document::eval(include_str!("../../assets/sheet-drag.js"));
+    });
+
+    use_future(move || async move {
+        let mut evaluation = document::eval(
+            r#"
+                const sendVisibility = (foreground) => dioxus.send({
+                    id: foreground ? "1" : "0",
+                    kind: "app-visibility"
+                });
+                window.addEventListener("hk-app-visibility", (event) => {
+                    sendVisibility(event.detail?.foreground !== false);
+                });
+                document.addEventListener("visibilitychange", () => {
+                    sendVisibility(document.visibilityState !== "hidden");
+                });
+                await new Promise(() => {});
+            "#,
+        );
+        while let Ok(event) = evaluation.recv::<MapEvent>().await {
+            if event.kind == "app-visibility" {
+                *APP_FOREGROUND.write() = event.id != "0";
+            }
+        }
     });
 
     // Entering the picker seeds the reticle with the current centre rather
@@ -1825,17 +1951,18 @@ pub fn App() -> Element {
             .rev()
             .nth(1)
             .cloned()
-            .filter(|prev| matches!(prev, Screen::Home | Screen::Favourites))
+            .filter(|prev| matches!(prev, Screen::Home | Screen::Favourites | Screen::Settings))
     } else {
         None
     };
     let displayed = under_search.unwrap_or_else(|| current_screen.clone());
     let favourites_open = matches!(displayed, Screen::Favourites);
+    let settings_open = matches!(displayed, Screen::Settings);
     // Station sheets float over Home the way Favourites does — the home
     // content stays mounted underneath instead of popping out and back.
     let is_home = matches!(
         displayed,
-        Screen::Home | Screen::Favourites | Screen::MtrStation { .. }
+        Screen::Home | Screen::Favourites | Screen::Settings | Screen::MtrStation { .. }
     );
     // A push leaving a Home-family screen keeps the overlay mounted under
     // the morphing page so the clip visibly grows out of the tapped element
@@ -1876,7 +2003,10 @@ pub fn App() -> Element {
     // and radius (half the pill height — fully rounded ends) are re-measured
     // on resize so rotation keeps the landing shape exact.
     use_effect(move || {
-        if matches!(screen(), Screen::Home | Screen::Favourites) {
+        if matches!(
+            screen(),
+            Screen::Home | Screen::Favourites | Screen::Settings
+        ) {
             document::eval(
                 r#"const measurePill = () => {
     const p = document.querySelector('.search-pill');
@@ -2002,6 +2132,7 @@ if (window.__hkMeasurePill !== measurePill) {
             match overlay_screen {
                 Screen::Home
                 | Screen::Favourites
+                | Screen::Settings
                 | Screen::MtrStation { .. } => {
                     let enabled_modes = home_modes();
                     let departures = nearby_departures.read().clone();
@@ -2011,6 +2142,7 @@ if (window.__hkMeasurePill !== measurePill) {
                             class: if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
                             "inert": (home_under
                                 || favourites_open
+                                || settings_open
                                 || search_mode.is_some()
                                 || matches!(displayed, Screen::MtrStation { .. }))
                             .then_some(""),
@@ -2219,34 +2351,10 @@ if (window.__hkMeasurePill !== measurePill) {
                                     }
                                     button {
                                         class: "round-action home-add",
-                                        aria_label: "{text(language(), Text::SplashAnimationSetting)}",
+                                        aria_label: "{text(language(), Text::SettingsTitle)}",
                                         onclick: move |_| {
                                             haptic(Haptic::Light);
-                                            let splash_script = r#"const cur = localStorage.getItem('hk-search-anim') || 'a';
-const next = cur === 'a' ? 'b' : 'a';
-localStorage.setItem('hk-search-anim', next);
-document.documentElement.dataset.searchAnim = next;
-let t = document.getElementById('anim-toast');
-if (!t) {
-  t = document.createElement('div');
-  t.id = 'anim-toast';
-  t.className = 'anim-toast';
-  t.setAttribute('role', 'status');
-  t.setAttribute('aria-live', 'polite');
-  document.body.appendChild(t);
-}
-t.textContent = '{splash_label} ' + next.toUpperCase();
-const gear = document.querySelector('.home-add');
-if (gear) gear.setAttribute('aria-label', '{splash_aria} ' + next.toUpperCase());
-t.classList.remove('anim-toast-show');
-void t.offsetWidth;
-t.classList.add('anim-toast-show');"#;
-                                            let splash_label = text(language(), Text::SplashAnimationSetting);
-                                            document::eval(
-                                                &splash_script
-                                                    .replace("{splash_label}", splash_label)
-                                                    .replace("{splash_aria}", splash_label),
-                                            );
+                                            push_navigation(screen, navigation_stack, Screen::Settings);
                                         },
                                         AssetMaskIcon { src: asset!("/assets/icons/settings.svg").to_string() }
                                     }
@@ -2272,6 +2380,15 @@ t.classList.add('anim-toast-show');"#;
                                         item,
                                     );
                                 },
+                            }
+                        }
+                        if settings_open {
+                            SettingsSheet {
+                                language,
+                                search_animation,
+                                performance_mode,
+                                thermal_optimization,
+                                on_close: move |_| request_navigation_back(),
                             }
                         }
                     }
@@ -2305,6 +2422,7 @@ t.classList.add('anim-toast-show');"#;
             match displayed {
                 Screen::Home
                 | Screen::Favourites
+                | Screen::Settings
                 | Screen::MtrStation { .. } => rsx! {},
                 Screen::Toilets | Screen::Water => rsx! {},
                 Screen::AmenitySpot(spot) => rsx! {
@@ -2601,6 +2719,12 @@ t.classList.add('anim-toast-show');"#;
     }
 }
 
+fn persist_settings_update(update: impl FnOnce(&mut store::Settings) + 'static) {
+    spawn(async move {
+        let _ = store::STORE.update_settings(update).await;
+    });
+}
+
 fn dismiss_splash(mut show_splash: Signal<bool>, mut splash_fading: Signal<bool>) {
     if !show_splash() || splash_fading() {
         return;
@@ -2632,7 +2756,7 @@ fn area_label(lang: Lang, name_tc: &str, name_en: &str) -> String {
 fn is_home_family(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Home | Screen::Favourites | Screen::MtrStation { .. }
+        Screen::Home | Screen::Favourites | Screen::Settings | Screen::MtrStation { .. }
     )
 }
 
@@ -2831,7 +2955,12 @@ fn handle_navigation_back(
     };
     // Arm the closing morph *before* the screen flips so the SearchScreen
     // instance survives the same render and shrinks instead of unmounting.
-    if leaving_search && matches!(peek_next, Screen::Home | Screen::Favourites) {
+    if leaving_search
+        && matches!(
+            peek_next,
+            Screen::Home | Screen::Favourites | Screen::Settings
+        )
+    {
         *SEARCH_CLOSING.write() = true;
     }
     // Seamless exit: mark the leaving page while it is still mounted, then
@@ -2847,7 +2976,7 @@ fn handle_navigation_back(
             }
             Screen::WalkNavigation(_) => Some((".walk-nav", "data-closing")),
             Screen::PickDestination => Some((".destination-picker", "data-closing")),
-            Screen::MtrStation { .. } | Screen::Favourites => {
+            Screen::MtrStation { .. } | Screen::Favourites | Screen::Settings => {
                 Some((".sheet-backdrop", "data-closing"))
             }
             Screen::Toilets | Screen::Water => Some((".amenity-screen", "data-closing")),
@@ -2948,7 +3077,10 @@ window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();
 document.body.classList.add("nav-return");
 setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 );
-                if matches!(final_next, Screen::Home | Screen::Favourites) {
+                if matches!(
+                    final_next,
+                    Screen::Home | Screen::Favourites | Screen::Settings
+                ) {
                     document::eval("window.dispatchEvent(new Event('hk-spring-back'));");
                 }
                 if (leaving_route && !matches!(final_next, Screen::Route(_)))
@@ -3025,12 +3157,18 @@ fn nearby_for_modes(
         .collect()
 }
 
-/// Drop direction pages without an ETA (neither live nor scheduled) and
-/// hide cards whose pages all went — an empty "—" slot carries no
-/// information, and a row reappears as soon as a prediction lands.
+/// Drop direction pages without an ETA (neither live nor scheduled), except
+/// green-minibus rows: their static stop coverage is useful even when the feed
+/// has no prediction, so those rows remain visible with a dash.
 fn keep_eta_rows(rows: &mut Vec<api::nearby::NearbyRow>) {
     for row in rows.iter_mut() {
-        row.pages.retain(|page| page.minutes.is_some());
+        row.pages.retain(|page| {
+            page.minutes.is_some()
+                || page
+                    .kinds
+                    .iter()
+                    .any(|kind| matches!(kind, api::nearby::DepartureKind::Gmb { .. }))
+        });
     }
     rows.retain(|row| !row.pages.is_empty());
 }
@@ -4805,6 +4943,7 @@ fn RouteDetail(
     on_close: EventHandler<()>,
     on_swap: EventHandler<RouteSelection>,
 ) -> Element {
+    let app_foreground = APP_FOREGROUND();
     let mut route_stops = use_signal(|| None::<Result<Vec<RouteStop>, String>>);
     let mut eta_rows = use_signal(|| None::<Result<Vec<EtaDisplay>, ()>>);
     let mut retry_eta = use_signal(|| None::<oneshot::Sender<()>>);
@@ -5212,9 +5351,14 @@ fn RouteDetail(
         route_for_live_buses,
         route_stops,
         projected_map_stops,
+        app_foreground,
     )| {
         if let Some(previous) = eta_live_task.write().take() {
             previous.cancel();
+        }
+        if !app_foreground {
+            map::set_live_buses("", "", &[], &[], &[], "");
+            return;
         }
         let mut stops = projected_map_stops();
         let selection = route_for_live_buses;
@@ -5390,11 +5534,15 @@ fn RouteDetail(
     }));
 
     let route_for_refresh = route.clone();
-    use_effect(use_reactive!(|(route_for_refresh,)| {
+    use_effect(use_reactive!(|(route_for_refresh, app_foreground)| {
         let loaded_stops = route_stops();
         let selected_id = selected_stop();
         if let Some(previous) = refresh_task.write().take() {
             previous.cancel();
+        }
+        if !app_foreground {
+            retry_eta.set(None);
+            return;
         }
         retry_eta.set(None);
         map::select_stop(selected_id.as_deref());
@@ -6654,12 +6802,8 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
     }
 }
 
-fn tram_route_eta_label(departure: &tram::Departure, lang: Lang) -> String {
-    if departure.minutes_until <= 0 && departure.estimated_dep_time.is_some() {
-        text(lang, Text::DepartingSoon).to_owned()
-    } else {
-        format_route_minutes(departure.minutes_until)
-    }
+fn tram_route_eta_label(departure: &tram::Departure, _lang: Lang) -> String {
+    format_route_minutes(departure.minutes_until)
 }
 
 async fn fetch_route_etas(
@@ -6877,15 +7021,14 @@ async fn fetch_route_etas(
     }
 }
 
-/// Big ETA number cell: long word labels like 即將開出 get the smaller .text
-/// variant so they stay on one line inside the narrow cell.
+/// Big ETA number cell: any unexpected long word label gets the smaller .text
+/// variant so it stays on one line inside the narrow cell.
 fn eta_num_class(label: &str, live: bool) -> String {
     let mut class = String::from("wrc-eta-num");
     if live {
         class.push_str(" live");
     }
-    // "Now" is the primary zero-minute state and keeps the big numeric size;
-    // longer word labels (Departing/即將開出) use the compact text variant.
+    // "Now" is the primary zero-minute state and keeps the big numeric size.
     let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
     if is_word && label != "Now" {
         class.push_str(" text");
@@ -7318,6 +7461,149 @@ struct FavouriteDrag {
     row_height: f64,
     from: usize,
     current: usize,
+}
+
+#[component]
+fn SettingsSheet(
+    mut language: Signal<Lang>,
+    mut search_animation: Signal<store::SearchAnimation>,
+    mut performance_mode: Signal<store::PerformanceMode>,
+    mut thermal_optimization: Signal<bool>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let lang = language();
+    rsx! {
+        div { class: "sheet-backdrop favourites-backdrop settings-backdrop",
+            section {
+                class: "favourites-sheet settings-sheet",
+                role: "dialog",
+                aria_modal: true,
+                aria_label: text(lang, Text::SettingsTitle),
+                "data-draggable-sheet": "settings",
+                div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
+                header { class: "favourites-header", "data-sheet-grip": "",
+                    div { class: "favourites-header-side" }
+                    h2 { "{text(lang, Text::SettingsTitle)}" }
+                    div { class: "favourites-header-side end",
+                        button {
+                            class: "sheet-icon close favourites-close",
+                            "data-sheet-action": "",
+                            aria_label: text(lang, Text::Close),
+                            onclick: move |_| on_close.call(()),
+                            CloseIcon {}
+                        }
+                    }
+                }
+                div { class: "settings-list",
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::SearchAnimationSetting)}" }
+                        }
+                        div { class: "settings-segments",
+                            button {
+                                class: if search_animation() == store::SearchAnimation::A { "settings-segment selected" } else { "settings-segment" },
+                                onclick: move |_| {
+                                    haptic(Haptic::Light);
+                                    search_animation.set(store::SearchAnimation::A);
+                                    persist_settings_update(|settings| {
+                                        settings.search_animation = store::SearchAnimation::A;
+                                    });
+                                },
+                                "{text(lang, Text::AnimationA)}"
+                            }
+                            button {
+                                class: if search_animation() == store::SearchAnimation::B { "settings-segment selected" } else { "settings-segment" },
+                                onclick: move |_| {
+                                    haptic(Haptic::Light);
+                                    search_animation.set(store::SearchAnimation::B);
+                                    persist_settings_update(|settings| {
+                                        settings.search_animation = store::SearchAnimation::B;
+                                    });
+                                },
+                                "{text(lang, Text::AnimationB)}"
+                            }
+                        }
+                    }
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::PerformanceModeSetting)}" }
+                            p { "{text(lang, Text::PerformanceModeHint)}" }
+                        }
+                        div { class: "settings-segments",
+                            for (mode, label) in [
+                                (store::PerformanceMode::Auto, text(lang, Text::PerformanceAuto)),
+                                (store::PerformanceMode::On, text(lang, Text::PerformanceOn)),
+                                (store::PerformanceMode::Off, text(lang, Text::PerformanceOff)),
+                            ] {
+                                button {
+                                    key: "{label}",
+                                    class: if performance_mode() == mode { "settings-segment selected" } else { "settings-segment" },
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        performance_mode.set(mode);
+                                        persist_settings_update(move |settings| {
+                                            settings.performance_mode = mode;
+                                        });
+                                    },
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::ThermalOptimizationSetting)}" }
+                            p { "{text(lang, Text::ThermalOptimizationHint)}" }
+                        }
+                        button {
+                            class: if thermal_optimization() { "settings-toggle selected" } else { "settings-toggle" },
+                            role: "switch",
+                            aria_label: text(lang, Text::ThermalOptimizationSetting),
+                            aria_checked: thermal_optimization(),
+                            onclick: move |_| {
+                                haptic(Haptic::Light);
+                                let next = !thermal_optimization();
+                                thermal_optimization.set(next);
+                                persist_settings_update(move |settings| {
+                                    settings.thermal_optimization = next;
+                                });
+                            },
+                            span { class: "settings-toggle-thumb" }
+                        }
+                    }
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::LanguageSetting)}" }
+                        }
+                        div { class: "settings-segments",
+                            button {
+                                class: if lang == Lang::ZhHk { "settings-segment selected" } else { "settings-segment" },
+                                onclick: move |_| {
+                                    haptic(Haptic::Light);
+                                    language.set(Lang::ZhHk);
+                                    persist_settings_update(|settings| {
+                                        settings.language = store::Language::ZhHk;
+                                    });
+                                },
+                                "中文"
+                            }
+                            button {
+                                class: if lang == Lang::En { "settings-segment selected" } else { "settings-segment" },
+                                onclick: move |_| {
+                                    haptic(Haptic::Light);
+                                    language.set(Lang::En);
+                                    persist_settings_update(|settings| {
+                                        settings.language = store::Language::En;
+                                    });
+                                },
+                                "English"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -9553,7 +9839,7 @@ mod tests {
     }
 
     #[test]
-    fn tram_arrivals_use_now_unless_they_are_terminus_departures() {
+    fn tram_arrivals_and_terminus_departures_use_now() {
         let departure = crate::api::tram::Departure {
             destination_code: "SKT".into(),
             destination_en: "Shau Kei Wan".into(),
@@ -9572,10 +9858,7 @@ mod tests {
             estimated_dep_time: Some("2026-11-26T22:00:00+08:00".into()),
             ..departure
         };
-        assert_eq!(
-            tram_route_eta_label(&departing, super::Lang::ZhHk),
-            "即將開出"
-        );
+        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "Now");
     }
 
     #[test]
