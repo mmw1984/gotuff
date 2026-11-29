@@ -7,6 +7,7 @@ const map = readFileSync(`${__dirname}/map.js`, 'utf8');
 const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
 const nearby = readFileSync(`${__dirname}/../src/api/nearby.rs`, 'utf8');
 const bridge = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/main/HkNativeBridge.kt`, 'utf8');
+const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'utf8');
 
 test('low-power mode removes perpetual decorative animation without breaking search animationend state', () => {
   assert.match(css, /html\[data-perf="low"\] \.nearby-signal,/);
@@ -21,6 +22,18 @@ test('live tracker sockets and interpolation suspend in the background', () => {
   assert.match(map, /function resumeLiveBuses\(\)/);
   assert.match(map, /if \(liveSuspended \|\| !liveConfig/);
   assert.match(map, /frameNow - liveAnimationFrameTime < 33/);
+  assert.match(map, /document\.documentElement\?\.dataset\?\.perf/);
+});
+
+test('settings persist animation, performance and thermal preferences', () => {
+  assert.match(preferences, /pub search_animation: SearchAnimation/);
+  assert.match(preferences, /pub performance_mode: PerformanceMode/);
+  assert.match(preferences, /pub thermal_optimization: bool/);
+  assert.match(app, /Screen::Settings/);
+  assert.match(app, /fn SettingsSheet/);
+  assert.match(app, /window\.__hkPerfConfig/);
+  assert.match(app, /config\.performanceMode === 'on'/);
+  assert.match(app, /config\.thermalOptimization !== false/);
 });
 
 test('webview inspection is debug-only and Android reports foreground transitions', () => {

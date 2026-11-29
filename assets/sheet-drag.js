@@ -578,7 +578,8 @@
         const action = sheet.querySelector("[data-sheet-action]");
         if (!action) return;
 
-        const favourites = sheet.dataset.draggableSheet === "favourites";
+        const favourites = sheet.dataset.draggableSheet === "favourites" ||
+            sheet.dataset.draggableSheet === "settings";
         const search = sheet.dataset.draggableSheet === "search";
         // The search sheet only drags back into the home card in variant B.
         if (search && document.documentElement.dataset.searchAnim !== "b") return;

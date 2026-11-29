@@ -259,7 +259,7 @@ pub fn minutes_until(eta: Option<&str>) -> Option<i64> {
 
 pub fn minutes_label(minutes: Option<i64>) -> String {
     match minutes {
-        Some(0) => "即將到達".to_owned(),
+        Some(..=0) => "Now".to_owned(),
         Some(minutes) => format!("{minutes} 分鐘"),
         None => "暫時未有資料".to_owned(),
     }
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn formats_minute_labels() {
-        assert_eq!(minutes_label(Some(0)), "即將到達");
+        assert_eq!(minutes_label(Some(0)), "Now");
         assert_eq!(minutes_label(Some(8)), "8 分鐘");
         assert_eq!(minutes_label(None), "暫時未有資料");
     }

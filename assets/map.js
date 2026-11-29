@@ -107,6 +107,10 @@
     // Keep the JNI bridge out of the per-frame path, but refresh the decision
     // occasionally because thermal throttling comes and goes while the app runs.
     const now = Date.now();
+    const appMode = document.documentElement?.dataset?.perf;
+    if (appMode === "low" || appMode === "high") {
+      return appMode === "low";
+    }
     if (lowPowerModeCache !== null && now - lowPowerModeCheckedAt < 5000) {
       return lowPowerModeCache;
     }

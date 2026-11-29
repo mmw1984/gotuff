@@ -515,21 +515,23 @@ fn gmb_rows(
     services: &[Service],
     etas: Vec<gmb::StopEtas>,
 ) -> Vec<NearbyDeparture> {
-    etas.into_iter()
-        .filter_map(|eta| {
-            let service = services
+    services
+        .iter()
+        .map(|service| {
+            let minutes = etas
                 .iter()
-                .find(|s| s.id == eta.route_id && s.direction == eta.route_seq)?;
-            let minutes = eta
-                .eta
-                .iter()
-                .filter_map(|eta| minutes_until(eta.eta.as_deref()))
-                .min();
-            Some(NearbyDeparture {
+                .find(|eta| eta.route_id == service.id && eta.route_seq == service.direction)
+                .and_then(|eta| {
+                    eta.eta
+                        .iter()
+                        .filter_map(|eta| minutes_until(eta.eta.as_deref()))
+                        .min()
+                });
+            NearbyDeparture {
                 kind: DepartureKind::Gmb {
                     stop_id: stop.stop.clone(),
-                    route_id: eta.route_id,
-                    route_seq: eta.route_seq,
+                    route_id: service.id.clone(),
+                    route_seq: service.direction.clone(),
                     region: service.region.clone(),
                 },
                 route: service.route.clone(),
@@ -541,7 +543,7 @@ fn gmb_rows(
                 minutes,
                 scheduled: false,
                 distance_m,
-            })
+            }
         })
         .collect()
 }
@@ -1591,6 +1593,26 @@ mod tests {
         assert_eq!(minibus[0].route, "1");
         assert_eq!(minibus[0].destination, "中環(香港站公共運輸交匯處)");
         assert!(minibus[0].minutes.is_some());
+
+        let service = Service {
+            route: "15".into(),
+            id: "route-15".into(),
+            direction: "1".into(),
+            destination: "山頂".into(),
+            destination_en: "The Peak".into(),
+            region: "HKI".into(),
+        };
+        let stop = NearbyStop {
+            stop: "stop-15".into(),
+            name_tc: "中環站".into(),
+            name_en: "Central Station".into(),
+            lat: "22.282".into(),
+            lon: "114.158".into(),
+        };
+        let without_eta = gmb_rows(&stop, 0.0, &[service], vec![]);
+        assert_eq!(without_eta.len(), 1);
+        assert_eq!(without_eta[0].route, "15");
+        assert_eq!(without_eta[0].minutes, None);
         assert_eq!(minibus[1].minutes, None);
         assert!(
             matches!(&minibus[0].kind, DepartureKind::Gmb { route_id, route_seq, .. } if route_id == "2006408" && route_seq == "1")
