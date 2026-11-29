@@ -6026,7 +6026,7 @@ html[data-perf="critical"] body.morph-closing.nav-exiting-search .search-screen.
     animation: search-close-no-motion 1ms !important;
   }
 
-  body.morph-closing.nav-exiting-search .search-screen.search-under {
+  html[data-perf] body.morph-closing.nav-exiting-search .search-screen.search-under {
     animation: search-reveal-no-motion 1ms !important;
   }
 }

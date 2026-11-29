@@ -45,4 +45,5 @@ test('route back into search reveals through the inverse morph instead of a full
   assert.match(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: morph-reveal 240ms/);
   assert.match(css, /@keyframes morph-reveal \{[\s\S]*var\(--morph-to-top/);
   assert.match(css, /html\[data-perf="low"\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-reduced 160ms/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*html\[data-perf\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-no-motion 1ms !important/);
 });
