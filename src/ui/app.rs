@@ -2229,7 +2229,14 @@ if (window.__hkMeasurePill !== measurePill) {
                             div { class: "home-map-watermark",
                                 span { class: "osm-attrib", "© OpenStreetMap" }
                                 div { class: "home-wm-brand",
-                                    span { class: "home-mark", "{text(language(), Text::HomeMark)}" }
+                                    span { class: "home-mark",
+                                        img {
+                                            class: "home-mark-image",
+                                            src: asset!("/assets/logo-going-pin.svg").to_string(),
+                                            alt: "",
+                                            aria_hidden: "true",
+                                        }
+                                    }
                                     strong { "{text(language(), Text::BrandShort)}" }
                                 }
                             }
