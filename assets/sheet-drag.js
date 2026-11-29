@@ -1,6 +1,8 @@
 (() => {
     const root = document.querySelector(".app-shell");
     if (!root) return;
+    if (window.__hkSheetDragInstalled) return;
+    window.__hkSheetDragInstalled = true;
 
     const snapDistance = 48;
     let drag;

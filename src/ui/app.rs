@@ -1553,6 +1553,11 @@ pub fn App() -> Element {
         .replace("__PERFORMANCE__", performance)
         .replace("__THERMAL_ENABLED__", thermal_enabled);
         document::eval(&script);
+    });
+
+    // Sheet gestures install document-level listeners; keep them outside the
+    // settings-driven effect so changing a preference cannot duplicate them.
+    use_effect(|| {
         document::eval(include_str!("../../assets/sheet-drag.js"));
     });
 
