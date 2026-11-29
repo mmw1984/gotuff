@@ -26,8 +26,14 @@ test('live tracker sockets and interpolation suspend in the background', () => {
 test('webview inspection is debug-only and Android reports foreground transitions', () => {
   assert.match(bridge, /if \(BuildConfig\.DEBUG\) WebView\.setWebContentsDebuggingEnabled\(true\)/);
   assert.match(bridge, /fun deviceMemoryGb\(\): Double/);
+  assert.match(bridge, /fun thermalStatus\(\): Int/);
+  assert.match(bridge, /fun thermalHeadroom\(\): Double/);
+  assert.match(bridge, /OnThermalStatusChangedListener/);
   assert.match(map, /window\.HkAndroid\?\.deviceMemoryGb\?/);
+  assert.match(map, /window\.HkAndroid\?\.thermalStatus\?/);
   assert.match(app, /window\.HkAndroid\?\.deviceMemoryGb\?/);
+  assert.match(app, /window\.HkAndroid\?\.thermalStatus\?/);
+  assert.match(app, /hk-thermal-status/);
   assert.match(bridge, /override fun onStop\(owner: LifecycleOwner\)[\s\S]*?emitAppVisibility\(false\)/);
   assert.match(bridge, /override fun onStart\(owner: LifecycleOwner\)[\s\S]*?emitAppVisibility\(true\)/);
 });

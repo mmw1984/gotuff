@@ -102,16 +102,28 @@
   let liveSuspended = false;
 
   let lowPowerModeCache = null;
+  let lowPowerModeCheckedAt = 0;
   function lowPowerMode() {
-    // Keep the JNI bridge out of the per-frame path: one lookup when the first
-    // interpolation frame runs, then a plain boolean for every later frame.
-    if (lowPowerModeCache !== null) return lowPowerModeCache;
+    // Keep the JNI bridge out of the per-frame path, but refresh the decision
+    // occasionally because thermal throttling comes and goes while the app runs.
+    const now = Date.now();
+    if (lowPowerModeCache !== null && now - lowPowerModeCheckedAt < 5000) {
+      return lowPowerModeCache;
+    }
     if (typeof navigator === "undefined") return false;
     const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
     const memory = nativeMemory || navigator.deviceMemory || 8;
     const cores = navigator.hardwareConcurrency || 8;
+    const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
+    const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? 1);
+    const headroom = Number.isFinite(rawHeadroom) ? rawHeadroom : 1;
     lowPowerModeCache =
-      memory <= 6 || cores <= 4 || navigator.connection?.saveData === true;
+      memory <= 6 ||
+      cores <= 4 ||
+      navigator.connection?.saveData === true ||
+      thermal >= 2 ||
+      headroom < 0.5;
+    lowPowerModeCheckedAt = now;
     return lowPowerModeCache;
   }
 

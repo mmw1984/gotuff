@@ -1488,12 +1488,30 @@ pub fn App() -> Element {
         document::eval(
             r#"
                 document.documentElement.dataset.searchAnim = localStorage.getItem('hk-search-anim') || 'a';
-                const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
-                const memory = nativeMemory || navigator.deviceMemory || 8;
-                const cores = navigator.hardwareConcurrency || 8;
-                const saveData = navigator.connection?.saveData === true;
-                document.documentElement.dataset.perf =
-                    memory <= 6 || cores <= 4 || saveData ? 'low' : 'high';
+                const updatePerfMode = () => {
+                    const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
+                    const memory = nativeMemory || navigator.deviceMemory || 8;
+                    const cores = navigator.hardwareConcurrency || 8;
+                    const saveData = navigator.connection?.saveData === true;
+                    const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
+                    const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? 1);
+                    const headroom = Number.isFinite(rawHeadroom) ? rawHeadroom : 1;
+                    // Moderate thermal pressure (2+) means Android is already
+                    // restricting performance. Headroom under 0.5 catches severe
+                    // throttling before the status reaches the highest levels.
+                    const thermallyThrottled = thermal >= 2 || headroom < 0.5;
+                    document.documentElement.dataset.thermal = String(thermal);
+                    document.documentElement.dataset.perf =
+                        memory <= 6 || cores <= 4 || saveData || thermallyThrottled ? 'low' : 'high';
+                };
+                updatePerfMode();
+                window.addEventListener('hk-thermal-status', updatePerfMode);
+                // Headroom can drift without crossing a whole status level. The
+                // fallback poll is deliberately infrequent and skips hidden pages;
+                // immediate changes still arrive through hk-thermal-status.
+                setInterval(() => {
+                    if (document.visibilityState !== 'hidden') updatePerfMode();
+                }, 30000);
             "#,
         );
         document::eval(include_str!("../../assets/sheet-drag.js"));

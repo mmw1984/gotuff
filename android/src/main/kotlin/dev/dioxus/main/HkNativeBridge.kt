@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -32,6 +33,8 @@ class HkNativeBridge private constructor(
         get() = back.enabled
 
     private var closed = false
+    private var powerManager: PowerManager? = null
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var pending: RoutePin? = null
     private var requesting = false
     private var requestingLocationPermission = false
@@ -150,6 +153,25 @@ class HkNativeBridge private constructor(
         val info = ActivityManager.MemoryInfo()
         manager.getMemoryInfo(info)
         return info.totalMem / 1_000_000_000.0
+    }
+
+    // Android's public thermal-throttling state: 0 none, 1 light, 2 moderate,
+    // 3 severe, 4 critical. HardwarePropertiesManager temperatures are
+    // restricted to system apps, so this is the supported app-level signal.
+    @JavascriptInterface
+    fun thermalStatus(): Int {
+        if (Build.VERSION.SDK_INT < 29) return 0
+        val power = powerManager ?: activity.getSystemService(PowerManager::class.java)
+        return power?.currentThermalStatus ?: 0
+    }
+
+    // Remaining thermal headroom, 0.0–1.0 on API 30+. NaN/1.0 means no useful
+    // signal; values near zero mean the OS is already throttling heavily.
+    @JavascriptInterface
+    fun thermalHeadroom(): Double {
+        if (Build.VERSION.SDK_INT < 30) return 1.0
+        val power = powerManager ?: activity.getSystemService(PowerManager::class.java)
+        return power?.getThermalHeadroom(10)?.toDouble() ?: 1.0
     }
 
     @JavascriptInterface
@@ -531,6 +553,26 @@ class HkNativeBridge private constructor(
         }
     }
 
+    private fun emitThermalStatus(status: Int) {
+        if (!closed) {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('hk-thermal-status', { detail: { status: $status }}))",
+                null
+            )
+        }
+    }
+
+    private fun registerThermalListener() {
+        if (Build.VERSION.SDK_INT < 29) return
+        powerManager = activity.getSystemService(PowerManager::class.java)
+        val power = powerManager ?: return
+        val listener = PowerManager.OnThermalStatusChangedListener { status ->
+            emitThermalStatus(status)
+        }
+        power.addThermalStatusListener(activity.mainExecutor, listener)
+        thermalListener = listener
+    }
+
     override fun onStart(owner: LifecycleOwner) {
         emitAppVisibility(true)
     }
@@ -549,6 +591,10 @@ class HkNativeBridge private constructor(
         pendingWatch = false
         stopLegacyLocationRequest()
         stopLocationWatchInternal()
+        if (Build.VERSION.SDK_INT >= 29) {
+            thermalListener?.let { powerManager?.removeThermalStatusListener(it) }
+        }
+        thermalListener = null
         main.removeCallbacksAndMessages(null)
         back.close()
         permission.unregister()
@@ -572,6 +618,7 @@ class HkNativeBridge private constructor(
             // Local debug packaging enables it separately in MainActivity.
             if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
             val bridge = HkNativeBridge(activity, webView)
+            bridge.registerThermalListener()
             activity.lifecycle.addObserver(bridge)
             webView.addJavascriptInterface(bridge, "HkAndroid")
             return bridge
