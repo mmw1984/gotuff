@@ -243,15 +243,24 @@ async fn get_response_with(
     Ok(response)
 }
 
-pub fn minutes_until(eta: Option<&str>) -> Option<i64> {
+fn parse_eta_timestamp(eta: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
     let eta = eta?;
     let timestamp = chrono::DateTime::parse_from_rfc3339(eta).ok().or_else(|| {
         let local = chrono::NaiveDateTime::parse_from_str(eta, "%Y-%m-%d %H:%M:%S").ok()?;
         let hong_kong = chrono::FixedOffset::east_opt(8 * 60 * 60)?;
         hong_kong.from_local_datetime(&local).single()
     })?;
+    Some(timestamp.with_timezone(&chrono::Utc))
+}
+
+pub fn eta_epoch_ms(eta: Option<&str>) -> Option<i64> {
+    parse_eta_timestamp(eta).map(|timestamp| timestamp.timestamp_millis())
+}
+
+pub fn minutes_until(eta: Option<&str>) -> Option<i64> {
+    let timestamp = parse_eta_timestamp(eta)?;
     Some(
-        ((timestamp.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds() as f64 / 60.0)
+        ((timestamp - chrono::Utc::now()).num_seconds() as f64 / 60.0)
             .round()
             .max(0.0) as i64,
     )
@@ -344,6 +353,15 @@ mod tests {
             .format("%Y-%m-%d %H:%M:%S")
             .to_string();
         assert!(matches!(minutes_until(Some(&eta)), Some(4 | 5)));
+    }
+
+    #[test]
+    fn exposes_exact_eta_epoch_for_live_pin_countdowns() {
+        let eta = future_time();
+        assert_eq!(
+            eta_epoch_ms(Some(&eta.to_rfc3339())),
+            Some(eta.timestamp_millis())
+        );
     }
 
     #[test]

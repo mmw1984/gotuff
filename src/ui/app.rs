@@ -105,6 +105,12 @@ static SEARCH_REVEALED: GlobalSignal<u32> = Signal::global(|| 0);
 /// is cleared by the bridge's `hk-unpinned` event.
 static PINNED_DEPARTURE: GlobalSignal<bool> = Signal::global(|| false);
 
+/// Latest native device state reported by the performance-tier script. None
+/// means the bridge has not answered yet (or the platform has no bridge).
+static PERFORMANCE_TIER_STATE: GlobalSignal<Option<u8>> = Signal::global(|| None);
+static THERMAL_STATUS_STATE: GlobalSignal<Option<i64>> = Signal::global(|| None);
+static THERMAL_HEADROOM_STATE: GlobalSignal<Option<f64>> = Signal::global(|| None);
+
 fn live_source_label(lang: Lang) -> String {
     match LIVE_PREF() {
         Some(LiveSource::Wheels) => "Wheels".to_owned(),
@@ -890,6 +896,7 @@ struct EtaDisplay {
     clock: String,
     live: bool,
     minutes: Option<i64>,
+    departure_epoch_ms: Option<i64>,
     agency: Option<String>,
 }
 
@@ -1586,6 +1593,15 @@ pub fn App() -> Element {
                         document.documentElement.dataset.thermal = String(thermal);
                         document.documentElement.dataset.perfTier = String(tier);
                         document.documentElement.dataset.perf = tiers[tier];
+                        const perfState = {
+                            tier,
+                            thermal,
+                            headroom: headroomAvailable ? rawHeadroom : -1
+                        };
+                        window.__hkLastPerfState = perfState;
+                        window.dispatchEvent(new CustomEvent('hk-perf-state', {
+                            detail: perfState
+                        }));
                     };
                     window.addEventListener('hk-thermal-status', window.__hkUpdatePerfMode);
                     // Headroom can drift without crossing a whole status level. The
@@ -1619,15 +1635,31 @@ pub fn App() -> Element {
                 window.addEventListener("hk-app-visibility", (event) => {
                     sendVisibility(event.detail?.foreground !== false);
                 });
+                const sendPerfState = (detail) => dioxus.send({
+                    id: `${detail?.tier}|${detail?.thermal}|${detail?.headroom}`,
+                    kind: "perf-state"
+                });
+                window.addEventListener("hk-perf-state", (event) => {
+                    sendPerfState(event.detail);
+                });
                 document.addEventListener("visibilitychange", () => {
                     sendVisibility(document.visibilityState !== "hidden");
                 });
+                if (window.__hkLastPerfState) sendPerfState(window.__hkLastPerfState);
                 await new Promise(() => {});
             "#,
         );
         while let Ok(event) = evaluation.recv::<MapEvent>().await {
             if event.kind == "app-visibility" {
                 *APP_FOREGROUND.write() = event.id != "0";
+            } else if event.kind == "perf-state" {
+                let mut parts = event.id.split('|');
+                *PERFORMANCE_TIER_STATE.write() = parts.next().and_then(|value| value.parse().ok());
+                *THERMAL_STATUS_STATE.write() = parts.next().and_then(|value| value.parse().ok());
+                *THERMAL_HEADROOM_STATE.write() = parts
+                    .next()
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .filter(|value| *value >= 0.0);
             }
         }
     });
@@ -5710,22 +5742,14 @@ fn RouteDetail(
         .and_then(|result| result.as_ref().ok())
         .and_then(|rows| rows.first())
         .and_then(|eta| eta.minutes);
-    let pin_target = active_stop.as_ref().and_then(|stop| {
-        eta_data
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|eta| eta.minutes.is_some_and(|minutes| minutes > 0))
-            })
-            .map(|eta| {
-                (
-                    eta.minutes.unwrap_or_default(),
-                    stop.name(lang).into_owned(),
-                    eta.agency.clone(),
-                )
-            })
-    });
+    let pin_stop_name = active_stop
+        .as_ref()
+        .map(|stop| stop.name(lang).into_owned());
+    let pin_rows = eta_data.clone();
+    let pin_target = pin_rows
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|rows| pin_eta_candidate(rows, chrono::Utc::now().timestamp_millis()));
     let pin_is_tram = matches!(&route, RouteSelection::Tram { .. });
     let pin_route_label = route.route_display(lang).to_string();
     let pin_destination = route.destination(lang).to_string();
@@ -5826,8 +5850,16 @@ fn RouteDetail(
                     if PINNED_DEPARTURE() {
                         *PINNED_DEPARTURE.write() = false;
                         let _ = document::eval("window.HkAndroid?.unpinRoute?.();");
-                    } else if let Some((minutes, stop_name, short_destination)) = pin_target.clone() {
-                        let wait_ms = minutes.max(1) * 60_000;
+                    } else if let Some(stop_name) = pin_stop_name.clone() {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let click_target = pin_rows
+                            .as_ref()
+                            .and_then(|result| result.as_ref().ok())
+                            .and_then(|rows| pin_eta_candidate(rows, now_ms));
+                        let Some((minutes, departure_epoch_ms, short_destination)) = click_target else {
+                            return;
+                        };
+                        let wait_ms = departure_wait_ms(minutes, departure_epoch_ms, now_ms);
                         let destination = if pin_is_tram {
                             short_destination.unwrap_or_else(|| pin_destination.clone())
                         } else {
@@ -5837,7 +5869,7 @@ fn RouteDetail(
                             "route": pin_route_label,
                             "destination": destination,
                             "stop": stop_name,
-                            "departureEpochMs": chrono::Utc::now().timestamp_millis() + wait_ms,
+                            "departureEpochMs": now_ms + wait_ms,
                             "windowMs": wait_ms,
                         });
                         let script = format!(
@@ -7075,6 +7107,7 @@ async fn fetch_route_etas(
                         clock: clock_from_minutes(minutes),
                         live: true,
                         minutes: Some(minutes),
+                        departure_epoch_ms: None,
                         agency: None,
                     })
                     .collect());
@@ -7087,13 +7120,18 @@ async fn fetch_route_etas(
             };
             Ok(trains
                 .iter()
-                .filter_map(|train| train.minutes())
+                .filter_map(|train| {
+                    train
+                        .minutes()
+                        .map(|minutes| (minutes, api::eta_epoch_ms(Some(&train.time))))
+                })
                 .take(3)
-                .map(|minutes| EtaDisplay {
+                .map(|(minutes, departure_epoch_ms)| EtaDisplay {
                     label: format_route_minutes(minutes),
                     clock: clock_from_minutes(minutes),
                     live: true,
                     minutes: Some(minutes),
+                    departure_epoch_ms,
                     agency: None,
                 })
                 .collect())
@@ -7114,6 +7152,12 @@ async fn fetch_route_etas(
                         clock: clock_from_minutes(departure.minutes_until),
                         live: !departure.scheduled,
                         minutes: Some(departure.minutes_until),
+                        departure_epoch_ms: api::eta_epoch_ms(
+                            departure
+                                .estimated_dep_time
+                                .as_deref()
+                                .or(departure.estimated_arrival_time.as_deref()),
+                        ),
                         // Abbreviated terminus keeps the pill narrow enough
                         // for three columns on a 360px card ("往/To" is
                         // already in the sheet header).
@@ -7123,6 +7167,31 @@ async fn fetch_route_etas(
                 .collect())
         }
     }
+}
+
+fn pin_eta_candidate(
+    rows: &[EtaDisplay],
+    now_ms: i64,
+) -> Option<(i64, Option<i64>, Option<String>)> {
+    rows.iter()
+        .find(|eta| match eta.departure_epoch_ms {
+            Some(epoch) => epoch > now_ms,
+            None => eta.minutes.is_some_and(|minutes| minutes > 0),
+        })
+        .map(|eta| {
+            (
+                eta.minutes.unwrap_or_default(),
+                eta.departure_epoch_ms,
+                eta.agency.clone(),
+            )
+        })
+}
+
+fn departure_wait_ms(rounded_minutes: i64, departure_epoch_ms: Option<i64>, now_ms: i64) -> i64 {
+    departure_epoch_ms
+        .map(|epoch| epoch - now_ms)
+        .unwrap_or(rounded_minutes * 60_000)
+        .max(1_000)
 }
 
 /// Big ETA number cell: any unexpected long word label gets the smaller .text
@@ -7201,6 +7270,7 @@ fn eta_display(value: Option<&str>, lang: Lang) -> EtaDisplay {
         clock: clock_time(value),
         live: true,
         minutes,
+        departure_epoch_ms: api::eta_epoch_ms(value),
         agency: None,
     }
 }
@@ -7568,6 +7638,36 @@ struct FavouriteDrag {
     current: usize,
 }
 
+fn performance_status_summary(lang: Lang) -> String {
+    let Some(tier) = PERFORMANCE_TIER_STATE() else {
+        return text(lang, Text::PerformanceStatusPending).to_owned();
+    };
+    let tier_label = match tier {
+        0 => text(lang, Text::PerformanceTierHigh),
+        1 => text(lang, Text::PerformanceTierBalanced),
+        2 => text(lang, Text::PerformanceTierLow),
+        _ => text(lang, Text::PerformanceTierCritical),
+    };
+    let thermal_label = match THERMAL_STATUS_STATE().unwrap_or(0) {
+        0 => text(lang, Text::ThermalLevelNone),
+        1 => text(lang, Text::ThermalLevelLight),
+        2 => text(lang, Text::ThermalLevelModerate),
+        3 => text(lang, Text::ThermalLevelSevere),
+        4 => text(lang, Text::ThermalLevelCritical),
+        5 => text(lang, Text::ThermalLevelEmergency),
+        _ => text(lang, Text::ThermalLevelShutdown),
+    };
+    let mut summary = format!("{tier_label} · {thermal_label}");
+    if let Some(headroom) = THERMAL_HEADROOM_STATE() {
+        summary.push_str(&format!(
+            " · {} {:.0}%",
+            text(lang, Text::ThermalHeadroomLabel),
+            headroom * 100.0
+        ));
+    }
+    summary
+}
+
 #[component]
 fn SettingsSheet(
     mut language: Signal<Lang>,
@@ -7674,6 +7774,12 @@ fn SettingsSheet(
                                 });
                             },
                             span { class: "settings-toggle-thumb" }
+                        }
+                    }
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::PerformanceStatusSetting)}" }
+                            p { "{performance_status_summary(lang)}" }
                         }
                     }
                     section { class: "settings-row",
@@ -9851,9 +9957,10 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        default_search_entries, eta_num_class, format_route_minutes, search_entries,
-        tram_favourite_minutes_label, tram_route_eta_label, valid_route_digits,
-        valid_route_letters, viewed_route, BusCompany, SearchEntry, SearchMode,
+        default_search_entries, departure_wait_ms, eta_num_class, format_route_minutes,
+        pin_eta_candidate, search_entries, tram_favourite_minutes_label, tram_route_eta_label,
+        valid_route_digits, valid_route_letters, viewed_route, BusCompany, EtaDisplay, SearchEntry,
+        SearchMode,
     };
     use crate::api::gmb::RouteSummary;
     use crate::api::rail_data;
@@ -9941,6 +10048,33 @@ mod tests {
         assert_eq!(eta_num_class("即將開出", true), "wrc-eta-num live text");
         assert_eq!(tram_favourite_minutes_label(0), "Now");
         assert_eq!(tram_favourite_minutes_label(3), "3 分鐘");
+    }
+
+    #[test]
+    fn pinned_departure_uses_exact_eta_epoch_when_available() {
+        let now_ms = 100_000;
+        assert_eq!(departure_wait_ms(1, Some(now_ms + 45_000), now_ms), 45_000);
+        assert_eq!(departure_wait_ms(1, None, now_ms), 60_000);
+        assert_eq!(departure_wait_ms(1, Some(now_ms - 1), now_ms), 1_000);
+    }
+
+    #[test]
+    fn pin_candidate_skips_expired_exact_departures() {
+        let now_ms = 100_000;
+        let row = |minutes, departure_epoch_ms| EtaDisplay {
+            label: format!("{minutes}m"),
+            clock: String::new(),
+            live: true,
+            minutes: Some(minutes),
+            departure_epoch_ms,
+            agency: None,
+        };
+        let rows = vec![row(1, Some(now_ms - 5_000)), row(24, Some(now_ms + 45_000))];
+        assert_eq!(
+            pin_eta_candidate(&rows, now_ms),
+            Some((24, Some(now_ms + 45_000), None))
+        );
+        assert_eq!(pin_eta_candidate(&rows[..1], now_ms), None);
     }
 
     #[test]

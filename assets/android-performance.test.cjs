@@ -53,6 +53,10 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.doesNotMatch(app, /headroom < 0\.5/);
   assert.match(bridge, /if \(headroom\.isNaN\(\)\) -1\.0/);
   assert.match(app, /Sheet gestures install document-level listeners/);
+  assert.match(app, /hk-perf-state/);
+  assert.match(app, /PERFORMANCE_TIER_STATE/);
+  assert.match(app, /PerformanceStatusSetting/);
+  assert.match(app, /performance_status_summary\(lang\)/);
 });
 
 test('webview inspection is debug-only and Android reports foreground transitions', () => {
