@@ -38,6 +38,8 @@ test('startup defers non-home work and nearby ETA fanout is globally capped', ()
   assert.match(app, /never as a side effect of the\s*\/\/ user opening Search/);
   assert.match(app, /Delay::new\(Duration::from_secs\(4\)\)\.await;\s*api::journey::warm\(\);/);
   assert.match(nearby, /ETA_GLOBAL_IN_FLIGHT: usize = 6/);
+  assert.match(nearby, /ETA_REQUEST_TIMEOUT: std::time::Duration/);
+  assert.doesNotMatch(nearby, /operator_timeout\(/);
   const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];
   assert.ok(acquisitions.length >= 6, 'every operator ETA job should acquire the global slot');
 });

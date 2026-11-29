@@ -303,10 +303,14 @@ async fn buses(
     let results = stream::iter(selected.into_iter().map(|(stop, distance, _)| async move {
         let stop = NearbyStop::from(stop);
         let _slot = eta_slot().await;
-        let response: DataResponse<Vec<StopEta>> = get_json(&format!(
-            "{KMB}/stop-eta/{}",
-            urlencoding::encode(&stop.stop)
-        ))
+        let response: DataResponse<Vec<StopEta>> = with_timeout(
+            "KMB ETA",
+            ETA_REQUEST_TIMEOUT,
+            get_json(&format!(
+                "{KMB}/stop-eta/{}",
+                urlencoding::encode(&stop.stop)
+            )),
+        )
         .await?;
         Ok(bus_rows(&stop, distance, response.data))
     }))
@@ -387,7 +391,12 @@ async fn trains(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<NearbyDeparture
         let names = &names;
         async move {
             let _slot = eta_slot().await;
-            let schedule = mtr::schedule(&line.code, &station.code).await?;
+            let schedule = with_timeout(
+                "MTR ETA",
+                ETA_REQUEST_TIMEOUT,
+                mtr::schedule(&line.code, &station.code),
+            )
+            .await?;
             Ok(train_rows(line, station, distance, schedule, names))
         }
     }))
@@ -402,7 +411,7 @@ const ETA_CONCURRENCY: usize = 6;
 /// operators otherwise run at once with six jobs each — a worst-case burst of
 /// 36 concurrent HTTPS/TLS/JSON jobs, which saturates low-end Android CPUs.
 const ETA_GLOBAL_IN_FLIGHT: usize = 6;
-const OPERATOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+const ETA_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 struct EtaSlotState {
     in_flight: usize,
@@ -568,7 +577,13 @@ async fn minibus_departures(
         .collect();
     stream::iter(missing.into_iter().map(|(region, route)| async move {
         let _slot = eta_slot().await;
-        if let Ok(seqs) = gmb::headways(&region, &route).await {
+        if let Ok(seqs) = with_timeout(
+            "GMB headways",
+            ETA_REQUEST_TIMEOUT,
+            gmb::headways(&region, &route),
+        )
+        .await
+        {
             schedule::record_gmb_headways(&region, &route, &seqs);
         }
     }))
@@ -596,7 +611,7 @@ async fn minibus_departures(
                     .collect::<Vec<_>>();
                 Ok(gmb_rows(&stop, distance, &services, {
                     let _slot = eta_slot().await;
-                    gmb::stop_etas(&stop.stop).await?
+                    with_timeout("GMB ETA", ETA_REQUEST_TIMEOUT, gmb::stop_etas(&stop.stop)).await?
                 }))
             }),
     )
@@ -643,13 +658,6 @@ async fn citybus_departures(
     .collect()
     .await;
     combine(results)
-}
-
-async fn operator_timeout<T>(
-    name: &str,
-    future: impl std::future::Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    with_timeout(name, OPERATOR_TIMEOUT, future).await
 }
 
 async fn with_timeout<T>(
@@ -723,7 +731,7 @@ async fn light_rail(
         Ok(lrt_rows(
             station,
             distance,
-            lrt::schedule(&station.id).await?,
+            with_timeout("LRT ETA", ETA_REQUEST_TIMEOUT, lrt::schedule(&station.id)).await?,
         ))
     }))
     .buffer_unordered(ETA_CONCURRENCY)
@@ -772,7 +780,12 @@ async fn trams(
                     let name_en = stop.name_en.clone();
                     async move {
                         let _slot = eta_slot().await;
-                        let rows = tram::upcoming_departures(&code, *direction).await?;
+                        let rows = with_timeout(
+                            "tram ETA",
+                            ETA_REQUEST_TIMEOUT,
+                            tram::upcoming_departures(&code, *direction),
+                        )
+                        .await?;
                         Ok((code, *direction, name, name_en, distance, rows))
                     }
                 })
@@ -1365,12 +1378,12 @@ pub async fn nearby_departures_within(
         return Err("Invalid location or radius".into());
     }
     let operators = [
-        operator_timeout("KMB", buses(lat, lon, radius_m, stop_limit)).boxed_local(),
-        operator_timeout("MTR", trains(lat, lon, radius_m)).boxed_local(),
+        buses(lat, lon, radius_m, stop_limit).boxed_local(),
+        trains(lat, lon, radius_m).boxed_local(),
         citybus_departures(lat, lon, radius_m, stop_limit, ctb::etas).boxed_local(),
-        operator_timeout("GMB", minibus_departures(lat, lon, radius_m, stop_limit)).boxed_local(),
-        operator_timeout("LRT", light_rail(lat, lon, radius_m, stop_limit)).boxed_local(),
-        operator_timeout("TRAM", trams(lat, lon, radius_m, stop_limit)).boxed_local(),
+        minibus_departures(lat, lon, radius_m, stop_limit).boxed_local(),
+        light_rail(lat, lon, radius_m, stop_limit).boxed_local(),
+        trams(lat, lon, radius_m, stop_limit).boxed_local(),
     ];
     let mut pending = operators
         .into_iter()
