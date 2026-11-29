@@ -101,34 +101,48 @@
   let liveAnimationFrameTime = 0;
   let liveSuspended = false;
 
-  let lowPowerModeCache = null;
-  let lowPowerModeCheckedAt = 0;
-  function lowPowerMode() {
+  let perfTierCache = null;
+  let perfTierCheckedAt = 0;
+  function perfTier() {
     // Keep the JNI bridge out of the per-frame path, but refresh the decision
     // occasionally because thermal throttling comes and goes while the app runs.
     const now = Date.now();
-    const appMode = document.documentElement?.dataset?.perf;
-    if (appMode === "low" || appMode === "high") {
-      return appMode === "low";
+    const configuredTier = Number(document.documentElement?.dataset?.perfTier);
+    if (Number.isInteger(configuredTier) && configuredTier >= 0 && configuredTier <= 3) {
+      return configuredTier;
     }
-    if (lowPowerModeCache !== null && now - lowPowerModeCheckedAt < 5000) {
-      return lowPowerModeCache;
+    if (perfTierCache !== null && now - perfTierCheckedAt < 5000) {
+      return perfTierCache;
     }
-    if (typeof navigator === "undefined") return false;
+    if (typeof navigator === "undefined") return 0;
     const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
     const memory = nativeMemory || navigator.deviceMemory || 8;
     const cores = navigator.hardwareConcurrency || 8;
     const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
     const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? -1);
     const headroomAvailable = Number.isFinite(rawHeadroom) && rawHeadroom >= 0;
-    lowPowerModeCache =
-      memory <= 6 ||
-      cores <= 4 ||
-      navigator.connection?.saveData === true ||
-      thermal >= 2 ||
-      (headroomAvailable && rawHeadroom >= 0.8);
-    lowPowerModeCheckedAt = now;
-    return lowPowerModeCache;
+    let thermalTier = 0;
+    if (thermal >= 3 || (headroomAvailable && rawHeadroom >= 0.85)) {
+      thermalTier = 3;
+    } else if (thermal >= 2 || (headroomAvailable && rawHeadroom >= 0.65)) {
+      thermalTier = 2;
+    } else if (thermal >= 1 || (headroomAvailable && rawHeadroom >= 0.45)) {
+      thermalTier = 1;
+    }
+    const hardwareTier =
+      memory <= 3 || cores <= 2 ? 2 :
+      memory <= 6 || cores <= 4 || navigator.connection?.saveData === true ? 1 :
+      0;
+    perfTierCache = Math.max(hardwareTier, thermalTier);
+    perfTierCheckedAt = now;
+    return perfTierCache;
+  }
+
+  function liveFrameInterval() {
+    const tier = perfTier();
+    if (tier >= 2) return 66;
+    if (tier === 1) return 33;
+    return 0;
   }
 
   function resetCameraPadding() {
@@ -934,11 +948,12 @@
       return;
     }
     // Marker interpolation does not need a 60/90/120Hz DOM write on devices
-    // with little CPU headroom. Skipping alternate display frames keeps the
-    // motion at roughly 30fps while preserving the full-rate path elsewhere.
+    // with little CPU headroom. The cap is stepped: balanced stays near 30fps,
+    // while low/critical thermal pressure drops towards 15fps.
     const frameNow = typeof frameTime === "number" ? frameTime : Date.now();
-    if (lowPowerMode()) {
-      if (frameNow - liveAnimationFrameTime < 33) {
+    const frameInterval = liveFrameInterval();
+    if (frameInterval > 0) {
+      if (frameNow - liveAnimationFrameTime < frameInterval) {
         scheduleLiveAnimation();
         return;
       }

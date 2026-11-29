@@ -5849,62 +5849,137 @@ body.morph-closing .journey-header:not(.nav-under) {
   }
 }
 
-/* Low-power Android mode: the interface stays identical at rest, but drops
-   paint-heavy morphs and perpetual decorative motion. The 1ms no-motion
-   keyframes are intentional — Search clears its open/closing state from
-   animationend, so `animation: none` here would leave stale transition locks. */
-html[data-perf="low"] .route-keypad,
-html[data-perf="low"] .search-screen,
-html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask,
-html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask::before,
-html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-anchor,
-html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
-html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .search-morph-clip,
-html[data-perf="low"] .search-screen:is(.search-fresh, .search-closing) :is(.search-keypad-clip, .search-surface),
-html[data-perf="low"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet {
+/* Stepped Android performance tiers. `high` is the original motion design;
+   `balanced` keeps the same choreography and only slows perpetual decorative
+   motion. `low` replaces the paint-heavy morph with a short compositor-only
+   opacity/transform transition, while `critical` is the emergency near-instant
+   fallback. The named keyframes are intentional — Search clears its open and
+   closing state from animationend, so `animation: none` would leave stale
+   transition locks. */
+@keyframes search-open-reduced {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes search-close-reduced {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+}
+
+html[data-perf="balanced"] .nearby-signal,
+html[data-perf="balanced"] .journey-wait.live::before {
+  animation-duration: 3.6s !important;
+}
+
+html[data-perf="balanced"] .nearby-skeleton span {
+  animation-duration: 2.4s !important;
+}
+
+html[data-perf="balanced"] .live-bus-pulse {
+  animation-duration: 3.2s !important;
+}
+
+:is(html[data-perf="low"], html[data-perf="critical"]) .route-keypad,
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen,
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask,
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-mask::before,
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-anchor,
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-clip,
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) :is(.search-keypad-clip, .search-keypad-fill, .search-surface),
+:is(html[data-perf="low"], html[data-perf="critical"]) .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet {
   animation: none !important;
 }
 
-html[data-perf="low"] .search-screen.search-fresh {
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen.search-fresh {
   background: #fff;
   clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
-  animation: search-open-no-motion 1ms !important;
 }
 
-html[data-perf="low"] .search-screen.search-fresh .search-morph-pill {
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-pill {
   display: none;
 }
 
-html[data-perf="low"] .search-screen.search-closing {
+html[data-perf="low"] .search-screen.search-fresh {
+  animation: search-open-reduced 180ms cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+}
+
+html[data-perf="critical"] .search-screen.search-fresh {
+  animation: search-open-no-motion 1ms !important;
+}
+
+:is(html[data-perf="low"], html[data-perf="critical"]) .search-screen.search-closing {
   opacity: 0;
+}
+
+html[data-perf="low"] .search-screen.search-closing {
+  animation: search-close-reduced 160ms ease-in !important;
+}
+
+html[data-perf="critical"] .search-screen.search-closing {
   animation: search-close-no-motion 1ms !important;
 }
 
-html[data-perf="low"] .app-shell:has(> .search-screen.search-closing) .search-pill {
+:is(html[data-perf="low"], html[data-perf="critical"]) .app-shell:has(> .search-screen.search-closing) .search-pill {
   opacity: 1;
   pointer-events: auto;
 }
 
-html[data-perf="low"] .nearby-signal,
-html[data-perf="low"] .journey-wait.live::before,
-html[data-perf="low"] .nearby-skeleton span,
-html[data-perf="low"] .eta-digit,
-html[data-perf="low"] .live-bus-pulse {
+html[data-search-anim="b"][data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .route-keypad,
+html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh, .search-closing) .route-keypad {
+  background: var(--search-pill-fill);
+  box-shadow: var(--search-bubble-shadow);
+}
+
+:is(html[data-perf="low"], html[data-perf="critical"]) .nearby-signal,
+:is(html[data-perf="low"], html[data-perf="critical"]) .journey-wait.live::before,
+:is(html[data-perf="low"], html[data-perf="critical"]) .nearby-skeleton span,
+:is(html[data-perf="low"], html[data-perf="critical"]) .live-bus-pulse {
   animation: none !important;
 }
 
-html[data-perf="low"] .nearby-signal,
-html[data-perf="low"] .journey-wait.live::before {
+html[data-perf="critical"] .eta-digit {
+  animation: none !important;
+}
+
+:is(html[data-perf="low"], html[data-perf="critical"]) .nearby-signal,
+:is(html[data-perf="low"], html[data-perf="critical"]) .journey-wait.live::before {
   opacity: 0.7;
 }
 
-html[data-perf="low"] .live-bus-pulse {
+:is(html[data-perf="low"], html[data-perf="critical"]) .live-bus-pulse {
   opacity: 0.24;
   transform: scale(1);
 }
 
-html[data-perf="low"] .nearby-skeleton span {
+:is(html[data-perf="low"], html[data-perf="critical"]) .nearby-skeleton span {
   opacity: 0.75;
+}
+
+/* Tier overrides use !important, so the accessibility fallback must come
+   after them to keep reduced-motion Search instant instead of reduced. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-perf="low"] .search-screen.search-fresh {
+    animation: search-open-no-motion 1ms !important;
+  }
+
+  html[data-perf="low"] .search-screen.search-closing {
+    animation: search-close-no-motion 1ms !important;
+  }
 }
 
 /* ===== Amenity screens (廁所 / 水機) ===== */

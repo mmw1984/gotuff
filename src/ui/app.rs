@@ -1559,18 +1559,33 @@ pub fn App() -> Element {
                         const headroomAvailable = Number.isFinite(rawHeadroom) && rawHeadroom >= 0;
                         // Android's headroom is the thermal envelope in use: 1.0
                         // is severe throttling, so high values mean heat pressure.
-                        // Moderate thermal status (2+) means the OS is already
-                        // restricting performance; 0.8 catches the approach to severe.
-                        const thermallyThrottled = config.thermalOptimization !== false &&
-                            (thermal >= 2 || (headroomAvailable && rawHeadroom >= 0.8));
-                        const automaticLow =
-                            memory <= 6 || cores <= 4 || saveData || thermallyThrottled;
+                        // Use stepped degradation rather than a binary switch: light
+                        // heat trims only perpetual motion, moderate heat simplifies
+                        // transitions, and severe heat drops to near-instant changes.
+                        let thermalTier = 0;
+                        if (config.thermalOptimization !== false) {
+                            if (thermal >= 3 || (headroomAvailable && rawHeadroom >= 0.85)) {
+                                thermalTier = 3;
+                            } else if (thermal >= 2 || (headroomAvailable && rawHeadroom >= 0.65)) {
+                                thermalTier = 2;
+                            } else if (thermal >= 1 || (headroomAvailable && rawHeadroom >= 0.45)) {
+                                thermalTier = 1;
+                            }
+                        }
+                        const hardwareTier =
+                            memory <= 3 || cores <= 2 ? 2 :
+                            memory <= 6 || cores <= 4 || saveData ? 1 :
+                            0;
+                        const automaticTier = Math.max(hardwareTier, thermalTier);
+                        const tier = config.performanceMode === 'on'
+                            ? Math.max(1, automaticTier)
+                            : config.performanceMode === 'off'
+                                ? 0
+                                : automaticTier;
+                        const tiers = ['high', 'balanced', 'low', 'critical'];
                         document.documentElement.dataset.thermal = String(thermal);
-                        document.documentElement.dataset.perf =
-                            config.performanceMode === 'on' ||
-                            (config.performanceMode !== 'off' && automaticLow)
-                                ? 'low'
-                                : 'high';
+                        document.documentElement.dataset.perfTier = String(tier);
+                        document.documentElement.dataset.perf = tiers[tier];
                     };
                     window.addEventListener('hk-thermal-status', window.__hkUpdatePerfMode);
                     // Headroom can drift without crossing a whole status level. The
@@ -3939,10 +3954,10 @@ fn SearchScreen(
             "data-draggable-sheet": "search",
             "inert": prewarm.then_some(""),
             onanimationend: move |event| match event.animation_name().as_str() {
-                "search-pill-fill-open" | "search-open-no-motion" if fresh => {
+                "search-pill-fill-open" | "search-open-no-motion" | "search-open-reduced" if fresh => {
                     *SEARCH_JUST_OPENED.write() = false;
                 }
-                "search-pill-fill-close" | "search-close-no-motion" if closing => {
+                "search-pill-fill-close" | "search-close-no-motion" | "search-close-reduced" if closing => {
                     *SEARCH_CLOSING.write() = false;
                 }
                 _ => {}

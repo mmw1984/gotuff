@@ -171,12 +171,12 @@ translations! {
     AnimationA => "動畫 A", "Animation A";
     AnimationB => "動畫 B", "Animation B";
     PerformanceModeSetting => "效能模式", "Performance mode";
-    PerformanceModeHint => "簡化動畫，降低地圖更新", "Simplifies animations and map updates";
+    PerformanceModeHint => "盡量保留原裝動畫，按需要降低更新", "Keeps the original motion where possible";
     PerformanceAuto => "自動", "Auto";
     PerformanceOn => "開啟", "On";
     PerformanceOff => "關閉", "Off";
     ThermalOptimizationSetting => "發熱時優化效能", "Optimize when hot";
-    ThermalOptimizationHint => "熱壓高時自動改用低耗能效果", "Uses low-power effects when hot";
+    ThermalOptimizationHint => "按熱壓分級減少動畫同埋地圖更新", "Steps down motion and map updates as heat rises";
     LanguageSetting => "語言", "Language";
     PickDestination => "選擇目的地", "Choose destination";
     Nearby => "鄰近", "Nearby";

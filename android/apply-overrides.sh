@@ -39,6 +39,7 @@ if local_debug and 'getByName("release") {\n            isDebuggable' not in tex
     )
 text = re.sub(r'    kotlinOptions \{.*?\n    \}\n', '', text, flags=re.S)
 text = re.sub(r'compileSdk\s*=\s*\d+', 'compileSdk { version = release(37) { minorApiLevel = 0 } }', text)
+text = re.sub(r'targetSdk\s*=\s*\d+', 'targetSdk = 37', text)
 if 'buildToolsVersion = "37.0.0"' not in text:
     text = text.replace('android {', 'android {\n    buildToolsVersion = "37.0.0"', 1)
 # pmtiles/fonts.pak must stay uncompressed in the APK so

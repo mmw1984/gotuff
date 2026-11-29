@@ -8,12 +8,20 @@ const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
 const nearby = readFileSync(`${__dirname}/../src/api/nearby.rs`, 'utf8');
 const bridge = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/main/HkNativeBridge.kt`, 'utf8');
 const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'utf8');
+const dioxusConfig = readFileSync(`${__dirname}/../Dioxus.toml`, 'utf8');
+const androidOverrides = readFileSync(`${__dirname}/../android/apply-overrides.sh`, 'utf8');
 
-test('low-power mode removes perpetual decorative animation without breaking search animationend state', () => {
-  assert.match(css, /html\[data-perf="low"\] \.nearby-signal,/);
-  assert.match(css, /html\[data-perf="low"\] \.live-bus-pulse \{/);
-  assert.match(css, /html\[data-perf="low"\] \.search-screen\.search-fresh \{[\s\S]*?animation: search-open-no-motion 1ms !important;/);
-  assert.match(css, /html\[data-perf="low"\] \.search-screen\.search-closing \{[\s\S]*?animation: search-close-no-motion 1ms !important;/);
+test('performance degradation is stepped and preserves search animationend state', () => {
+  assert.match(css, /html\[data-perf="balanced"\] \.nearby-signal,/);
+  assert.match(css, /html\[data-perf="balanced"\] \.live-bus-pulse \{/);
+  assert.match(css, /html\[data-perf="low"\] \.search-screen\.search-fresh \{[\s\S]*?animation: search-open-reduced 180ms/);
+  assert.match(css, /html\[data-perf="low"\] \.search-screen\.search-closing \{[\s\S]*?animation: search-close-reduced 160ms/);
+  assert.match(css, /html\[data-perf="critical"\] \.search-screen\.search-fresh \{[\s\S]*?animation: search-open-no-motion 1ms !important;/);
+  assert.match(css, /html\[data-perf="critical"\] \.search-screen\.search-closing \{[\s\S]*?animation: search-close-no-motion 1ms !important;/);
+  assert.match(css, /:is\(html\[data-perf="low"\], html\[data-perf="critical"\]\) \.nearby-signal,/);
+  const lowOpen = css.indexOf('html[data-perf="low"] .search-screen.search-fresh {');
+  const reducedOverride = css.indexOf('@media (prefers-reduced-motion: reduce) {\n  html[data-perf="low"] .search-screen.search-fresh');
+  assert.ok(reducedOverride > lowOpen, 'reduced-motion no-motion override must come after low-tier motion');
 });
 
 test('live tracker sockets and interpolation suspend in the background', () => {
@@ -21,8 +29,10 @@ test('live tracker sockets and interpolation suspend in the background', () => {
   assert.match(map, /function suspendLiveBuses\(\)/);
   assert.match(map, /function resumeLiveBuses\(\)/);
   assert.match(map, /if \(liveSuspended \|\| !liveConfig/);
-  assert.match(map, /frameNow - liveAnimationFrameTime < 33/);
-  assert.match(map, /document\.documentElement\?\.dataset\?\.perf/);
+  assert.match(map, /if \(tier >= 2\) return 66;/);
+  assert.match(map, /if \(tier === 1\) return 33;/);
+  assert.match(map, /frameNow - liveAnimationFrameTime < frameInterval/);
+  assert.match(map, /document\.documentElement\?\.dataset\?\.perfTier/);
 });
 
 test('settings persist animation, performance and thermal preferences', () => {
@@ -36,7 +46,10 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /config\.thermalOptimization !== false/);
   assert.match(app, /role: "switch",\s*aria_label: text\(lang, Text::ThermalOptimizationSetting\),\s*aria_checked: thermal_optimization\(\),/);
   assert.doesNotMatch(app, /aria_pressed: thermal_optimization\(\),/);
-  assert.match(app, /rawHeadroom >= 0\.8/);
+  assert.match(app, /rawHeadroom >= 0\.45/);
+  assert.match(app, /rawHeadroom >= 0\.65/);
+  assert.match(app, /rawHeadroom >= 0\.85/);
+  assert.match(app, /const tiers = \['high', 'balanced', 'low', 'critical'\]/);
   assert.doesNotMatch(app, /headroom < 0\.5/);
   assert.match(bridge, /if \(headroom\.isNaN\(\)\) -1\.0/);
   assert.match(app, /Sheet gestures install document-level listeners/);
@@ -55,6 +68,12 @@ test('webview inspection is debug-only and Android reports foreground transition
   assert.match(app, /hk-thermal-status/);
   assert.match(bridge, /override fun onStop\(owner: LifecycleOwner\)[\s\S]*?emitAppVisibility\(false\)/);
   assert.match(bridge, /override fun onStart\(owner: LifecycleOwner\)[\s\S]*?emitAppVisibility\(true\)/);
+});
+
+test('android builds always target Android 17 API 37', () => {
+  assert.match(dioxusConfig, /\[android\]\s*compile_sdk = 37\s*target_sdk = 37/);
+  assert.match(androidOverrides, /release\(37\)/);
+  assert.match(androidOverrides, /targetSdk = 37/);
 });
 
 test('startup defers non-home work and nearby ETA fanout is globally capped', () => {
