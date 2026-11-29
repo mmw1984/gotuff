@@ -215,9 +215,13 @@ pub fn group_departures(rows: Vec<NearbyDeparture>) -> Vec<NearbyDeparture> {
         };
         match grouped.get_mut(&key) {
             Some(previous) => {
-                if row.distance_m < previous.distance_m
-                    || (row.distance_m == previous.distance_m
-                        && minute_key(row.minutes) < minute_key(previous.minutes))
+                let row_has_eta = row.minutes.is_some();
+                let previous_has_eta = previous.minutes.is_some();
+                if (row_has_eta && !previous_has_eta)
+                    || (row_has_eta == previous_has_eta
+                        && (row.distance_m < previous.distance_m
+                            || (row.distance_m == previous.distance_m
+                                && minute_key(row.minutes) < minute_key(previous.minutes))))
                 {
                     *previous = row;
                 }
@@ -1665,6 +1669,21 @@ mod tests {
         .is_err());
         assert!(lrt::parse_schedule("invalid").is_err());
         assert!(lrt_rows(&lrt::stations().unwrap()[0], 0.0, lrt::Schedule::default()).is_empty());
+    }
+
+    #[test]
+    fn grouping_prefers_a_farther_eta_over_a_nearer_empty_row() {
+        let base = minibus_rows(10.0)[0].clone();
+        let mut nearer_empty = base.clone();
+        nearer_empty.distance_m = 10.0;
+        nearer_empty.minutes = None;
+        let mut farther_live = base;
+        farther_live.distance_m = 200.0;
+        farther_live.minutes = Some(4);
+        let grouped = group_departures(vec![nearer_empty, farther_live]);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].distance_m, 200.0);
+        assert_eq!(grouped[0].minutes, Some(4));
     }
 
     #[test]
