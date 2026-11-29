@@ -5970,6 +5970,18 @@ html[data-perf="critical"] .eta-digit {
   opacity: 0.75;
 }
 
+/* Tier overrides use !important, so the accessibility fallback must come
+   after them to keep reduced-motion Search instant instead of reduced. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-perf="low"] .search-screen.search-fresh {
+    animation: search-open-no-motion 1ms !important;
+  }
+
+  html[data-perf="low"] .search-screen.search-closing {
+    animation: search-close-no-motion 1ms !important;
+  }
+}
+
 /* ===== Amenity screens (廁所 / 水機) ===== */
 
 /* Mode-chip mask icons share the search-pill dark instead of the white

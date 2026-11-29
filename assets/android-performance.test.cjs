@@ -19,6 +19,9 @@ test('performance degradation is stepped and preserves search animationend state
   assert.match(css, /html\[data-perf="critical"\] \.search-screen\.search-fresh \{[\s\S]*?animation: search-open-no-motion 1ms !important;/);
   assert.match(css, /html\[data-perf="critical"\] \.search-screen\.search-closing \{[\s\S]*?animation: search-close-no-motion 1ms !important;/);
   assert.match(css, /:is\(html\[data-perf="low"\], html\[data-perf="critical"\]\) \.nearby-signal,/);
+  const lowOpen = css.indexOf('html[data-perf="low"] .search-screen.search-fresh {');
+  const reducedOverride = css.indexOf('@media (prefers-reduced-motion: reduce) {\n  html[data-perf="low"] .search-screen.search-fresh');
+  assert.ok(reducedOverride > lowOpen, 'reduced-motion no-motion override must come after low-tier motion');
 });
 
 test('live tracker sockets and interpolation suspend in the background', () => {
