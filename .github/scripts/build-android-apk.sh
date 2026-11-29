@@ -36,6 +36,11 @@ EOF
 # config resolves the relative keystore path from its Gradle project.
 export CARGO_TARGET_DIR="$build_root/target"
 gradle_project="$CARGO_TARGET_DIR/dx/hk-transit-app/release/android/app"
+# Regenerate the Gradle project on every build. Deleting or renaming an override
+# resource otherwise leaves the old generated copy beside the new one (for
+# example konggo_foreground.png next to konggo_foreground.xml), while retaining
+# the rest of CARGO_TARGET_DIR still preserves the Rust build cache.
+rm -rf "$gradle_project"
 # dx 0.7.10 always assembles before returning. Its first assembly lacks our
 # extra Kotlin sources; require fresh native output before the patched assembly.
 rm -f "$gradle_project/app/src/main/jniLibs/arm64-v8a/libmain.so"
