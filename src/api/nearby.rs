@@ -782,12 +782,9 @@ async fn trams(
                     let name_en = stop.name_en.clone();
                     async move {
                         let _slot = eta_slot().await;
-                        let rows = with_timeout(
-                            "tram ETA",
-                            ETA_REQUEST_TIMEOUT,
-                            tram::upcoming_departures(&code, *direction),
-                        )
-                        .await?;
+                        // The tram client budgets its primary and fallback feeds separately;
+                        // wrapping both in one nearby deadline would starve the fallback.
+                        let rows = tram::upcoming_departures(&code, *direction).await?;
                         Ok((code, *direction, name, name_en, distance, rows))
                     }
                 })

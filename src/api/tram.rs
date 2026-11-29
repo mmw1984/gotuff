@@ -514,7 +514,7 @@ async fn mobile_departures(
         ))
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::ACCEPT_LANGUAGE, "en")
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(3))
         .send()
         .await
         .map_err(|error| format!("電車 ETA 連線失敗：{error}"))?;
@@ -625,14 +625,32 @@ fn parse_mobile_departures(text: &str) -> Result<Vec<Departure>, MobileError> {
 }
 
 async fn legacy_departures(stop_code: &str) -> Result<Vec<Departure>, String> {
-    let xml = super::get_text(
-        &format!(
+    // Keep the fallback budget independent from the mobile feed's three
+    // seconds. The generic `get_text` client allows ninety seconds, which can
+    // consume the whole nearby-refresh budget after a slow primary failure.
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        super::client_builder(Duration::from_secs(2), Duration::from_secs(3))
+            .build()
+            .expect("tram legacy client")
+    });
+    let xml = CLIENT
+        .get(format!(
             "{SITE}nextTram/geteat.php?stop_code={}",
             urlencoding::encode(stop_code)
-        ),
-        SITE,
-    )
-    .await?;
+        ))
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (compatible; HKTransit/0.1)",
+        )
+        .header(reqwest::header::REFERER, SITE)
+        .send()
+        .await
+        .map_err(|error| format!("網絡連線失敗：{error}"))?
+        .error_for_status()
+        .map_err(|error| format!("服務暫時未能使用：{error}"))?
+        .text()
+        .await
+        .map_err(|error| format!("資料格式錯誤：{error}"))?;
     parse_departures(&xml)
 }
 
