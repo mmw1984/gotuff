@@ -3771,10 +3771,18 @@ fn NearbyResultRows(
                         },
                     ),
                     Some(api::nearby::DepartureKind::Ctb { .. }) => (
-                        "linear-gradient(180deg, #1E5CA8, #1A5297)".to_owned(),
+                        if joint {
+                            "linear-gradient(to bottom, rgba(255,255,255,0.16), rgba(0,0,0,0.22)), linear-gradient(to bottom right, #1E5CA8 49.5%, #EE171F 50.5%)".to_owned()
+                        } else {
+                            "linear-gradient(180deg, #1E5CA8, #1A5297)".to_owned()
+                        },
                         row.route.clone(),
                         "result-number",
-                        i18n::text(lang, i18n::Text::Citybus).to_owned(),
+                        if joint {
+                            format!("{} | {}", i18n::text(lang, i18n::Text::Kmb), i18n::text(lang, i18n::Text::Citybus))
+                        } else {
+                            i18n::text(lang, i18n::Text::Citybus).to_owned()
+                        },
                     ),
                     Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => {
                         let colour = mtr::line_colour(line_code);
