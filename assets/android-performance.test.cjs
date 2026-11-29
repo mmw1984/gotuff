@@ -65,6 +65,7 @@ test('startup defers non-home work and nearby ETA fanout is globally capped', ()
   assert.match(nearby, /ETA_GLOBAL_IN_FLIGHT: usize = 6/);
   assert.match(nearby, /ETA_REQUEST_TIMEOUT: std::time::Duration/);
   assert.match(nearby, /schedule::service_window\(row, &stop\.stop\)/);
+  assert.match(nearby, /gmb_service_minutes\(&etas, &service\)\.is_some\(\)\s*\|\|/);
   assert.doesNotMatch(nearby, /operator_timeout\(/);
   const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];
   assert.ok(acquisitions.length >= 6, 'every operator ETA job should acquire the global slot');

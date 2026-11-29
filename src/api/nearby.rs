@@ -513,6 +513,17 @@ fn ctb_rows(
         .collect()
 }
 
+fn gmb_service_minutes(etas: &[gmb::StopEtas], service: &Service) -> Option<i64> {
+    etas.iter()
+        .find(|eta| eta.route_id == service.id && eta.route_seq == service.direction)
+        .and_then(|eta| {
+            eta.eta
+                .iter()
+                .filter_map(|eta| minutes_until(eta.eta.as_deref()))
+                .min()
+        })
+}
+
 fn gmb_rows(
     stop: &NearbyStop,
     distance_m: f64,
@@ -522,15 +533,7 @@ fn gmb_rows(
     services
         .iter()
         .map(|service| {
-            let minutes = etas
-                .iter()
-                .find(|eta| eta.route_id == service.id && eta.route_seq == service.direction)
-                .and_then(|eta| {
-                    eta.eta
-                        .iter()
-                        .filter_map(|eta| minutes_until(eta.eta.as_deref()))
-                        .min()
-                });
+            let minutes = gmb_service_minutes(&etas, service);
             NearbyDeparture {
                 kind: DepartureKind::Gmb {
                     stop_id: stop.stop.clone(),
@@ -601,31 +604,33 @@ async fn minibus_departures(
             .into_iter()
             .map(|(stop, distance, routes)| async move {
                 let stop = NearbyStop::from(stop);
+                let etas = {
+                    let _slot = eta_slot().await;
+                    with_timeout("GMB ETA", ETA_REQUEST_TIMEOUT, gmb::stop_etas(&stop.stop)).await?
+                };
                 let services = routes
                     .iter()
                     .filter_map(|&id| {
                         let row = &catalog::routes()[id];
-                        (!matches!(
-                            schedule::service_window(row, &stop.stop),
-                            schedule::ServiceWindow::Inactive
-                        ))
-                        .then(|| Service {
+                        let service = Service {
                             route: row.number().to_owned(),
                             id: row.id.clone(),
                             direction: row.direction.clone(),
                             destination: row.destination.clone(),
                             destination_en: row.destination_en.clone(),
                             region: row.region.clone(),
-                        })
+                        };
+                        // A live prediction proves the service is running even when
+                        // the timetable pack lacks this stop/variant combination.
+                        (gmb_service_minutes(&etas, &service).is_some()
+                            || !matches!(
+                                schedule::service_window(row, &stop.stop),
+                                schedule::ServiceWindow::Inactive
+                            ))
+                        .then_some(service)
                     })
                     .collect::<Vec<_>>();
-                if services.is_empty() {
-                    return Ok(Vec::<NearbyDeparture>::new());
-                }
-                Ok(gmb_rows(&stop, distance, &services, {
-                    let _slot = eta_slot().await;
-                    with_timeout("GMB ETA", ETA_REQUEST_TIMEOUT, gmb::stop_etas(&stop.stop)).await?
-                }))
+                Ok(gmb_rows(&stop, distance, &services, etas))
             }),
     )
     .buffer_unordered(ETA_CONCURRENCY)
