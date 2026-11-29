@@ -33,7 +33,9 @@ test('webview inspection is debug-only and Android reports foreground transition
 });
 
 test('startup defers non-home work and nearby ETA fanout is globally capped', () => {
-  assert.match(app, /matches!\(screen\(\), Screen::Search\(_\)\)/);
+  assert.match(app, /search-index-refresh/);
+  assert.match(app, /Delay::new\(Duration::from_secs\(12\)\)\.await;/);
+  assert.match(app, /never as a side effect of the\s*\/\/ user opening Search/);
   assert.match(app, /Delay::new\(Duration::from_secs\(4\)\)\.await;\s*api::journey::warm\(\);/);
   assert.match(nearby, /ETA_GLOBAL_IN_FLIGHT: usize = 6/);
   const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];

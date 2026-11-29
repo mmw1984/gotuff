@@ -894,20 +894,37 @@ pub fn App() -> Element {
     let home_modes = use_signal(|| None::<HomeMode>);
     let bus_routes = use_signal(bundled_bus_routes);
     let mut search_routes = use_signal(api::search::bundled_index);
-    let mut search_index_requested = use_signal(|| false);
-    // The bundled index already drives Search. The multi-megabyte online
-    // catalog refresh used to start with the app and competed with first
-    // paint/location/map startup; fetch it only when Search is first opened.
-    use_effect(move || {
-        if search_index_requested() || !matches!(screen(), Screen::Search(_)) {
+    // The bundled index already drives Search. Refresh the multi-megabyte
+    // online catalog at most once a day, after startup has settled and only
+    // while Home is idle in the foreground — never as a side effect of the
+    // user opening Search.
+    use_future(move || async move {
+        Delay::new(Duration::from_secs(12)).await;
+        while !APP_FOREGROUND() || !matches!(*screen.peek(), Screen::Home) {
+            Delay::new(Duration::from_secs(2)).await;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if matches!(
+            store::STORE
+                .cache_get::<bool>("search-index-refresh", 1, now_ms)
+                .await,
+            Ok(Some(true))
+        ) {
             return;
         }
-        search_index_requested.set(true);
-        spawn(async move {
-            if let Ok(index) = api::search::route_index().await {
-                search_routes.set(index);
-            }
-        });
+        if let Ok(index) = api::search::route_index().await {
+            search_routes.set(index);
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let _ = store::STORE
+                .cache_put(
+                    "search-index-refresh",
+                    1,
+                    &true,
+                    Duration::from_secs(24 * 86_400),
+                    now_ms,
+                )
+                .await;
+        }
     });
     // Timetable pack update channel: restore a downloaded pack before the
     // graph warms so its first resolution sees it. The expensive journey
