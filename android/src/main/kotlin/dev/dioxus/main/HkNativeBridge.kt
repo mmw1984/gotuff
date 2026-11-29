@@ -165,13 +165,15 @@ class HkNativeBridge private constructor(
         return power?.currentThermalStatus ?: 0
     }
 
-    // Remaining thermal headroom, 0.0–1.0 on API 30+. NaN/1.0 means no useful
-    // signal; values near zero mean the OS is already throttling heavily.
+    // Android's thermal-headroom value is the fraction of the thermal envelope
+    // in use: 1.0 is the severe-throttling threshold. Negative means unsupported
+    // or unavailable, so the web layer does not mistake NaN for severe pressure.
     @JavascriptInterface
     fun thermalHeadroom(): Double {
-        if (Build.VERSION.SDK_INT < 30) return 1.0
+        if (Build.VERSION.SDK_INT < 30) return -1.0
         val power = powerManager ?: activity.getSystemService(PowerManager::class.java)
-        return power?.getThermalHeadroom(10)?.toDouble() ?: 1.0
+        val headroom = power?.getThermalHeadroom(10)?.toDouble() ?: return -1.0
+        return if (headroom.isNaN()) -1.0 else headroom
     }
 
     @JavascriptInterface

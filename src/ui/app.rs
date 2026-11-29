@@ -1522,13 +1522,14 @@ pub fn App() -> Element {
                         const cores = navigator.hardwareConcurrency || 8;
                         const saveData = navigator.connection?.saveData === true;
                         const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
-                        const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? 1);
-                        const headroom = Number.isFinite(rawHeadroom) ? rawHeadroom : 1;
-                        // Moderate thermal pressure (2+) means Android is already
-                        // restricting performance. Headroom under 0.5 catches severe
-                        // throttling before the status reaches the highest levels.
+                        const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? -1);
+                        const headroomAvailable = Number.isFinite(rawHeadroom) && rawHeadroom >= 0;
+                        // Android's headroom is the thermal envelope in use: 1.0
+                        // is severe throttling, so high values mean heat pressure.
+                        // Moderate thermal status (2+) means the OS is already
+                        // restricting performance; 0.8 catches the approach to severe.
                         const thermallyThrottled = config.thermalOptimization !== false &&
-                            (thermal >= 2 || headroom < 0.5);
+                            (thermal >= 2 || (headroomAvailable && rawHeadroom >= 0.8));
                         const automaticLow =
                             memory <= 6 || cores <= 4 || saveData || thermallyThrottled;
                         document.documentElement.dataset.thermal = String(thermal);

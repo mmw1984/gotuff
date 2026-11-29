@@ -119,14 +119,14 @@
     const memory = nativeMemory || navigator.deviceMemory || 8;
     const cores = navigator.hardwareConcurrency || 8;
     const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
-    const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? 1);
-    const headroom = Number.isFinite(rawHeadroom) ? rawHeadroom : 1;
+    const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? -1);
+    const headroomAvailable = Number.isFinite(rawHeadroom) && rawHeadroom >= 0;
     lowPowerModeCache =
       memory <= 6 ||
       cores <= 4 ||
       navigator.connection?.saveData === true ||
       thermal >= 2 ||
-      headroom < 0.5;
+      (headroomAvailable && rawHeadroom >= 0.8);
     lowPowerModeCheckedAt = now;
     return lowPowerModeCache;
   }
