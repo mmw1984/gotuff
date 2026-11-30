@@ -54,6 +54,9 @@ test('element morphs stay single-motion in Safari layouts', () => {
   // data-morph-active selects the mobile push-in rule.
   assert.ok(css.includes('.route-detail,\n  html[data-morph-active="route"] .route-detail {'));
   assert.match(css, /html\[data-morph-active="route"\] \.route-detail \{[\s\S]*?animation: regular-panel-in 260ms/);
+  const regularPanel = css.indexOf('animation: regular-panel-in 260ms');
+  const reducedRegular = css.indexOf('@media (min-width: 600px) and (min-height: 480px) and (prefers-reduced-motion: reduce)');
+  assert.ok(reducedRegular > regularPanel, 'regular-width reduced-motion rule must override the panel entrance');
   // The dismissed sheet's slide-down transform is !important, so the
   // replacement morph must explicitly win or both motions play at once.
   assert.ok(css.includes('body.morph-closing .route-detail[data-dismissed],\nbody.morph-closing .journey-screen[data-dismissed] {\n  transform: none !important;\n  transition: none !important;'));
