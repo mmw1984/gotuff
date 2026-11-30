@@ -6965,6 +6965,12 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
     font-size: clamp(26px, calc(var(--rw-panel-w) / 12), 34px);
   }
 
+  .live-source-menu {
+    top: calc(100% + 8px);
+    bottom: auto;
+    transform-origin: top right;
+  }
+
   .journey-sheet {
     box-shadow: 0 -4px 22px rgba(19, 33, 35, 0.12);
   }
