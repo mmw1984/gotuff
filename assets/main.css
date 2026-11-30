@@ -1,31 +1,4 @@
-@font-face {
-  font-family: "Geist";
-  src: url("fonts/Geist-Variable.woff2") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Glow Sans TC";
-  src: url("fonts/GlowSansTC-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Glow Sans TC";
-  src: url("fonts/GlowSansTC-Medium.woff2") format("woff2");
-  font-weight: 500;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Glow Sans TC";
-  src: url("fonts/GlowSansTC-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-display: swap;
-}
+/* Font faces are injected by the app shell with fingerprinted asset URLs. */
 
 :root {
   --sat: 0px;

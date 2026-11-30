@@ -5248,12 +5248,36 @@ fn RouteDetail(
                 let colour = route_colour.clone();
                 let mut projected_map_stops = projected_map_stops;
                 let task = spawn(async move {
-                    // Paint the estimated road-following line first — for road
-                    // vehicles it already hugs real streets, so the true CSDI
-                    // geometry swaps in over a plausible line instead of a
-                    // stop-to-stop chord or nothing at all.
+                    let bundled_shape = match &route {
+                        RouteSelection::Bus(bus) => {
+                            let operator = match bus.company {
+                                BusCompany::Kmb => "kmb",
+                                BusCompany::Ctb => "ctb",
+                            };
+                            api::shape::bundled_shape(
+                                operator,
+                                &bus.route,
+                                bus_direction_code(&bus.direction),
+                                &bus.service_type,
+                            )
+                        }
+                        RouteSelection::Gmb { choice, .. } => api::shape::bundled_shape(
+                            "gmb",
+                            &choice.route_id,
+                            &choice.route_seq,
+                            "",
+                        ),
+                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
+                    };
+                    // The road estimate is a fallback for routes missing
+                    // bundled geometry. Running it unconditionally blocks the
+                    // single-threaded web runtime for hundreds of milliseconds
+                    // (long routes can take seconds) even though the bundled
+                    // shape is already available immediately.
                     let mut drew_estimate = false;
-                    if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
+                    if bundled_shape.is_none()
+                        && matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. })
+                    {
                         let stop_ll = map_stops
                             .iter()
                             .map(|stop| (stop.lat, stop.lon))
@@ -5364,12 +5388,7 @@ fn RouteDetail(
                             // tracker interpolates `progress` on — prefer it
                             // so a reported fraction lands at the same bend;
                             // the TD fetch only fills its gaps.
-                            match api::shape::bundled_shape(
-                                operator,
-                                &bus.route,
-                                bound,
-                                &bus.service_type,
-                            ) {
+                            match bundled_shape {
                                 Some(shape) => Some(shape),
                                 None => {
                                     api::shape::route_shape(operator, &bus.route, bound, first_stop)
@@ -5383,12 +5402,7 @@ fn RouteDetail(
                             let stop_id = |index: usize| {
                                 map_stops.get(index).and_then(|stop| stop.id.parse().ok())
                             };
-                            match api::shape::bundled_shape(
-                                "gmb",
-                                &choice.route_id,
-                                &choice.route_seq,
-                                "",
-                            ) {
+                            match bundled_shape {
                                 Some(shape) => Some(shape),
                                 None => api::shape::gmb_route_shape(
                                     &choice.route_code,
