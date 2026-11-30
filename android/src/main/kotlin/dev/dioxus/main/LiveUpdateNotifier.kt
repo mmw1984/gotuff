@@ -98,7 +98,9 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
                 .setProgress(progress)
                 .setProgressTrackerIcon(Icon.createWithResource(context, android.R.drawable.ic_menu_directions)))
                 .setRequestPromotedOngoing(true)
-                .setShortCriticalText("$minutes min")
+            // No shortCriticalText: it has the highest chip precedence and
+            // would replace SystemUI's live countdown chronometer with a
+            // stale app-generated minute label.
         } else {
             builder.setProgress(1000, progress, false)
         }
