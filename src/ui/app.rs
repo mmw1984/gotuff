@@ -5160,10 +5160,15 @@ fn RouteDetail(
                         if (!el) return;
                         const startX = event.clientX;
                         const startScroll = el.scrollLeft;
+                        // Mandatory scroll-snap treats programmatic mouse-drag
+                        // scrolling as something to correct immediately. Snap
+                        // only after release so the drag can actually travel.
+                        el.style.scrollSnapType = "none";
                         const move = (moveEvent) => {
                             el.scrollLeft = startScroll - (moveEvent.clientX - startX);
                         };
                         const up = () => {
+                            el.style.scrollSnapType = "";
                             document.removeEventListener("pointermove", move, true);
                             document.removeEventListener("pointerup", up, true);
                             document.removeEventListener("pointercancel", up, true);
