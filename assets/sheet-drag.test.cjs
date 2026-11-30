@@ -100,6 +100,7 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         window: {
             innerHeight: 1000,
             addEventListener: (type, callback) => listeners.set("window:" + type, callback),
+            matchMedia: () => ({ matches: false }),
             setTimeout: (fn) => { fn(); return 0; },
         },
     });
