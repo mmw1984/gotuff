@@ -4530,7 +4530,18 @@ fn GmbSearchRow(
         },
     );
     let selection = options.first().cloned();
-    let alternatives = options.clone();
+    let alternatives = match details.peek().get(&key) {
+        Some(Ok(variants)) => gmb_options(&summary, variants),
+        _ => gmb_options(
+            &summary,
+            catalog::gmb_variants(&summary.region, &summary.route_code),
+        ),
+    };
+    let alternatives = if alternatives.is_empty() {
+        options.clone()
+    } else {
+        alternatives
+    };
     let region_label = region_name(&summary.region, lang);
     let visible_id = format!("gmb-visible-{}|{}", summary.region, summary.route_code);
 
@@ -5129,6 +5140,27 @@ fn RouteDetail(
                             const active = Number(el.dataset.activeIndex || 0);
                             if (index !== active) window.__hkDirPagerSend?.(index);
                         }
+                    }, { capture: true, passive: true });
+                }
+                if (!window.__hkWrcMouseDragBound) {
+                    window.__hkWrcMouseDragBound = true;
+                    document.addEventListener("pointerdown", (event) => {
+                        if (event.pointerType === "touch") return;
+                        const el = event.target?.closest?.(".wrc-scroll");
+                        if (!el) return;
+                        const startX = event.clientX;
+                        const startScroll = el.scrollLeft;
+                        const move = (moveEvent) => {
+                            el.scrollLeft = startScroll - (moveEvent.clientX - startX);
+                        };
+                        const up = () => {
+                            document.removeEventListener("pointermove", move, true);
+                            document.removeEventListener("pointerup", up, true);
+                            document.removeEventListener("pointercancel", up, true);
+                        };
+                        document.addEventListener("pointermove", move, true);
+                        document.addEventListener("pointerup", up, true);
+                        document.addEventListener("pointercancel", up, true);
                     }, { capture: true, passive: true });
                 }
                 window.__hkDirPagerSend = (index) => dioxus.send({ id: String(index), kind: "dir-page" });

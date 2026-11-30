@@ -3054,6 +3054,12 @@ body.nav-exiting .amenity-screen.under-spot {
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  cursor: grab;
+  user-select: none;
+}
+
+.wrc-scroll:active {
+  cursor: grabbing;
 }
 
 .wrc-scroll::-webkit-scrollbar {
@@ -6871,9 +6877,10 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
 
   .live-source-chip {
     position: fixed;
-    top: auto;
+    z-index: 5;
+    top: calc(var(--rw-inset-t) + 8px);
     right: calc(var(--rw-inset-r) + 14px);
-    bottom: calc(var(--route-sheet-compact) + 8px);
+    bottom: auto;
   }
 
   @keyframes regular-panel-in {
@@ -6965,7 +6972,7 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   }
 
   .route-arrival-card {
-    padding-top: 2px;
+    padding-top: 34px;
   }
 
   .wrc-eta-num {
