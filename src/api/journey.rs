@@ -445,9 +445,15 @@ pub struct JourneyOption {
 /// then correct walks with PedRoute and waits with the official ETA feeds.
 /// The bundled offline pack remains the fallback for connectivity failures,
 /// quota errors and empty cloud results.
-pub async fn plan(origin: Coordinates, destination: Coordinates) -> Vec<JourneyOption> {
-    if let Some(options) = plan_transitous(origin, destination).await {
-        return options;
+pub async fn plan(
+    origin: Coordinates,
+    destination: Coordinates,
+    cloud_routing: bool,
+) -> Vec<JourneyOption> {
+    if cloud_routing {
+        if let Some(options) = plan_transitous(origin, destination).await {
+            return options;
+        }
     }
     plan_offline(origin, destination).await
 }
@@ -3215,6 +3221,7 @@ mod tests {
                 lat: 22.2801,
                 lon: 114.1821,
             },
+            true,
         )
         .await;
         assert!(!options.is_empty());

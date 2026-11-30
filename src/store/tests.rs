@@ -397,6 +397,7 @@ fn settings_defaults_partial_json_and_round_trip() {
             search_animation: crate::store::SearchAnimation::B,
             performance_mode: crate::store::PerformanceMode::On,
             thermal_optimization: false,
+            cloud_routing: false,
             home: Some(crate::store::QuickPlace {
                 lat: 22.3,
                 lon: 114.1,

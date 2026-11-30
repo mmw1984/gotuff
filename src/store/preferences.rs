@@ -78,6 +78,10 @@ pub struct Settings {
     pub performance_mode: PerformanceMode,
     /// Include Android thermal pressure in the automatic performance decision.
     pub thermal_optimization: bool,
+    /// Use Transitous for cloud journey planning. This sends the requested
+    /// origin and destination to the hosted service; disabling it keeps
+    /// planning entirely on the bundled offline network.
+    pub cloud_routing: bool,
     /// Saved 屋企 quick-jump location.
     pub home: Option<QuickPlace>,
     /// Saved 公司 quick-jump location.
@@ -95,6 +99,7 @@ impl Default for Settings {
             search_animation: SearchAnimation::A,
             performance_mode: PerformanceMode::Auto,
             thermal_optimization: true,
+            cloud_routing: true,
             home: None,
             work: None,
         }

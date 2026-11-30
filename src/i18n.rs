@@ -175,6 +175,8 @@ translations! {
     PerformanceAuto => "自動", "Auto";
     PerformanceOn => "開啟", "On";
     PerformanceOff => "關閉", "Off";
+    CloudRoutingSetting => "雲端路線規劃", "Cloud journey planning";
+    CloudRoutingHint => "會將起點同終點傳送畀 Transitous；關閉後只用離線規劃", "Sends your origin and destination to Transitous; off uses offline planning";
     ThermalOptimizationSetting => "發熱時優化效能", "Optimize when hot";
     ThermalOptimizationHint => "按熱壓分級減少動畫同埋地圖更新", "Steps down motion and map updates as heat rises";
     PerformanceStatusSetting => "實機效能狀態", "Device performance status";
