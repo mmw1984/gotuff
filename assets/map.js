@@ -1544,8 +1544,16 @@
       paint: {
         "fill-color": "#1a73e8",
         "fill-opacity": 0.14,
-        "fill-outline-color": "#1a73e8",
-        "fill-outline-opacity": 0.3,
+      },
+    });
+    map.addLayer({
+      id: "hk-nav-accuracy-outline",
+      type: "line",
+      source: "hk-nav-accuracy",
+      paint: {
+        "line-color": "#1a73e8",
+        "line-opacity": 0.3,
+        "line-width": 1,
       },
     });
     map.addLayer({

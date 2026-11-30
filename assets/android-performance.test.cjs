@@ -93,3 +93,17 @@ test('startup defers non-home work and nearby ETA fanout is globally capped', ()
   const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];
   assert.ok(acquisitions.length >= 6, 'every operator ETA job should acquire the global slot');
 });
+
+test('web runtime avoids invalid font and map paint resources', () => {
+  assert.doesNotMatch(css, /@font-face/);
+  assert.match(app, /asset!\("\/assets\/fonts\/Geist-Variable\.woff2"\)/);
+  assert.doesNotMatch(map, /fill-outline-opacity/);
+  assert.match(map, /id: "hk-nav-accuracy-outline"[\s\S]*"line-opacity": 0\.3/);
+});
+
+test('bundled route shapes resolve before the expensive road estimate fallback', () => {
+  const bundled = app.indexOf('let bundled_shape = match &route');
+  const estimate = app.indexOf('api::roadnet::estimate_path(&stop_ll)');
+  assert.ok(bundled >= 0 && estimate > bundled);
+  assert.match(app, /if bundled_shape\.is_none\(\)\s*&& matches!\(route, RouteSelection::Bus\(_\) \| RouteSelection::Gmb \{ \.\. \}\)/);
+});

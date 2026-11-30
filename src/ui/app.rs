@@ -1499,10 +1499,16 @@ pub fn App() -> Element {
                         const el = event.target;
                         if (!el.matches?.(".nearby-pager")) return;
                         const width = Math.max(el.clientWidth, 1);
-                        const index = Math.min(
-                            Math.max(el.children.length - 1, 0),
-                            Math.round(el.scrollLeft / width),
-                        );
+                        const position = el.scrollLeft / width;
+                        const current = Number(el.dataset.hkPageIndex || "0");
+                        // Hysteresis: a deliberate 35% drag moves one page,
+                        // while tiny scroll-snap adjustments do not oscillate.
+                        let index = Math.round(position);
+                        if (index === current) {
+                            if (position > current + 0.35) index = current + 1;
+                            if (position < current - 0.35) index = current - 1;
+                        }
+                        index = Math.min(Math.max(el.children.length - 1, 0), Math.max(0, index));
                         const key = el.dataset.rowKey || "";
                         if (el.dataset.hkPageIndex !== String(index)) {
                             el.dataset.hkPageIndex = String(index);
@@ -4530,7 +4536,18 @@ fn GmbSearchRow(
         },
     );
     let selection = options.first().cloned();
-    let alternatives = options.clone();
+    let alternatives = match details.peek().get(&key) {
+        Some(Ok(variants)) => gmb_options(&summary, variants),
+        _ => gmb_options(
+            &summary,
+            catalog::gmb_variants(&summary.region, &summary.route_code),
+        ),
+    };
+    let alternatives = if alternatives.is_empty() {
+        options.clone()
+    } else {
+        alternatives
+    };
     let region_label = region_name(&summary.region, lang);
     let visible_id = format!("gmb-visible-{}|{}", summary.region, summary.route_code);
 
@@ -5001,6 +5018,34 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<I
     }
 }
 
+fn gmb_opposite_choice(choice: &GmbOption, alternatives: &[GmbOption]) -> Option<GmbOption> {
+    alternatives
+        .iter()
+        .find(|item| item.route_id == choice.route_id && item.route_seq != choice.route_seq)
+        .cloned()
+}
+
+fn gmb_variant_choice(
+    route_id: &str,
+    current: &GmbOption,
+    alternatives: &[GmbOption],
+) -> Option<GmbOption> {
+    alternatives
+        .iter()
+        .find(|item| {
+            item.route_id == route_id
+                && item.destination == current.destination
+                && item.origin == current.origin
+        })
+        .or_else(|| {
+            alternatives
+                .iter()
+                .find(|item| item.route_id == route_id && item.destination == current.destination)
+        })
+        .or_else(|| alternatives.iter().find(|item| item.route_id == route_id))
+        .cloned()
+}
+
 /// Canonical left→right order of the two direction pages on the route card,
 /// independent of which direction is currently selected: outbound/first
 /// direction is page 0, inbound/second is page 1 (Wheels ordering).
@@ -5061,13 +5106,10 @@ fn RouteDetail(
             RouteSelection::Gmb {
                 choice,
                 alternatives,
-            } => alternatives
-                .iter()
-                .find(|item| *item != choice)
-                .map(|alternative| RouteSelection::Gmb {
-                    choice: alternative.clone(),
-                    alternatives: alternatives.clone(),
-                }),
+            } => gmb_opposite_choice(choice, alternatives).map(|alternative| RouteSelection::Gmb {
+                choice: alternative,
+                alternatives: alternatives.clone(),
+            }),
             RouteSelection::Rail {
                 code,
                 light_rail,
@@ -5095,15 +5137,49 @@ fn RouteDetail(
                         const el = event.target;
                         if (!el.matches?.(".wrc-scroll")) return;
                         const width = Math.max(el.clientWidth, 1);
-                        const index = Math.min(
-                            Math.max(el.children.length - 1, 0),
-                            Math.round(el.scrollLeft / width),
-                        );
-                        if (el.dataset.hkDirIndex !== String(index)) {
-                            el.dataset.hkDirIndex = String(index);
-                            const active = Number(el.dataset.activeIndex || 0);
-                            if (index !== active) window.__hkDirPagerSend?.(index);
-                        }
+                        window.clearTimeout(el.hkDirSettle);
+                        el.hkDirSettle = window.setTimeout(() => {
+                            // Only commit a direction swipe after scrolling
+                            // settles; switching mid-drag can reverse the
+                            // direction while the finger/mouse is still moving
+                            // the same way.
+                            const position = el.scrollLeft / width;
+                            const index = Math.min(
+                                Math.max(el.children.length - 1, 0),
+                                Math.max(0, Math.round(position)),
+                            );
+                            if (el.dataset.hkDirIndex !== String(index)) {
+                                el.dataset.hkDirIndex = String(index);
+                                const active = Number(el.dataset.activeIndex || 0);
+                                if (index !== active) window.__hkDirPagerSend?.(index);
+                            }
+                        }, 120);
+                    }, { capture: true, passive: true });
+                }
+                if (!window.__hkWrcMouseDragBound) {
+                    window.__hkWrcMouseDragBound = true;
+                    document.addEventListener("pointerdown", (event) => {
+                        if (event.pointerType === "touch") return;
+                        const el = event.target?.closest?.(".wrc-scroll");
+                        if (!el) return;
+                        const startX = event.clientX;
+                        const startScroll = el.scrollLeft;
+                        // Mandatory scroll-snap treats programmatic mouse-drag
+                        // scrolling as something to correct immediately. Snap
+                        // only after release so the drag can actually travel.
+                        el.style.scrollSnapType = "none";
+                        const move = (moveEvent) => {
+                            el.scrollLeft = startScroll - (moveEvent.clientX - startX);
+                        };
+                        const up = () => {
+                            el.style.scrollSnapType = "";
+                            document.removeEventListener("pointermove", move, true);
+                            document.removeEventListener("pointerup", up, true);
+                            document.removeEventListener("pointercancel", up, true);
+                        };
+                        document.addEventListener("pointermove", move, true);
+                        document.addEventListener("pointerup", up, true);
+                        document.addEventListener("pointercancel", up, true);
                     }, { capture: true, passive: true });
                 }
                 window.__hkDirPagerSend = (index) => dioxus.send({ id: String(index), kind: "dir-page" });
@@ -5248,12 +5324,36 @@ fn RouteDetail(
                 let colour = route_colour.clone();
                 let mut projected_map_stops = projected_map_stops;
                 let task = spawn(async move {
-                    // Paint the estimated road-following line first — for road
-                    // vehicles it already hugs real streets, so the true CSDI
-                    // geometry swaps in over a plausible line instead of a
-                    // stop-to-stop chord or nothing at all.
+                    let bundled_shape = match &route {
+                        RouteSelection::Bus(bus) => {
+                            let operator = match bus.company {
+                                BusCompany::Kmb => "kmb",
+                                BusCompany::Ctb => "ctb",
+                            };
+                            api::shape::bundled_shape(
+                                operator,
+                                &bus.route,
+                                bus_direction_code(&bus.direction),
+                                &bus.service_type,
+                            )
+                        }
+                        RouteSelection::Gmb { choice, .. } => api::shape::bundled_shape(
+                            "gmb",
+                            &choice.route_id,
+                            &choice.route_seq,
+                            "",
+                        ),
+                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
+                    };
+                    // The road estimate is a fallback for routes missing
+                    // bundled geometry. Running it unconditionally blocks the
+                    // single-threaded web runtime for hundreds of milliseconds
+                    // (long routes can take seconds) even though the bundled
+                    // shape is already available immediately.
                     let mut drew_estimate = false;
-                    if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
+                    if bundled_shape.is_none()
+                        && matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. })
+                    {
                         let stop_ll = map_stops
                             .iter()
                             .map(|stop| (stop.lat, stop.lon))
@@ -5364,12 +5464,7 @@ fn RouteDetail(
                             // tracker interpolates `progress` on — prefer it
                             // so a reported fraction lands at the same bend;
                             // the TD fetch only fills its gaps.
-                            match api::shape::bundled_shape(
-                                operator,
-                                &bus.route,
-                                bound,
-                                &bus.service_type,
-                            ) {
+                            match bundled_shape {
                                 Some(shape) => Some(shape),
                                 None => {
                                     api::shape::route_shape(operator, &bus.route, bound, first_stop)
@@ -5383,12 +5478,7 @@ fn RouteDetail(
                             let stop_id = |index: usize| {
                                 map_stops.get(index).and_then(|stop| stop.id.parse().ok())
                             };
-                            match api::shape::bundled_shape(
-                                "gmb",
-                                &choice.route_id,
-                                &choice.route_seq,
-                                "",
-                            ) {
+                            match bundled_shape {
                                 Some(shape) => Some(shape),
                                 None => api::shape::gmb_route_shape(
                                     &choice.route_code,
@@ -5765,6 +5855,37 @@ fn RouteDetail(
             .any(|item| item.route_id != choice.route_id),
         _ => false,
     };
+    let mut seen_variant_ids = std::collections::HashSet::new();
+    let gmb_variant_targets = match &route {
+        RouteSelection::Gmb {
+            choice,
+            alternatives,
+        } if gmb_multi_variant => alternatives
+            .iter()
+            .filter(|item| item.route_id != choice.route_id)
+            .filter(|item| seen_variant_ids.insert(item.route_id.clone()))
+            .filter_map(|item| {
+                gmb_variant_choice(&item.route_id, choice, alternatives)
+                    .map(|target| (item.route_id.clone(), target))
+            })
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let route_card_key = match &route {
+        RouteSelection::Bus(bus) => format!(
+            "bus-{:?}-{}-{}-{}",
+            bus.company, bus.route, bus.direction, bus.service_type
+        ),
+        RouteSelection::Gmb { choice, .. } => {
+            format!("gmb-{}-{}", choice.route_id, choice.route_seq)
+        }
+        RouteSelection::Rail {
+            code,
+            light_rail,
+            direction,
+        } => format!("rail-{code}-{light_rail}-{direction}"),
+        RouteSelection::Tram { direction } => format!("tram-{direction:?}"),
+    };
     let eta_data = eta_rows();
     let _has_eta_rows = eta_data
         .as_ref()
@@ -6063,7 +6184,7 @@ fn RouteDetail(
                         "data-active-index": "{active_page_index}",
                         if active_page_index == 1 {
                             if let Some(ref target) = dir_page_target() {
-                                div { class: "wrc-page",
+                                div { class: "wrc-page wrc-preview",
                                     div { class: "wrc-card",
                                         div { class: "wrc-head",
                                             DirectionArrowIcon { up: true }
@@ -6082,6 +6203,7 @@ fn RouteDetail(
                         }
                         div { class: "wrc-page",
                             div { class: "wrc-card",
+                                key: "current-{route_card_key}",
                                 div { class: "wrc-head",
                                     DirectionArrowIcon { up: true }
                                     if tram_terminus {
@@ -6156,7 +6278,7 @@ fn RouteDetail(
                         }
                         if active_page_index == 0 {
                             if let Some(ref target) = dir_page_target() {
-                                div { class: "wrc-page",
+                                div { class: "wrc-page wrc-preview",
                                     div { class: "wrc-card",
                                         div { class: "wrc-head",
                                             DirectionArrowIcon { up: true }
@@ -6166,7 +6288,9 @@ fn RouteDetail(
                                                 span { {i18n::destination(lang, target.destination(lang).as_ref())} }
                                             }
                                         }
-                                        div { class: "wrc-station", "{i18n::destination(lang, target.destination(lang).as_ref())}" }
+                                        div { class: "wrc-station",
+                                            "{station_label(active_stop.as_ref(), is_tram, lang).unwrap_or_else(|| Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
+                                        }
                                     }
                                 }
                             }
@@ -6215,18 +6339,18 @@ fn RouteDetail(
                 // Variant picker (正常班次/特別班次) — only when the route
                 // actually has more than one service variant. A plain
                 // two-direction GMB route switches via 對頭線 like a bus.
-                if let RouteSelection::Gmb { choice, alternatives } = &route {
+                if let RouteSelection::Gmb { alternatives, .. } = &route {
                     if gmb_multi_variant {
                         div { class: "gmb-direction-options",
-                            for alternative in alternatives.iter().filter(|item| item != &choice) {
+                            for (variant_id, target) in gmb_variant_targets.iter() {
                                 {
                                     let selection = RouteSelection::Gmb {
-                                        choice: alternative.clone(),
+                                        choice: target.clone(),
                                         alternatives: alternatives.clone(),
                                     };
                                     rsx! {
                                         button {
-                                            key: "{alternative.route_id}-{alternative.route_seq}-{alternative.description}",
+                                            key: "variant-{variant_id}-{target.route_seq}",
                                             onclick: move |_| {
                                                 if let Some(task) = refresh_task.write().take() {
                                                     task.cancel();
@@ -6234,7 +6358,7 @@ fn RouteDetail(
                                                 haptic(Haptic::Light);
                                                 on_swap.call(selection.clone());
                                             },
-                                            "{i18n::gmb_alternative(lang, &alternative.description, &alternative.destination)}"
+                                            "{i18n::gmb_alternative(lang, &target.description, &target.destination)}"
                                         }
                                     }
                                 }
@@ -10407,6 +10531,57 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].len(), 2);
         assert!(groups.iter().all(|group| group[0].show_variant));
+    }
+
+    fn gmb_test_option(route_id: &str, route_seq: &str) -> super::GmbOption {
+        super::GmbOption {
+            region: "HKI".to_owned(),
+            route_code: "3".to_owned(),
+            route_id: route_id.to_owned(),
+            route_seq: route_seq.to_owned(),
+            origin: if route_seq == "1" { "甲" } else { "乙" }.to_owned(),
+            destination: if route_seq == "1" { "乙" } else { "甲" }.to_owned(),
+            origin_en: String::new(),
+            destination_en: String::new(),
+            description: if route_id == "special" {
+                "特別班次"
+            } else {
+                "正常班次"
+            }
+            .to_owned(),
+            show_variant: true,
+        }
+    }
+
+    #[test]
+    fn gmb_opposite_direction_stays_inside_the_selected_variant() {
+        let alternatives = vec![
+            gmb_test_option("normal", "1"),
+            gmb_test_option("normal", "2"),
+            gmb_test_option("special", "1"),
+        ];
+        let normal_one = gmb_test_option("normal", "1");
+        let special_one = gmb_test_option("special", "1");
+        assert_eq!(
+            super::gmb_opposite_choice(&normal_one, &alternatives).map(|choice| choice.route_seq),
+            Some("2".to_owned())
+        );
+        assert!(super::gmb_opposite_choice(&special_one, &alternatives).is_none());
+    }
+
+    #[test]
+    fn gmb_variant_switch_prefers_the_same_direction_when_available() {
+        let alternatives = vec![
+            gmb_test_option("normal", "1"),
+            gmb_test_option("normal", "2"),
+            gmb_test_option("special", "1"),
+            gmb_test_option("special", "2"),
+        ];
+        let choice =
+            super::gmb_variant_choice("special", &gmb_test_option("normal", "2"), &alternatives)
+                .expect("matching special direction");
+        assert_eq!(choice.route_id, "special");
+        assert_eq!(choice.route_seq, "2");
     }
 
     fn rail_test_stops(codes: &[&str]) -> Vec<super::map::MapStop> {
