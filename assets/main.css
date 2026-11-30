@@ -1065,6 +1065,28 @@ body.nav-exiting-search .search-screen.search-under {
   visibility: visible !important;
 }
 
+/* Route → Search morph-back: reveal Search through the inverse clip while
+   Route shrinks into its row. Without this the opaque search page becomes
+   fully visible at the first exit frame, hiding the shared map before the
+   morph has actually moved there — the single-frame white flash. */
+body.morph-closing.nav-exiting-search .search-screen.search-under {
+  animation: morph-reveal 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
+}
+
+@keyframes morph-reveal {
+  from {
+    clip-path: inset(
+      var(--morph-to-top, 40vh) var(--morph-to-right, 0px)
+      var(--morph-to-bottom, 40vh) var(--morph-to-left, 0px)
+      round var(--morph-to-radius, 14px)
+    );
+  }
+
+  to {
+    clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
+  }
+}
+
 .search-morph-pill {
   display: none;
 }
@@ -5968,6 +5990,31 @@ html[data-perf="critical"] .eta-digit {
   opacity: 0.75;
 }
 
+@keyframes search-reveal-reduced {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes search-reveal-no-motion {
+  from { opacity: 1; }
+  to { opacity: 1; }
+}
+
+html[data-perf="low"] body.morph-closing.nav-exiting-search .search-screen.search-under {
+  animation: search-reveal-reduced 160ms ease-out both !important;
+}
+
+html[data-perf="critical"] body.morph-closing.nav-exiting-search .search-screen.search-under {
+  animation: search-reveal-no-motion 1ms both !important;
+}
+
 /* Tier overrides use !important, so the accessibility fallback must come
    after them to keep reduced-motion Search instant instead of reduced. */
 @media (prefers-reduced-motion: reduce) {
@@ -5977,6 +6024,10 @@ html[data-perf="critical"] .eta-digit {
 
   html[data-perf="low"] .search-screen.search-closing {
     animation: search-close-no-motion 1ms !important;
+  }
+
+  html[data-perf] body.morph-closing.nav-exiting-search .search-screen.search-under {
+    animation: search-reveal-no-motion 1ms !important;
   }
 }
 

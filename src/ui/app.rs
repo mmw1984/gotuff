@@ -5041,6 +5041,7 @@ fn RouteDetail(
 ) -> Element {
     let app_foreground = APP_FOREGROUND();
     let mut route_stops = use_signal(|| None::<Result<Vec<RouteStop>, String>>);
+    let mut route_stops_selection = use_signal(|| None::<RouteSelection>);
     let mut eta_rows = use_signal(|| None::<Result<Vec<EtaDisplay>, ()>>);
     let mut retry_eta = use_signal(|| None::<oneshot::Sender<()>>);
     let mut interchanges = use_signal(Vec::<kmb::InterchangeEta>::new);
@@ -5141,6 +5142,7 @@ fn RouteDetail(
         if let Some(previous) = refresh_task.write().take() {
             previous.cancel();
         }
+        route_stops_selection.set(None);
         route_stops.set(None);
         eta_rows.set(None);
         interchanges.set(Vec::new());
@@ -5150,13 +5152,27 @@ fn RouteDetail(
         let initial_stop = initial_stop_for_load.clone();
         let mut route_stops = route_stops;
         let mut selected_stop = selected_stop;
+        // Bundled stop lists are synchronous: publish them in the same
+        // navigation frame instead of yielding to a spawn first. That is what
+        // lets the map swap directly to the new route rather than clearing
+        // (or worse, keeping the previous line) for several hundred ms.
+        if let Some(stops) = bundled_route_stops(&route) {
+            selected_stop.set(
+                initial_stop
+                    .as_deref()
+                    .filter(|id| stops.iter().any(|stop| stop.id == *id))
+                    .map(str::to_owned)
+                    .or_else(|| nearest_stop_id(&stops, location).map(str::to_owned))
+                    .or_else(|| stops.first().map(|stop| stop.id.clone())),
+            );
+            route_stops_selection.set(Some(route.clone()));
+            route_stops.set(Some(Ok(stops)));
+            return;
+        }
         let task = spawn(async move {
-            let result = match bundled_route_stops(&route) {
-                Some(stops) => Ok(stops),
-                None => match load_route_stops(&route).await {
-                    Ok(stops) if stops.is_empty() => Err(text(lang, Text::NoRouteStops).to_owned()),
-                    result => result,
-                },
+            let result = match load_route_stops(&route).await {
+                Ok(stops) if stops.is_empty() => Err(text(lang, Text::NoRouteStops).to_owned()),
+                result => result,
             };
             if let Ok(stops) = &result {
                 selected_stop.set(
@@ -5168,6 +5184,7 @@ fn RouteDetail(
                         .or_else(|| stops.first().map(|stop| stop.id.clone())),
                 );
             }
+            route_stops_selection.set(Some(route.clone()));
             route_stops.set(Some(result));
         });
         route_load_task.set(Some(task));
@@ -5185,9 +5202,16 @@ fn RouteDetail(
         route_colour,
         lang,
         initial_stop_for_map,
+        route_stops,
+        route_stops_selection,
     )| {
         if let Some(previous) = map_task.write().take() {
             previous.cancel();
+        }
+        if route_stops_selection().as_ref() != Some(&route_for_map) {
+            projected_map_stops.set(Vec::new());
+            map::clear();
+            return;
         }
         match route_stops() {
             Some(Ok(stops)) => {
@@ -5287,8 +5311,8 @@ fn RouteDetail(
                                 tram::Direction::Eastbound => tram::Direction::Westbound,
                                 tram::Direction::Westbound => tram::Direction::Eastbound,
                             };
-                            if let Ok(other_stops) =
-                                load_route_stops(&RouteSelection::Tram { direction: other }).await
+                            if let Some(other_stops) =
+                                bundled_route_stops(&RouteSelection::Tram { direction: other })
                             {
                                 let other_map_stops: Vec<super::map::MapStop> = other_stops
                                     .iter()
@@ -6374,7 +6398,29 @@ fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
                     .collect(),
             );
         }
-        RouteSelection::Tram { .. } => return None,
+        RouteSelection::Tram { direction } => {
+            let stops = tram::bundled_stops().ok()?;
+            let order = tram::bundled_direction_order(*direction).ok()?;
+            return Some(
+                order
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, code)| {
+                        stops
+                            .iter()
+                            .find(|stop| &stop.code == code)
+                            .map(|stop| RouteStop {
+                                id: stop.code.clone(),
+                                sequence: (index + 1).to_string(),
+                                name_tc: stop.name_tc.clone(),
+                                name_en: stop.name_en.clone(),
+                                lat: Some(stop.lat),
+                                lon: Some(stop.lon),
+                            })
+                    })
+                    .collect(),
+            );
+        }
     };
     Some(
         catalog::route_stops(operator, id, direction, service_type)?
@@ -10192,6 +10238,21 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(services, ["2"]);
+    }
+
+    #[test]
+    fn bundled_tram_route_details_are_available_without_a_network_wait() {
+        use super::{bundled_route_stops, RouteSelection};
+
+        let stops = bundled_route_stops(&RouteSelection::Tram {
+            direction: crate::api::tram::Direction::Eastbound,
+        })
+        .expect("bundled eastbound tram stops");
+        assert!(stops.len() > 50);
+        assert!(stops
+            .iter()
+            .all(|stop| stop.lat.is_some() && stop.lon.is_some()));
+        assert_eq!(stops.first().map(|stop| stop.id.as_str()), Some("KTT"));
     }
 
     #[test]
