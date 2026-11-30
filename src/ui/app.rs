@@ -2579,6 +2579,9 @@ if (window.__hkMeasurePill !== measurePill) {
                         initial_stop: initial_stop(),
                         location: device_location_available().then_some(device_location()),
                         on_close: move |_| {
+                            // Close means leave the route, not step back through
+                            // the stops the rider inspected inside it.
+                            stop_history.set(Vec::new());
                             request_navigation_back();
                         },
                         on_swap: move |route| {
