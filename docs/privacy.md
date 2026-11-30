@@ -1,14 +1,19 @@
 # Journey planning privacy
 
-Every network request during planning must be identical for all users:
-whole-dataset downloads only. Never send origins, destinations, nearby stop
-IDs, or journey-specific ETA requests as part of planning.
+KongGo's bundled `hk-planner` crate accepts data from its caller and has no
+network dependencies. Its dependency-graph test enforces that boundary,
+including transitive dependencies.
 
-The `hk-planner` crate accepts data from its caller and has no network
-dependencies. Its dependency-graph test enforces this boundary, including
-transitive dependencies. Network loaders remain in the app; this extraction
-does not change their existing download behaviour. Offline data packs and
-map privacy are separate follow-up stages.
+Cloud journey planning is enabled by default for better routes. In that mode
+the exact requested origin and destination are sent to the hosted
+Transitous/MOTIS service, and returned candidate journeys may be corrected
+with journey-specific official operator ETA and pedestrian-routing requests.
+Users can turn off **雲端路線規劃 / Cloud journey planning** in Settings; the
+app then plans statically from the bundled transport network without sending
+the endpoints to Transitous or journey-specific walking/ETA correction
+services.
+
+Offline data packs and map privacy are separate follow-up stages.
 
 Run workspace checks with:
 

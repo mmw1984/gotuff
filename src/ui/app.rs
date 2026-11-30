@@ -953,6 +953,7 @@ pub fn App() -> Element {
     let mut search_animation = use_signal(store::SearchAnimation::default);
     let mut performance_mode = use_signal(store::PerformanceMode::default);
     let mut thermal_optimization = use_signal(|| true);
+    let mut cloud_routing = use_signal(|| true);
     let mut onboarded = use_signal(|| None::<bool>);
     let mut quick_places = use_signal(|| (None::<store::QuickPlace>, None::<store::QuickPlace>));
     let mut quick_places_open = use_signal(|| false);
@@ -1082,6 +1083,7 @@ pub fn App() -> Element {
         search_animation.set(settings.search_animation);
         performance_mode.set(settings.performance_mode);
         thermal_optimization.set(settings.thermal_optimization);
+        cloud_routing.set(settings.cloud_routing);
         language.set(match settings.language {
             store::Language::ZhHk => Lang::ZhHk,
             store::Language::En => Lang::En,
@@ -2518,6 +2520,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 search_animation,
                                 performance_mode,
                                 thermal_optimization,
+                                cloud_routing,
                                 on_close: move |_| request_navigation_back(),
                             }
                         }
@@ -2713,6 +2716,7 @@ if (window.__hkMeasurePill !== measurePill) {
                     destination,
                     dest_label,
                     lang: language(),
+                    cloud_routing,
                     under,
                     on_close: move |_| {
                         map::clear();
@@ -7925,6 +7929,7 @@ fn SettingsSheet(
     mut search_animation: Signal<store::SearchAnimation>,
     mut performance_mode: Signal<store::PerformanceMode>,
     mut thermal_optimization: Signal<bool>,
+    mut cloud_routing: Signal<bool>,
     on_close: EventHandler<()>,
 ) -> Element {
     let lang = language();
@@ -8004,6 +8009,27 @@ fn SettingsSheet(
                                     "{label}"
                                 }
                             }
+                        }
+                    }
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::CloudRoutingSetting)}" }
+                            p { "{text(lang, Text::CloudRoutingHint)}" }
+                        }
+                        button {
+                            class: if cloud_routing() { "settings-toggle selected" } else { "settings-toggle" },
+                            role: "switch",
+                            aria_label: text(lang, Text::CloudRoutingSetting),
+                            aria_checked: cloud_routing(),
+                            onclick: move |_| {
+                                haptic(Haptic::Light);
+                                let next = !cloud_routing();
+                                cloud_routing.set(next);
+                                persist_settings_update(move |settings| {
+                                    settings.cloud_routing = next;
+                                });
+                            },
+                            span { class: "settings-toggle-thumb" }
                         }
                     }
                     section { class: "settings-row",
@@ -9007,14 +9033,16 @@ fn JourneyScreen(
     destination: api::journey::Coordinates,
     dest_label: Option<String>,
     lang: Lang,
+    cloud_routing: Signal<bool>,
     /// Mounted beneath the page it pushed (detail/walk nav): hidden but
     /// kept alive so coming back is a reveal, not a remount.
     under: bool,
     on_close: EventHandler<()>,
     on_detail: EventHandler<(api::journey::JourneyOption, String)>,
 ) -> Element {
-    let options =
-        use_resource(move || async move { api::journey::plan(origin, destination).await });
+    let options = use_resource(move || async move {
+        api::journey::plan(origin, destination, cloud_routing()).await
+    });
     let mut selected = use_signal(|| 0usize);
     let mut expanded_family = use_signal(|| None::<usize>);
     let mut sheet_expanded = use_signal(|| false);
