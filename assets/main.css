@@ -3077,6 +3077,19 @@ body.nav-exiting .amenity-screen.under-spot {
   background: var(--route-color, #666);
   box-shadow: 0 1px 10px #00000021;
   color: #fff;
+  animation: wrc-card-swap 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes wrc-card-swap {
+  from {
+    opacity: 0.35;
+    transform: translateX(18px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
 }
 
 .wrc-head {
@@ -3109,12 +3122,12 @@ body.nav-exiting .amenity-screen.under-spot {
 }
 
 .wrc-etas {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-around;
-  gap: 18px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
   margin-top: 16px;
-  padding: 0 15px;
+  padding: 0 10px;
 }
 
 .wrc-eta {
@@ -3133,9 +3146,9 @@ body.nav-exiting .amenity-screen.under-spot {
   gap: 4px;
   /* Fixed line height keeps numeric and word labels the same row height. */
   height: 34px;
-  font-size: 34px;
+  font-size: clamp(24px, 8vw, 34px);
   font-weight: 500;
-  letter-spacing: -2px;
+  letter-spacing: -1px;
   line-height: 1;
   margin-bottom: 2px;
   opacity: 0.7;
@@ -6856,6 +6869,18 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
     bottom: calc(var(--route-sheet-compact) + 8px);
   }
 
+  @keyframes regular-panel-in {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
   /* ---------- Floating sheets adopt the column box ---------- */
 
   .sheet-backdrop {
@@ -6899,8 +6924,45 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   /* Compact dissolve gradients exist to blend the map into a bottom
      sheet. The column carries its own shadow, so they read as a stray
      white wash here — drop them. */
-  .route-detail::before {
+  .route-detail {
+    --route-sheet-compact: calc(100vh - var(--rw-inset-t) - var(--rw-inset-b));
+    top: var(--rw-inset-t);
+    bottom: var(--rw-inset-b);
+    height: auto;
+    overflow-y: auto;
+    border-radius: var(--rw-radius);
+    background: #fff;
+    box-shadow: var(--rw-shadow);
+    pointer-events: auto;
+    animation: regular-panel-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .route-detail::before,
+  .route-detail::after {
     opacity: 0;
+  }
+
+  .route-sheet {
+    position: relative;
+    top: auto;
+    min-height: 100%;
+    height: auto;
+    overflow: visible;
+    padding-top: 6px;
+    border-radius: var(--rw-radius);
+    box-shadow: none;
+  }
+
+  .route-sheet > .card-grip {
+    display: none;
+  }
+
+  .route-arrival-card {
+    padding-top: 2px;
+  }
+
+  .wrc-eta-num {
+    font-size: clamp(26px, calc(var(--rw-panel-w) / 12), 34px);
   }
 
   .journey-sheet {

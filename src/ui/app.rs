@@ -5001,6 +5001,25 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<I
     }
 }
 
+fn gmb_opposite_choice(choice: &GmbOption, alternatives: &[GmbOption]) -> Option<GmbOption> {
+    alternatives
+        .iter()
+        .find(|item| item.route_id == choice.route_id && item.route_seq != choice.route_seq)
+        .cloned()
+}
+
+fn gmb_variant_choice(
+    route_id: &str,
+    preferred_seq: &str,
+    alternatives: &[GmbOption],
+) -> Option<GmbOption> {
+    alternatives
+        .iter()
+        .find(|item| item.route_id == route_id && item.route_seq == preferred_seq)
+        .or_else(|| alternatives.iter().find(|item| item.route_id == route_id))
+        .cloned()
+}
+
 /// Canonical left→right order of the two direction pages on the route card,
 /// independent of which direction is currently selected: outbound/first
 /// direction is page 0, inbound/second is page 1 (Wheels ordering).
@@ -5061,13 +5080,10 @@ fn RouteDetail(
             RouteSelection::Gmb {
                 choice,
                 alternatives,
-            } => alternatives
-                .iter()
-                .find(|item| *item != choice)
-                .map(|alternative| RouteSelection::Gmb {
-                    choice: alternative.clone(),
-                    alternatives: alternatives.clone(),
-                }),
+            } => gmb_opposite_choice(choice, alternatives).map(|alternative| RouteSelection::Gmb {
+                choice: alternative,
+                alternatives: alternatives.clone(),
+            }),
             RouteSelection::Rail {
                 code,
                 light_rail,
@@ -5779,6 +5795,37 @@ fn RouteDetail(
             .any(|item| item.route_id != choice.route_id),
         _ => false,
     };
+    let mut seen_variant_ids = std::collections::HashSet::new();
+    let gmb_variant_targets = match &route {
+        RouteSelection::Gmb {
+            choice,
+            alternatives,
+        } if gmb_multi_variant => alternatives
+            .iter()
+            .filter(|item| item.route_id != choice.route_id)
+            .filter(|item| seen_variant_ids.insert(item.route_id.clone()))
+            .filter_map(|item| {
+                gmb_variant_choice(&item.route_id, &choice.route_seq, alternatives)
+                    .map(|target| (item.route_id.clone(), target))
+            })
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let route_card_key = match &route {
+        RouteSelection::Bus(bus) => format!(
+            "bus-{:?}-{}-{}-{}",
+            bus.company, bus.route, bus.direction, bus.service_type
+        ),
+        RouteSelection::Gmb { choice, .. } => {
+            format!("gmb-{}-{}", choice.route_id, choice.route_seq)
+        }
+        RouteSelection::Rail {
+            code,
+            light_rail,
+            direction,
+        } => format!("rail-{code}-{light_rail}-{direction}"),
+        RouteSelection::Tram { direction } => format!("tram-{direction:?}"),
+    };
     let eta_data = eta_rows();
     let _has_eta_rows = eta_data
         .as_ref()
@@ -6075,27 +6122,9 @@ fn RouteDetail(
                     div {
                         class: "wrc-scroll",
                         "data-active-index": "{active_page_index}",
-                        if active_page_index == 1 {
-                            if let Some(ref target) = dir_page_target() {
-                                div { class: "wrc-page",
-                                    div { class: "wrc-card",
-                                        div { class: "wrc-head",
-                                            DirectionArrowIcon { up: true }
-                                            if tram_terminus {
-                                                span { "{text(lang, Text::TerminusDepartures)}" }
-                                            } else {
-                                                span { {i18n::destination(lang, target.destination(lang).as_ref())} }
-                                            }
-                                        }
-                                        div { class: "wrc-station",
-                                            "{station_label(active_stop.as_ref(), is_tram, lang).unwrap_or_else(|| Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         div { class: "wrc-page",
                             div { class: "wrc-card",
+                                key: "current-{route_card_key}",
                                 div { class: "wrc-head",
                                     DirectionArrowIcon { up: true }
                                     if tram_terminus {
@@ -6168,23 +6197,6 @@ fn RouteDetail(
                                 }
                             }
                         }
-                        if active_page_index == 0 {
-                            if let Some(ref target) = dir_page_target() {
-                                div { class: "wrc-page",
-                                    div { class: "wrc-card",
-                                        div { class: "wrc-head",
-                                            DirectionArrowIcon { up: true }
-                                            if tram_terminus {
-                                                span { "{text(lang, Text::TerminusDepartures)}" }
-                                            } else {
-                                                span { {i18n::destination(lang, target.destination(lang).as_ref())} }
-                                            }
-                                        }
-                                        div { class: "wrc-station", "{i18n::destination(lang, target.destination(lang).as_ref())}" }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
                 // The 對頭線 switch looks the same for every mode — bus, GMB,
@@ -6229,18 +6241,18 @@ fn RouteDetail(
                 // Variant picker (正常班次/特別班次) — only when the route
                 // actually has more than one service variant. A plain
                 // two-direction GMB route switches via 對頭線 like a bus.
-                if let RouteSelection::Gmb { choice, alternatives } = &route {
+                if let RouteSelection::Gmb { alternatives, .. } = &route {
                     if gmb_multi_variant {
                         div { class: "gmb-direction-options",
-                            for alternative in alternatives.iter().filter(|item| item != &choice) {
+                            for (variant_id, target) in gmb_variant_targets.iter() {
                                 {
                                     let selection = RouteSelection::Gmb {
-                                        choice: alternative.clone(),
+                                        choice: target.clone(),
                                         alternatives: alternatives.clone(),
                                     };
                                     rsx! {
                                         button {
-                                            key: "{alternative.route_id}-{alternative.route_seq}-{alternative.description}",
+                                            key: "variant-{variant_id}-{target.route_seq}",
                                             onclick: move |_| {
                                                 if let Some(task) = refresh_task.write().take() {
                                                     task.cancel();
@@ -6248,7 +6260,7 @@ fn RouteDetail(
                                                 haptic(Haptic::Light);
                                                 on_swap.call(selection.clone());
                                             },
-                                            "{i18n::gmb_alternative(lang, &alternative.description, &alternative.destination)}"
+                                            "{i18n::gmb_alternative(lang, &target.description, &target.destination)}"
                                         }
                                     }
                                 }
@@ -10421,6 +10433,56 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].len(), 2);
         assert!(groups.iter().all(|group| group[0].show_variant));
+    }
+
+    fn gmb_test_option(route_id: &str, route_seq: &str) -> super::GmbOption {
+        super::GmbOption {
+            region: "HKI".to_owned(),
+            route_code: "3".to_owned(),
+            route_id: route_id.to_owned(),
+            route_seq: route_seq.to_owned(),
+            origin: "甲".to_owned(),
+            destination: "乙".to_owned(),
+            origin_en: String::new(),
+            destination_en: String::new(),
+            description: if route_id == "special" {
+                "特別班次"
+            } else {
+                "正常班次"
+            }
+            .to_owned(),
+            show_variant: true,
+        }
+    }
+
+    #[test]
+    fn gmb_opposite_direction_stays_inside_the_selected_variant() {
+        let alternatives = vec![
+            gmb_test_option("normal", "1"),
+            gmb_test_option("normal", "2"),
+            gmb_test_option("special", "1"),
+        ];
+        let normal_one = gmb_test_option("normal", "1");
+        let special_one = gmb_test_option("special", "1");
+        assert_eq!(
+            super::gmb_opposite_choice(&normal_one, &alternatives).map(|choice| choice.route_seq),
+            Some("2".to_owned())
+        );
+        assert!(super::gmb_opposite_choice(&special_one, &alternatives).is_none());
+    }
+
+    #[test]
+    fn gmb_variant_switch_prefers_the_same_direction_when_available() {
+        let alternatives = vec![
+            gmb_test_option("normal", "1"),
+            gmb_test_option("normal", "2"),
+            gmb_test_option("special", "1"),
+            gmb_test_option("special", "2"),
+        ];
+        let choice = super::gmb_variant_choice("special", "2", &alternatives)
+            .expect("matching special direction");
+        assert_eq!(choice.route_id, "special");
+        assert_eq!(choice.route_seq, "2");
     }
 
     fn rail_test_stops(codes: &[&str]) -> Vec<super::map::MapStop> {
