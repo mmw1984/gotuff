@@ -42,6 +42,92 @@
             rect.top - sr.top + rect.height / 2 + "px",
         );
     };
+    const cubicBezier = (x1, y1, x2, y2) => {
+        const cx = 3 * x1;
+        const bx = 3 * (x2 - x1) - cx;
+        const ax = 1 - cx - bx;
+        const cy = 3 * y1;
+        const by = 3 * (y2 - y1) - cy;
+        const ay = 1 - cy - by;
+        const xAt = (t) => ((ax * t + bx) * t + cx) * t;
+        const yAt = (t) => ((ay * t + by) * t + cy) * t;
+        const xDerivativeAt = (t) => (3 * ax * t + 2 * bx) * t + cx;
+        return (x) => {
+            let t = x;
+            for (let iteration = 0; iteration < 7; iteration += 1) {
+                const error = xAt(t) - x;
+                if (Math.abs(error) < 0.0001) return yAt(t);
+                const derivative = xDerivativeAt(t);
+                if (Math.abs(derivative) < 0.0001) break;
+                t -= error / derivative;
+            }
+            let low = 0;
+            let high = 1;
+            t = x;
+            while (high - low > 0.0001) {
+                if (xAt(t) < x) low = t;
+                else high = t;
+                t = (low + high) / 2;
+            }
+            return yAt(t);
+        };
+    };
+    const morphCloseEase = cubicBezier(0.4, 0, 0.7, 0.3);
+    // WebKit composites CSS clip-path keyframes and drops interpolated
+    // corners/frames on iOS. Drive the short close morph with discrete rAF
+    // style writes instead: the same geometry, but painted by the main thread.
+    window.__hkMorphCloseMainThread = (el, duration = 240) => {
+        if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        const rootStyles = getComputedStyle(document.documentElement);
+        const cssNumber = (name, fallback) => {
+            const value = parseFloat(rootStyles.getPropertyValue(name));
+            return Number.isFinite(value) ? value : fallback;
+        };
+        const shellEnd = {
+            top: cssNumber("--morph-to-top", window.innerHeight * 0.4),
+            right: cssNumber("--morph-to-right", 0),
+            bottom: cssNumber("--morph-to-bottom", window.innerHeight * 0.4),
+            left: cssNumber("--morph-to-left", 0),
+            radius: cssNumber("--morph-to-radius", 14),
+        };
+        // The stored target is shell-relative, while clip-path insets are
+        // element-local. They only coincide on full-screen compact pages;
+        // regular-width floating panels need the conversion.
+        const shell = document.querySelector(".app-shell") || document.documentElement;
+        const shellRect = shell.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        const targetLeft = shellRect.left + shellEnd.left;
+        const targetTop = shellRect.top + shellEnd.top;
+        const shellWidth = shellRect.width ?? shellRect.right - shellRect.left;
+        const shellHeight = shellRect.height ?? shellRect.bottom - shellRect.top;
+        const targetWidth = shellWidth - shellEnd.left - shellEnd.right;
+        const targetHeight = shellHeight - shellEnd.top - shellEnd.bottom;
+        const end = {
+            top: targetTop - box.top,
+            right: box.right - targetLeft - targetWidth,
+            bottom: box.bottom - targetTop - targetHeight,
+            left: targetLeft - box.left,
+            radius: shellEnd.radius,
+        };
+        if (el.__hkMorphCloseFrame) cancelAnimationFrame(el.__hkMorphCloseFrame);
+        el.style.animation = "none";
+        el.style.transition = "none";
+        const started = performance.now();
+        const writeFrame = (now) => {
+            const raw = Math.min(1, (now - started) / duration);
+            const progress = morphCloseEase(raw);
+            const lerp = (target) => target * progress;
+            const radius = end.radius * progress;
+            el.style.clipPath = `inset(${lerp(end.top)}px ${lerp(end.right)}px ${lerp(end.bottom)}px ${lerp(end.left)}px round ${radius}px)`;
+            el.style.opacity = raw < 0.78
+                ? "1"
+                : String(1 - 0.8 * morphCloseEase((raw - 0.78) / 0.22));
+            if (raw < 1 && el.isConnected) {
+                el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
+            }
+        };
+        el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
+    };
     window.__hkMorphRecord = (rect, key, target) => {
         // A new open morph resets the done-lock so it plays for real.
         document.documentElement.dataset.morphDone = "";

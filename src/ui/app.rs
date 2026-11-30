@@ -2579,9 +2579,9 @@ if (window.__hkMeasurePill !== measurePill) {
                         initial_stop: initial_stop(),
                         location: device_location_available().then_some(device_location()),
                         on_close: move |_| {
-                            selected_stop.set(None);
+                            // Close means leave the route, not step back through
+                            // the stops the rider inspected inside it.
                             stop_history.set(Vec::new());
-                            map::clear();
                             request_navigation_back();
                         },
                         on_swap: move |route| {
@@ -2865,7 +2865,7 @@ fn dismiss_splash(mut show_splash: Signal<bool>, mut splash_fading: Signal<bool>
     }
     splash_fading.set(true);
     spawn(async move {
-        Delay::new(Duration::from_millis(260)).await;
+        Delay::new(Duration::from_millis(300)).await;
         show_splash.set(false);
     });
 }
@@ -3172,6 +3172,10 @@ if (m && m.target === "{morph_target}") {{
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     el.setAttribute("{attr}", "");
+    if (m && m.target === "{morph_target}") {{
+        const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
+        window.__hkMorphCloseMainThread?.(morphEl);
+    }}
     document.body.classList.add("{reveal}");
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
@@ -3188,7 +3192,7 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                     // Outlast the longest marked exit — morph-close is 240ms,
                     // the slide-down transition 220ms — so the page isn't cut
                     // before its final frame.
-                    Delay::new(Duration::from_millis(240)).await;
+                    Delay::new(Duration::from_millis(280)).await;
                 }
                 // Pop and flip together — recomputing the landing page so a
                 // second back press during the exit can't strand the stack,
@@ -6059,7 +6063,6 @@ fn RouteDetail(
                 if let Some(task) = route_load_task.write().take() {
                     task.cancel();
                 }
-                map::clear();
                 on_close.call(());
             },
             CloseIcon {}

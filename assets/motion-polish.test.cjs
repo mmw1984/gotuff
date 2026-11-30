@@ -47,3 +47,38 @@ test('route back into search reveals through the inverse morph instead of a full
   assert.match(css, /html\[data-perf="low"\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-reduced 160ms/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*html\[data-perf\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-no-motion 1ms !important/);
 });
+
+
+test('element morphs stay single-motion in Safari layouts', () => {
+  // The compact column uses its horizontal panel entrance even while
+  // data-morph-active selects the mobile push-in rule.
+  assert.ok(css.includes('.route-detail,\n  html[data-morph-active="route"] .route-detail {'));
+  assert.match(css, /html\[data-morph-active="route"\] \.route-detail \{[\s\S]*?animation: regular-panel-in 260ms/);
+  const regularPanel = css.indexOf('animation: regular-panel-in 260ms');
+  const reducedRegular = css.indexOf('@media (min-width: 600px) and (min-height: 480px) and (prefers-reduced-motion: reduce)');
+  assert.ok(reducedRegular > regularPanel, 'regular-width reduced-motion rule must override the panel entrance');
+  // The dismissed sheet's slide-down transform is !important, so the
+  // replacement morph must explicitly win or both motions play at once.
+  assert.ok(css.includes('body.morph-closing .route-detail[data-dismissed],\nbody.morph-closing .journey-screen[data-dismissed] {\n  transform: none !important;\n  transition: none !important;'));
+});
+
+test('exit unmount timers outlast their visible animations', () => {
+  const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
+  assert.match(onboarding, /FINISH_DELAY: Duration = Duration::from_millis\(1_200\)/);
+  const delays = [...css.matchAll(/\.confetti:nth-child\(\d+\) \{[\s\S]*?animation-delay: (\d+)ms;/g)].map((match) => Number(match[1]));
+  assert.ok(Math.max(...delays) + 1000 <= 1200, 'last confetti piece must finish before onboarding unmounts');
+  assert.match(app, /transition: opacity 260ms ease-out/);
+  assert.match(app, /dismiss_splash[\s\S]*?Delay::new\(Duration::from_millis\(300\)\)/);
+  assert.match(app, /morph-close is 240ms[\s\S]*?Delay::new\(Duration::from_millis\(280\)\)/);
+});
+
+test('route close keeps its rendered state through the exit animation', () => {
+  const detail = app.split('Screen::Route(route) => rsx! {')[1]?.split('on_swap: move |route|')[0];
+  assert.ok(detail, 'missing route detail close handler');
+  assert.match(detail, /on_close: move \|_\| \{\s*\/\/ Close means leave the route, not step back through[\s\S]*?stop_history\.set\(Vec::new\(\)\);\s*request_navigation_back\(\);/);
+  assert.doesNotMatch(detail, /selected_stop\.set\(None\)|map::clear\(\)/);
+
+  const closeButton = app.split('class: "map-tool close"')[1]?.split('CloseIcon')[0];
+  assert.ok(closeButton, 'missing route close button');
+  assert.doesNotMatch(closeButton, /map::clear\(\)/);
+});
