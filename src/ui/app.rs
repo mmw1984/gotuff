@@ -2579,9 +2579,6 @@ if (window.__hkMeasurePill !== measurePill) {
                         initial_stop: initial_stop(),
                         location: device_location_available().then_some(device_location()),
                         on_close: move |_| {
-                            selected_stop.set(None);
-                            stop_history.set(Vec::new());
-                            map::clear();
                             request_navigation_back();
                         },
                         on_swap: move |route| {
@@ -3172,6 +3169,10 @@ if (m && m.target === "{morph_target}") {{
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     el.setAttribute("{attr}", "");
+    if (m && m.target === "{morph_target}") {{
+        const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
+        window.__hkMorphCloseMainThread?.(morphEl);
+    }}
     document.body.classList.add("{reveal}");
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
@@ -6059,7 +6060,6 @@ fn RouteDetail(
                 if let Some(task) = route_load_task.write().take() {
                     task.cancel();
                 }
-                map::clear();
                 on_close.call(());
             },
             CloseIcon {}

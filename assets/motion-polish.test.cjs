@@ -71,3 +71,14 @@ test('exit unmount timers outlast their visible animations', () => {
   assert.match(app, /dismiss_splash[\s\S]*?Delay::new\(Duration::from_millis\(300\)\)/);
   assert.match(app, /morph-close is 240ms[\s\S]*?Delay::new\(Duration::from_millis\(280\)\)/);
 });
+
+test('route close keeps its rendered state through the exit animation', () => {
+  const detail = app.split('Screen::Route(route) => rsx! {')[1]?.split('on_swap: move |route|')[0];
+  assert.ok(detail, 'missing route detail close handler');
+  assert.match(detail, /on_close: move \|_\| \{\s*request_navigation_back\(\);/);
+  assert.doesNotMatch(detail, /selected_stop\.set\(None\)|stop_history\.set\(Vec::new\(\)\)|map::clear\(\)/);
+
+  const closeButton = app.split('class: "map-tool close"')[1]?.split('CloseIcon')[0];
+  assert.ok(closeButton, 'missing route close button');
+  assert.doesNotMatch(closeButton, /map::clear\(\)/);
+});

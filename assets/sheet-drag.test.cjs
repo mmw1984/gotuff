@@ -70,6 +70,12 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         : selector === ":scope > .search-screen.search-fresh" ? freshSearch
         : selector === ":scope > .search-prewarm" ? prewarmSearch
         : selector === ":scope > .search-screen:not(.search-under)" && kind === "search" && !searchUnder ? sheet : null;
+    const windowMock = {
+        innerHeight: 1000,
+        addEventListener: (type, callback) => listeners.set("window:" + type, callback),
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (fn) => { fn(); return 0; },
+    };
     vm.runInNewContext(script, {
         document: {
             documentElement: { dataset: { searchAnim }, style: { setProperty: rootStyle.set.bind(rootStyle) } },
@@ -89,6 +95,9 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         setTimeout: (fn) => { fn(); return 0; },
         clearTimeout: () => {},
         requestAnimationFrame: (fn) => frames.push(fn),
+        cancelAnimationFrame: () => {},
+        getComputedStyle: () => ({ getPropertyValue: (name) => rootStyle.get(name) || "" }),
+        performance: { now: () => 0 },
         MutationObserver: class {
             constructor(callback) { this.callback = callback; }
             observe(node) {
@@ -97,15 +106,10 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
             }
             disconnect() {}
         },
-        window: {
-            innerHeight: 1000,
-            addEventListener: (type, callback) => listeners.set("window:" + type, callback),
-            matchMedia: () => ({ matches: false }),
-            setTimeout: (fn) => { fn(); return 0; },
-        },
+        window: windowMock,
     });
     sheet.panel = panel;
-    return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, emitWindow(type) {
+    return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, emitWindow(type) {
         listeners.get("window:" + type)();
     }, emit(type, payload) {
         listeners.get(type)({ type, isPrimary: true, button: 0, pointerId: 1, clientX: 0, clientY: 0, target, ...payload });
@@ -126,6 +130,8 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         for (const callback of observers.get(sheet)) callback();
     }, nextFrame() {
         for (const callback of frames.splice(0)) callback();
+    }, runFrame(time) {
+        for (const callback of frames.splice(0)) callback(time);
     }, emitScroll() {
         listeners.get("scroll:capture")({ target: sheet });
     }, emitTouch(type, y) {
@@ -188,6 +194,34 @@ test("A arms a prewarmed search when its class changes without remounting", () =
     assert.equal(a.attributes.has("data-search-morph-ready"), false);
     a.nextFrame();
     assert.equal(a.attributes.has("data-search-morph-ready"), true);
+});
+
+test("close morphs write discrete element-local clip paths", () => {
+    const env = setup("route");
+    env.rootStyle.set("--morph-to-top", "690px");
+    env.rootStyle.set("--morph-to-right", "80px");
+    env.rootStyle.set("--morph-to-bottom", "50px");
+    env.rootStyle.set("--morph-to-left", "80px");
+    env.rootStyle.set("--morph-to-radius", "30px");
+    env.sheet.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
+
+    env.window.__hkMorphCloseMainThread(env.sheet, 240);
+    env.runFrame(0);
+    assert.match(env.sheet.style.clipPath, /^inset\(0px 0px 0px 0px round 0px\)$/);
+
+    env.runFrame(120);
+    const mid = env.sheet.style.clipPath.match(/inset\(([\d.]+)px ([\d.]+)px ([\d.]+)px ([\d.]+)px round ([\d.]+)px\)/);
+    assert.ok(mid, env.sheet.style.clipPath);
+    assert.ok(Number(mid[1]) > 0 && Number(mid[1]) < 690);
+    assert.ok(Number(mid[5]) > 0 && Number(mid[5]) < 30);
+
+    env.runFrame(240);
+    const end = env.sheet.style.clipPath.match(/inset\(([\d.]+)px ([\d.]+)px ([\d.]+)px ([\d.]+)px round ([\d.]+)px\)/);
+    assert.ok(end, env.sheet.style.clipPath);
+    for (const [actual, expected] of [[end[1], 690], [end[2], 80], [end[3], 50], [end[4], 80], [end[5], 30]]) {
+        assert.ok(Math.abs(Number(actual) - expected) < 0.5, `${actual} != ${expected}`);
+    }
+    assert.ok(Math.abs(Number(env.sheet.style.opacity) - 0.2) < 0.01);
 });
 
 test("the search sheet keeps the drag offset for the closing animation", () => {
