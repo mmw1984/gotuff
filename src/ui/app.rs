@@ -6131,6 +6131,25 @@ fn RouteDetail(
                     div {
                         class: "wrc-scroll",
                         "data-active-index": "{active_page_index}",
+                        if active_page_index == 1 {
+                            if let Some(ref target) = dir_page_target() {
+                                div { class: "wrc-page wrc-preview",
+                                    div { class: "wrc-card",
+                                        div { class: "wrc-head",
+                                            DirectionArrowIcon { up: true }
+                                            if tram_terminus {
+                                                span { "{text(lang, Text::TerminusDepartures)}" }
+                                            } else {
+                                                span { {i18n::destination(lang, target.destination(lang).as_ref())} }
+                                            }
+                                        }
+                                        div { class: "wrc-station",
+                                            "{station_label(active_stop.as_ref(), is_tram, lang).unwrap_or_else(|| Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         div { class: "wrc-page",
                             div { class: "wrc-card",
                                 key: "current-{route_card_key}",
@@ -6203,6 +6222,25 @@ fn RouteDetail(
                                     _ => rsx! {
                                         div { class: "wrc-eta-empty", "—" }
                                     },
+                                }
+                            }
+                        }
+                        if active_page_index == 0 {
+                            if let Some(ref target) = dir_page_target() {
+                                div { class: "wrc-page wrc-preview",
+                                    div { class: "wrc-card",
+                                        div { class: "wrc-head",
+                                            DirectionArrowIcon { up: true }
+                                            if tram_terminus {
+                                                span { "{text(lang, Text::TerminusDepartures)}" }
+                                            } else {
+                                                span { {i18n::destination(lang, target.destination(lang).as_ref())} }
+                                            }
+                                        }
+                                        div { class: "wrc-station",
+                                            "{station_label(active_stop.as_ref(), is_tram, lang).unwrap_or_else(|| Cow::Borrowed(text(lang, Text::PickBoardingStop)))}"
+                                        }
+                                    }
                                 }
                             }
                         }

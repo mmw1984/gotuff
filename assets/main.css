@@ -3048,6 +3048,7 @@ body.nav-exiting .amenity-screen.under-spot {
 /* Wheels DirectionCard: route-coloured squircle card, horizontal snap pages. */
 .wrc-scroll {
   display: flex;
+  align-items: flex-start;
   overflow-x: auto;
   overflow-y: hidden;
   scroll-snap-type: x mandatory;
@@ -3066,6 +3067,12 @@ body.nav-exiting .amenity-screen.under-spot {
   box-sizing: border-box;
   padding: 0;
   scroll-snap-align: start;
+}
+
+.wrc-preview .wrc-card {
+  opacity: 0.78;
+  transform: scale(0.985);
+  transform-origin: center top;
 }
 
 .wrc-card {
