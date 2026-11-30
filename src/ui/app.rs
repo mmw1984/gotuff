@@ -1499,10 +1499,14 @@ pub fn App() -> Element {
                         const el = event.target;
                         if (!el.matches?.(".nearby-pager")) return;
                         const width = Math.max(el.clientWidth, 1);
-                        const index = Math.min(
-                            Math.max(el.children.length - 1, 0),
-                            Math.round(el.scrollLeft / width),
-                        );
+                        const position = el.scrollLeft / width;
+                        const current = Number(el.dataset.hkPageIndex || "0");
+                        // Hysteresis: a deliberate 35% drag switches pages,
+                        // while tiny scroll-snap adjustments do not oscillate.
+                        let index = current;
+                        if (current === 0 && position > 0.35) index = 1;
+                        if (current === 1 && position < 0.65) index = 0;
+                        index = Math.min(Math.max(el.children.length - 1, 0), index);
                         const key = el.dataset.rowKey || "";
                         if (el.dataset.hkPageIndex !== String(index)) {
                             el.dataset.hkPageIndex = String(index);
