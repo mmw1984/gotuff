@@ -2778,6 +2778,84 @@ mod tests {
     }
 
     #[test]
+    fn corrected_earliest_propagates_scheduled_transfer_delay() {
+        let stop = |id: &str| {
+            Arc::new(Stop {
+                operator: Operator::Kmb,
+                id: id.to_owned(),
+                name_tc: String::new(),
+                name_en: String::new(),
+                coordinates: point(22.3),
+            })
+        };
+        let leg = |id: &str| Leg::Ride {
+            operator: Operator::Kmb,
+            route: "1".to_owned(),
+            variant: "test".to_owned(),
+            boarding_stop: stop(id),
+            alighting_stop: stop("end"),
+            stops: 1,
+            estimated_minutes: 10.0,
+            path: vec![point(22.3), point(22.31)],
+        };
+        let itinerary = Itinerary {
+            legs: vec![leg("a"), leg("b"), leg("c")],
+            estimated_minutes: 30.0,
+        };
+        let now = chrono::Utc::now();
+        let at = |minutes: i64| now + chrono::Duration::minutes(minutes);
+        let ride_timings = vec![
+            Some(TransitousRideTiming {
+                arrival: at(0),
+                wait_minutes: 5.0,
+                departure: at(5),
+            }),
+            Some(TransitousRideTiming {
+                arrival: at(20),
+                wait_minutes: 10.0,
+                departure: at(30),
+            }),
+            Some(TransitousRideTiming {
+                arrival: at(40),
+                wait_minutes: 10.0,
+                departure: at(50),
+            }),
+        ];
+        let walk_deltas = vec![0.0; itinerary.legs.len()];
+        let delayed_first = Some(WaitEstimate {
+            minutes: 10.0,
+            source: WaitSource::Live,
+        });
+        let without_connection = vec![delayed_first, None, None];
+        let with_connection = vec![
+            delayed_first,
+            Some(WaitEstimate {
+                minutes: 35.0,
+                source: WaitSource::Scheduled,
+            }),
+            None,
+        ];
+        let without = transitous_corrected_earliest(
+            &itinerary,
+            &ride_timings,
+            &walk_deltas,
+            &without_connection,
+        );
+        let with = transitous_corrected_earliest(
+            &itinerary,
+            &ride_timings,
+            &walk_deltas,
+            &with_connection,
+        );
+        let downstream_shift =
+            (*with[2].as_ref().unwrap() - *without[2].as_ref().unwrap()).num_seconds();
+        assert!(
+            downstream_shift > 240,
+            "scheduled replacement departure should shift later legs, got {downstream_shift}s"
+        );
+    }
+
+    #[test]
     fn transitous_operator_ids_cover_light_rail_and_mtr_bus() {
         assert_eq!(
             transitous_operator(Some("LR"), Some("Light Rail"), "TRAM"),
