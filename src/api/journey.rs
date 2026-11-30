@@ -758,10 +758,19 @@ fn convert_transitous_itinerary(
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TimedWait {
+    wait: WaitEstimate,
+    /// Absolute departure instant represented by `wait.minutes` at the moment
+    /// that lookup completed. Keeping the instant prevents slower lookups
+    /// from shifting already-selected departures during final ranking.
+    departure: chrono::DateTime<chrono::Utc>,
+}
+
 fn timetable_wait_minutes(
     leg: &Leg,
     earliest: Option<chrono::DateTime<chrono::Utc>>,
-) -> Option<WaitEstimate> {
+) -> Option<TimedWait> {
     let Leg::Ride {
         variant,
         boarding_stop,
@@ -776,23 +785,27 @@ fn timetable_wait_minutes(
     departure_times_for_leg(variant, boarding_stop, alighting_stop, *stops, 1, earliest)
         .into_iter()
         .find(|departure| earliest.is_none_or(|earliest| *departure >= earliest))
-        .map(|departure| WaitEstimate {
-            // Reconstruct the exact minute boundary rather than adding whole
-            // minutes to the current seconds; minute-resolution timetables
-            // otherwise appear up to 59 seconds later than they really are.
-            minutes: (departure - now).num_seconds().max(0) as f64 / 60.0,
-            source: WaitSource::Scheduled,
+        .map(|departure| TimedWait {
+            wait: WaitEstimate {
+                minutes: (departure - now).num_seconds().max(0) as f64 / 60.0,
+                source: WaitSource::Scheduled,
+            },
+            departure,
         })
 }
 
 async fn cloud_wait_minutes(
     leg: &Leg,
     earliest: Option<chrono::DateTime<chrono::Utc>>,
-) -> Option<WaitEstimate> {
+) -> Option<TimedWait> {
     if let Some(minutes) = live_wait_minutes(leg, earliest).await {
-        return Some(WaitEstimate {
-            minutes,
-            source: WaitSource::Live,
+        let completed_at = chrono::Utc::now();
+        return Some(TimedWait {
+            wait: WaitEstimate {
+                minutes,
+                source: WaitSource::Live,
+            },
+            departure: completed_at + chrono::Duration::seconds((minutes * 60.0) as i64),
         });
     }
     timetable_wait_minutes(leg, earliest)
@@ -802,7 +815,7 @@ fn transitous_corrected_earliest(
     itinerary: &Itinerary,
     ride_timings: &[Option<TransitousRideTiming>],
     walk_deltas: &[f32],
-    live_waits: &[Option<WaitEstimate>],
+    live_waits: &[Option<TimedWait>],
 ) -> Vec<Option<chrono::DateTime<chrono::Utc>>> {
     let mut corrected = Vec::with_capacity(itinerary.legs.len());
     let mut ride_shift = chrono::Duration::zero();
@@ -830,11 +843,7 @@ fn transitous_corrected_earliest(
                     ride_shift = chrono::Duration::zero();
                     continue;
                 };
-                let scheduled_departure_in =
-                    (timing.departure - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
-                ride_shift = chrono::Duration::milliseconds(
-                    ((wait.minutes - scheduled_departure_in) * 60_000.0) as i64,
-                );
+                ride_shift = wait.departure - timing.departure;
             }
         }
     }
@@ -857,10 +866,9 @@ fn transitous_adjusted_minutes(
     itinerary: &Itinerary,
     ride_timings: &[Option<TransitousRideTiming>],
     walk_deltas: &[f32],
-    waits: &[Option<WaitEstimate>],
+    waits: &[Option<TimedWait>],
     requested_at: chrono::DateTime<chrono::Utc>,
 ) -> f32 {
-    let now = chrono::Utc::now();
     let mut clock = requested_at;
     for (index, leg) in itinerary.legs.iter().enumerate() {
         match leg {
@@ -879,7 +887,7 @@ fn transitous_adjusted_minutes(
                     .get(index)
                     .copied()
                     .flatten()
-                    .map(|wait| now + chrono::Duration::seconds((wait.minutes * 60.0) as i64))
+                    .map(|wait| wait.departure)
                     .or_else(|| timing.map(|timing| timing.departure));
                 if let Some(departure) = departure {
                     if departure > clock {
@@ -917,18 +925,24 @@ async fn correct_transitous(
         .iter()
         .map(|correction| correction.delta_minutes)
         .collect();
-    let mut live_waits: Vec<Option<WaitEstimate>> = corrections
+    let wait_lookup_started = chrono::Utc::now();
+    let mut live_waits: Vec<Option<TimedWait>> = corrections
         .iter()
         .map(|correction| {
             correction
                 .wait
                 .filter(|wait| wait.source == WaitSource::Live)
+                .map(|wait| TimedWait {
+                    wait,
+                    departure: wait_lookup_started
+                        + chrono::Duration::seconds((wait.minutes * 60.0) as i64),
+                })
         })
         .collect();
     let mut corrected_earliest =
         transitous_corrected_earliest(&itinerary, &ride_timings, &walk_deltas, &live_waits);
     for _ in 0..itinerary.legs.len().max(1) {
-        let queried: Vec<Option<WaitEstimate>> =
+        let queried: Vec<Option<TimedWait>> =
             futures::future::join_all(itinerary.legs.iter().enumerate().map(|(index, leg)| {
                 let earliest = corrected_earliest.get(index).copied().flatten();
                 async move {
@@ -963,15 +977,15 @@ async fn correct_transitous(
                     wait_minutes: 0.0,
                     departure: now,
                 });
-                if let Some(wait) = wait_estimate {
-                    let scheduled_departure_in =
-                        (timing.departure - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
+                if let Some(timed_wait) = wait_estimate {
                     LegAdjust {
-                        // Correct the scheduled departure by the live departure
-                        // delta. Using the raw "minutes from now" ETA directly
+                        // Correct the scheduled departure by the actual departure
+                        // shift. Using the raw "minutes from now" ETA directly
                         // would count the access walk a second time.
-                        delta_minutes: (wait.minutes - scheduled_departure_in) as f32,
-                        wait: Some(wait),
+                        delta_minutes: (timed_wait.departure - timing.departure).num_seconds()
+                            as f32
+                            / 60.0,
+                        wait: Some(timed_wait.wait),
                         walk_minutes: None,
                         walk_metres: None,
                         walk_path: None,
@@ -2949,19 +2963,18 @@ mod tests {
             }),
         ];
         let walk_deltas = vec![0.0; itinerary.legs.len()];
-        let delayed_first = Some(WaitEstimate {
-            minutes: 10.0,
-            source: WaitSource::Live,
-        });
+        let timed = |minutes: i64, source| {
+            Some(TimedWait {
+                wait: WaitEstimate {
+                    minutes: minutes as f64,
+                    source,
+                },
+                departure: at(minutes),
+            })
+        };
+        let delayed_first = timed(10, WaitSource::Live);
         let without_connection = vec![delayed_first, None, None];
-        let with_connection = vec![
-            delayed_first,
-            Some(WaitEstimate {
-                minutes: 35.0,
-                source: WaitSource::Scheduled,
-            }),
-            None,
-        ];
+        let with_connection = vec![delayed_first, timed(35, WaitSource::Scheduled), None];
         let without = transitous_corrected_earliest(
             &itinerary,
             &ride_timings,
@@ -3022,15 +3035,18 @@ mod tests {
                 departure: at(20),
             }),
         ];
+        let timed = |minutes: i64, source| {
+            Some(TimedWait {
+                wait: WaitEstimate {
+                    minutes: minutes as f64,
+                    source,
+                },
+                departure: at(minutes),
+            })
+        };
         let waits = vec![
-            Some(WaitEstimate {
-                minutes: 15.0,
-                source: WaitSource::Live,
-            }),
-            Some(WaitEstimate {
-                minutes: 30.0,
-                source: WaitSource::Scheduled,
-            }),
+            timed(15, WaitSource::Live),
+            timed(30, WaitSource::Scheduled),
         ];
         let baseline = transitous_adjusted_minutes(
             &itinerary,
@@ -3053,6 +3069,54 @@ mod tests {
         assert!(
             (adjusted - 40.0).abs() < 0.2,
             "upstream delay must not be added again to the replacement transfer: {adjusted}"
+        );
+    }
+
+    #[test]
+    fn transitous_adjusted_minutes_uses_absolute_departure_time() {
+        let stop = |id: &str| {
+            Arc::new(Stop {
+                operator: Operator::Kmb,
+                id: id.to_owned(),
+                name_tc: String::new(),
+                name_en: String::new(),
+                coordinates: point(22.3),
+            })
+        };
+        let itinerary = Itinerary {
+            legs: vec![Leg::Ride {
+                operator: Operator::Kmb,
+                route: "1".to_owned(),
+                variant: "test".to_owned(),
+                boarding_stop: stop("a"),
+                alighting_stop: stop("b"),
+                stops: 1,
+                estimated_minutes: 15.0,
+                path: vec![point(22.3), point(22.31)],
+            }],
+            estimated_minutes: 20.0,
+        };
+        let requested_at = chrono::Utc::now();
+        let at = |minutes: i64| requested_at + chrono::Duration::minutes(minutes);
+        let ride_timings = vec![Some(TransitousRideTiming {
+            arrival: at(5),
+            wait_minutes: 5.0,
+            departure: at(10),
+        })];
+        // The wait was measured before a slow sibling lookup completed. Its
+        // minute value is stale by then, but the absolute departure is not.
+        let waits = vec![Some(TimedWait {
+            wait: WaitEstimate {
+                minutes: 30.0,
+                source: WaitSource::Live,
+            },
+            departure: at(15),
+        })];
+        let adjusted =
+            transitous_adjusted_minutes(&itinerary, &ride_timings, &[0.0], &waits, requested_at);
+        assert!(
+            (adjusted - 25.0).abs() < 0.2,
+            "ranking must use the selected absolute departure, not stale minutes: {adjusted}"
         );
     }
 
