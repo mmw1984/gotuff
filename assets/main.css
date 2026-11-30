@@ -6879,8 +6879,9 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
     position: fixed;
     z-index: 5;
     top: calc(var(--rw-inset-t) + 8px);
-    right: calc(var(--rw-inset-r) + 14px);
+    right: auto;
     bottom: auto;
+    left: calc(100vw - var(--rw-inset-r) - var(--rw-panel-w) + 14px);
   }
 
   @keyframes regular-panel-in {
