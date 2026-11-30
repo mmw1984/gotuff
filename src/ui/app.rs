@@ -5137,19 +5137,23 @@ fn RouteDetail(
                         const el = event.target;
                         if (!el.matches?.(".wrc-scroll")) return;
                         const width = Math.max(el.clientWidth, 1);
-                        const position = el.scrollLeft / width;
-                        const current = Number(el.dataset.hkDirIndex || "0");
-                        let index = Math.round(position);
-                        if (index === current) {
-                            if (position > current + 0.35) index = current + 1;
-                            if (position < current - 0.35) index = current - 1;
-                        }
-                        index = Math.min(Math.max(el.children.length - 1, 0), Math.max(0, index));
-                        if (el.dataset.hkDirIndex !== String(index)) {
-                            el.dataset.hkDirIndex = String(index);
-                            const active = Number(el.dataset.activeIndex || 0);
-                            if (index !== active) window.__hkDirPagerSend?.(index);
-                        }
+                        window.clearTimeout(el.hkDirSettle);
+                        el.hkDirSettle = window.setTimeout(() => {
+                            // Only commit a direction swipe after scrolling
+                            // settles; switching mid-drag can reverse the
+                            // direction while the finger/mouse is still moving
+                            // the same way.
+                            const position = el.scrollLeft / width;
+                            const index = Math.min(
+                                Math.max(el.children.length - 1, 0),
+                                Math.max(0, Math.round(position)),
+                            );
+                            if (el.dataset.hkDirIndex !== String(index)) {
+                                el.dataset.hkDirIndex = String(index);
+                                const active = Number(el.dataset.activeIndex || 0);
+                                if (index !== active) window.__hkDirPagerSend?.(index);
+                            }
+                        }, 120);
                     }, { capture: true, passive: true });
                 }
                 if (!window.__hkWrcMouseDragBound) {
