@@ -759,11 +759,53 @@ fn convert_transitous_itinerary(
     ))
 }
 
+fn timetable_wait_minutes(
+    leg: &Leg,
+    earliest: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<WaitEstimate> {
+    let Leg::Ride {
+        variant,
+        boarding_stop,
+        alighting_stop,
+        stops,
+        ..
+    } = leg
+    else {
+        return None;
+    };
+    let now = chrono::Utc::now();
+    departures_for_leg(variant, boarding_stop, alighting_stop, *stops, 8)
+        .into_iter()
+        .map(f64::from)
+        .find(|minutes| {
+            earliest.is_none_or(|earliest| {
+                now + chrono::Duration::seconds((minutes * 60.0) as i64) >= earliest
+            })
+        })
+        .map(|minutes| WaitEstimate {
+            minutes,
+            source: WaitSource::Scheduled,
+        })
+}
+
+async fn cloud_wait_minutes(
+    leg: &Leg,
+    earliest: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<WaitEstimate> {
+    if let Some(minutes) = live_wait_minutes(leg, earliest).await {
+        return Some(WaitEstimate {
+            minutes,
+            source: WaitSource::Live,
+        });
+    }
+    timetable_wait_minutes(leg, earliest)
+}
+
 fn transitous_corrected_earliest(
     itinerary: &Itinerary,
     ride_timings: &[Option<TransitousRideTiming>],
     walk_deltas: &[f32],
-    live_waits: &[Option<f64>],
+    live_waits: &[Option<WaitEstimate>],
 ) -> Vec<Option<chrono::DateTime<chrono::Utc>>> {
     let mut corrected = Vec::with_capacity(itinerary.legs.len());
     let mut ride_shift = chrono::Duration::zero();
@@ -794,7 +836,7 @@ fn transitous_corrected_earliest(
                 let scheduled_departure_in =
                     (timing.departure - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
                 ride_shift = chrono::Duration::milliseconds(
-                    ((wait - scheduled_departure_in) * 60_000.0) as i64,
+                    ((wait.minutes - scheduled_departure_in) * 60_000.0) as i64,
                 );
             }
         }
@@ -834,25 +876,24 @@ async fn correct_transitous(
         .iter()
         .map(|correction| correction.delta_minutes)
         .collect();
-    let mut live_waits: Vec<Option<f64>> = corrections
+    let mut live_waits: Vec<Option<WaitEstimate>> = corrections
         .iter()
         .map(|correction| {
             correction
                 .wait
                 .filter(|wait| wait.source == WaitSource::Live)
-                .map(|wait| wait.minutes)
         })
         .collect();
     let mut corrected_earliest =
         transitous_corrected_earliest(&itinerary, &ride_timings, &walk_deltas, &live_waits);
     for _ in 0..2 {
-        let queried: Vec<Option<f64>> =
+        let queried: Vec<Option<WaitEstimate>> =
             futures::future::join_all(itinerary.legs.iter().enumerate().map(|(index, leg)| {
                 let earliest = corrected_earliest.get(index).copied().flatten();
                 async move {
                     match leg {
                         Leg::Walk { .. } => None,
-                        Leg::Ride { .. } => live_wait_minutes(leg, earliest).await,
+                        Leg::Ride { .. } => cloud_wait_minutes(leg, earliest).await,
                     }
                 }
             }))
@@ -872,7 +913,7 @@ async fn correct_transitous(
         .zip(corrections)
         .zip(ride_timings)
         .zip(live_waits)
-        .map(|(((leg, correction), timing), live_minutes)| match leg {
+        .map(|(((leg, correction), timing), wait_estimate)| match leg {
             Leg::Walk { .. } => correction,
             Leg::Ride { .. } => {
                 let now = chrono::Utc::now();
@@ -881,18 +922,15 @@ async fn correct_transitous(
                     wait_minutes: 0.0,
                     departure: now,
                 });
-                if let Some(minutes) = live_minutes {
+                if let Some(wait) = wait_estimate {
                     let scheduled_departure_in =
                         (timing.departure - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
                     LegAdjust {
                         // Correct the scheduled departure by the live departure
                         // delta. Using the raw "minutes from now" ETA directly
                         // would count the access walk a second time.
-                        delta_minutes: (minutes - scheduled_departure_in) as f32,
-                        wait: Some(WaitEstimate {
-                            minutes,
-                            source: WaitSource::Live,
-                        }),
+                        delta_minutes: (wait.minutes - scheduled_departure_in) as f32,
+                        wait: Some(wait),
                         walk_minutes: None,
                         walk_metres: None,
                         walk_path: None,
@@ -936,43 +974,79 @@ pub fn route_label(operator: Operator, route: &str) -> &str {
     }
 }
 
-fn boarding_offset_minutes(pattern_index: usize, boarding: &Stop) -> Option<u16> {
-    let pattern = pack().network().routes.get(pattern_index)?;
-    if pattern.operator != boarding.operator {
-        return None;
-    }
-    let boarding_code = operator_stop_code(boarding.operator, &boarding.id);
-    let stop_index = pattern
-        .stop_ids
-        .iter()
-        .position(|id| operator_stop_code(pattern.operator, id) == boarding_code)?;
+fn segment_offset_minutes(pattern_index: usize, stop_index: usize) -> Option<u16> {
     if stop_index == 0 {
         return Some(0);
     }
     let segments = pack().segments().get(pattern_index)?;
-    let seconds: u32 = segments
+    let segments = segments
         .iter()
         .take(stop_index)
-        .map(|seconds| u32::from(*seconds))
-        .sum();
+        .copied()
+        .collect::<Vec<_>>();
     // Zero means the GTFS feed did not provide this segment time. Treating it
     // as a real zero-minute ride would silently slide the terminus departure
     // times back into the intermediate-stop list.
-    if segments
-        .iter()
-        .take(stop_index)
-        .any(|seconds| *seconds == 0)
-    {
+    if segments.contains(&0) {
         return None;
     }
+    let seconds: u32 = segments.iter().map(|seconds| u32::from(*seconds)).sum();
     u16::try_from(seconds.div_ceil(60)).ok()
 }
 
-/// Minutes until each upcoming departure for a ride variant at `boarding`,
-/// scheduled from the pack's headways/calendar. Empty for unscheduled
-/// variants (trams) or when the pack lacks enough segment-time data to move
-/// terminus departures forward to an intermediate boarding stop.
-pub fn departures_at(variant: &str, boarding: &Stop, limit: usize) -> Vec<u16> {
+fn departure_stop_index(
+    pattern: &RoutePattern,
+    boarding: &Stop,
+    alighting: &Stop,
+    stops: usize,
+) -> Option<usize> {
+    if pattern.operator != boarding.operator {
+        return None;
+    }
+    let nearby_codes = |point: Coordinates, target: &Stop| -> HashSet<String> {
+        let mut codes: HashSet<String> = nearest_stops(point, 250.0, 12)
+            .into_iter()
+            .map(|(stop, _)| operator_stop_code(pattern.operator, stop.id.as_str()).to_owned())
+            .collect();
+        codes.insert(operator_stop_code(pattern.operator, &target.id).to_owned());
+        codes
+    };
+    let boarding_codes = nearby_codes(boarding.coordinates, boarding);
+    let alighting_codes = nearby_codes(alighting.coordinates, alighting);
+    let mut best: Option<(usize, usize)> = None;
+    for (board, boarding_id) in pattern.stop_ids.iter().enumerate() {
+        if !boarding_codes.contains(operator_stop_code(pattern.operator, boarding_id)) {
+            continue;
+        }
+        for (alight, alighting_id) in pattern.stop_ids.iter().enumerate().skip(board + 1) {
+            if !alighting_codes.contains(operator_stop_code(pattern.operator, alighting_id)) {
+                continue;
+            }
+            let span = alight - board;
+            if best
+                .map(|(_, best_span)| span.abs_diff(stops) < best_span.abs_diff(stops))
+                .unwrap_or(true)
+            {
+                best = Some((board, span));
+            }
+        }
+    }
+    best.map(|(board, _)| board)
+}
+
+/// Minutes until upcoming departures for a ride variant at the boarding pass
+/// used by this leg, scheduled from the pack's headways/calendar. Nearby-stop
+/// matching lets alternative routes use their own boarding stop rather than
+/// the selected ride's stop; choosing the boarding/alighting pair also keeps
+/// loop routes on the correct pass. Empty for unscheduled variants (trams) or
+/// when segment-time data is unknown.
+pub fn departures_for_leg(
+    variant: &str,
+    boarding: &Stop,
+    alighting: &Stop,
+    stops: usize,
+    limit: usize,
+) -> Vec<u16> {
     use chrono::Timelike;
     let Some(index) = journey()
         .ok()
@@ -980,26 +1054,40 @@ pub fn departures_at(variant: &str, boarding: &Stop, limit: usize) -> Vec<u16> {
     else {
         return Vec::new();
     };
-    let Some(offset) = boarding_offset_minutes(index, boarding) else {
+    let Some(pattern) = pack().network().routes.get(index) else {
         return Vec::new();
     };
+    let Some(stop_index) = departure_stop_index(pattern, boarding, alighting, stops) else {
+        return Vec::new();
+    };
+    let Some(offset) = segment_offset_minutes(index, stop_index) else {
+        return Vec::new();
+    };
+
     let hkt = chrono::Utc::now() + chrono::Duration::hours(8);
-    let now = hkt.time().num_seconds_from_midnight() / 60;
-    let now = now as u16;
-    // Query earlier at the origin so a bus that already left the terminus but
-    // has not reached this boarding stop yet is still included.
-    pack()
-        .next_departures(
-            index,
-            hkt.date_naive(),
-            now.saturating_sub(offset),
-            limit + 4,
-        )
+    let today = hkt.date_naive();
+    let now = (hkt.time().num_seconds_from_midnight() / 60) as i32;
+    let mut departures = Vec::new();
+    // GTFS service after midnight belongs to yesterday's service date with
+    // minute values past 1440. Query both service dates so a night bus that
+    // left the terminus before midnight but has not reached this stop yet is
+    // still included.
+    for (date, day_offset) in [(today, 0), (today - chrono::Duration::days(1), 1440)] {
+        let service_now = now + day_offset;
+        let query_minute = (service_now - i32::from(offset)).max(0) as u16;
+        for departure in pack().next_departures(index, date, query_minute, limit + 4) {
+            let boarding_departure = i32::from(departure) + i32::from(offset) - day_offset;
+            if boarding_departure >= now {
+                departures.push(boarding_departure);
+            }
+        }
+    }
+    departures.sort_unstable();
+    departures.dedup();
+    departures
         .into_iter()
-        .filter_map(|departure| departure.checked_add(offset))
-        .filter(|departure| *departure >= now)
         .take(limit)
-        .map(|departure| departure - now)
+        .filter_map(|departure| u16::try_from(departure - now).ok())
         .collect()
 }
 
@@ -2620,7 +2708,7 @@ mod tests {
 
     #[test]
     fn boarding_offset_moves_intermediate_departures_forward() {
-        let (index, pattern) = pack()
+        let (index, _) = pack()
             .network()
             .routes
             .iter()
@@ -2631,53 +2719,62 @@ mod tests {
                     && pack().segments()[*index].iter().take(2).all(|s| *s > 0)
             })
             .expect("KMB pattern with segment times");
-        let stop_id = pattern.stop_ids[2].clone();
-        let boarding = Stop {
+        let expected = (u32::from(pack().segments()[index][0])
+            + u32::from(pack().segments()[index][1]))
+        .div_ceil(60) as u16;
+        assert_eq!(segment_offset_minutes(index, 2), Some(expected));
+        assert_eq!(segment_offset_minutes(index, 0), Some(0));
+    }
+
+    #[test]
+    fn departure_stop_index_uses_the_matching_loop_pass() {
+        let pattern = RoutePattern {
             operator: Operator::Kmb,
-            id: stop_id,
+            route: "1".to_owned(),
+            variant: "test".to_owned(),
+            stop_ids: ["KMB-A", "KMB-B", "KMB-A", "KMB-C"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        let stop = |id: &str| Stop {
+            operator: Operator::Kmb,
+            id: id.to_owned(),
             name_tc: String::new(),
             name_en: String::new(),
             coordinates: point(22.3),
         };
-        let expected = (u32::from(pack().segments()[index][0])
-            + u32::from(pack().segments()[index][1]))
-        .div_ceil(60) as u16;
-        assert_eq!(boarding_offset_minutes(index, &boarding), Some(expected));
-
-        let terminus = Stop {
-            id: pattern.stop_ids[0].clone(),
-            ..boarding
-        };
-        assert_eq!(boarding_offset_minutes(index, &terminus), Some(0));
+        assert_eq!(
+            departure_stop_index(&pattern, &stop("KMB-A"), &stop("KMB-C"), 1),
+            Some(2)
+        );
+        assert_eq!(
+            departure_stop_index(&pattern, &stop("KMB-A"), &stop("KMB-B"), 1),
+            Some(0)
+        );
     }
 
     #[test]
     fn boarding_offset_hides_unknown_intermediate_times() {
-        let Some((index, pattern, stop_index)) = pack()
-            .network()
-            .routes
-            .iter()
-            .enumerate()
-            .find_map(|(index, pattern)| {
-                let stop_index = (2..pattern.stop_ids.len()).find(|stop_index| {
-                    pack().segments()[index]
-                        .iter()
-                        .take(*stop_index)
-                        .any(|seconds| *seconds == 0)
-                })?;
-                Some((index, pattern, stop_index))
-            })
+        let Some((index, stop_index)) =
+            pack()
+                .network()
+                .routes
+                .iter()
+                .enumerate()
+                .find_map(|(index, pattern)| {
+                    let stop_index = (2..pattern.stop_ids.len()).find(|stop_index| {
+                        pack().segments()[index]
+                            .iter()
+                            .take(*stop_index)
+                            .any(|seconds| *seconds == 0)
+                    })?;
+                    Some((index, stop_index))
+                })
         else {
             return;
         };
-        let boarding = Stop {
-            operator: pattern.operator,
-            id: pattern.stop_ids[stop_index].clone(),
-            name_tc: String::new(),
-            name_en: String::new(),
-            coordinates: point(22.3),
-        };
-        assert_eq!(boarding_offset_minutes(index, &boarding), None);
+        assert_eq!(segment_offset_minutes(index, stop_index), None);
     }
 
     #[test]
@@ -2738,6 +2835,29 @@ mod tests {
             "cloud ride resolves to a timetable variant: {variant}"
         );
         assert_eq!(boarding_stop.id, "MTR-MOK");
+    }
+
+    #[test]
+    fn transitous_conversion_accepts_direct_walk() {
+        let raw: super::super::transitous::PlanItinerary = serde_json::from_str(
+            r#"{
+              "startTime":"2026-11-30T07:35:00Z",
+              "endTime":"2026-11-30T07:38:00Z",
+              "legs":[{"mode":"WALK","duration":180,"startTime":"2026-11-30T07:35:00Z","endTime":"2026-11-30T07:38:00Z","from":{"name":"origin","lat":22.3193,"lon":114.1694},"to":{"name":"destination","lat":22.3200,"lon":114.1710}}]
+            }"#,
+        )
+        .unwrap();
+        let (itinerary, waits) = convert_transitous_itinerary(
+            raw,
+            chrono::DateTime::parse_from_rfc3339("2026-11-30T07:35:00Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        )
+        .unwrap();
+        assert_eq!(itinerary.legs.len(), 1);
+        assert!(matches!(itinerary.legs[0], Leg::Walk { .. }));
+        assert_eq!(itinerary.estimated_minutes, 3.0);
+        assert_eq!(waits, vec![None]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2880,7 +3000,7 @@ mod tests {
                                     }
                                 ))
                                 .unwrap_or_else(|| "static".to_owned()),
-                            departures_at(variant, boarding_stop, 3),
+                            departures_for_leg(variant, boarding_stop, alighting_stop, *stops, 3),
                         );
                         assert_eq!(path.len(), stops + 1);
                     }
