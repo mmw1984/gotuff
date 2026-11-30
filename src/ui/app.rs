@@ -1495,6 +1495,43 @@ pub fn App() -> Element {
                 });
                 if (!window.__hkNearbyPagerBound) {
                     window.__hkNearbyPagerBound = true;
+                    document.addEventListener("click", (event) => {
+                        const row = event.target?.closest?.(".nearby-row");
+                        const pager = row?.querySelector?.(".nearby-pager");
+                        if (!pager?.dataset.dragged) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        delete pager.dataset.dragged;
+                    }, { capture: true });
+                    document.addEventListener("dragstart", (event) => {
+                        if (event.target?.closest?.(".nearby-pager")) {
+                            event.preventDefault();
+                        }
+                    }, { capture: true });
+                    document.addEventListener("pointerdown", (event) => {
+                        if (event.pointerType === "touch") return;
+                        const el = event.target?.closest?.(".nearby-pager");
+                        if (!el || el.children.length < 2) return;
+                        const startX = event.clientX;
+                        const startScroll = el.scrollLeft;
+                        let moved = false;
+                        el.style.scrollSnapType = "none";
+                        const move = (moveEvent) => {
+                            const delta = moveEvent.clientX - startX;
+                            if (Math.abs(delta) > 4) moved = true;
+                            el.scrollLeft = startScroll - delta;
+                        };
+                        const up = () => {
+                            el.style.scrollSnapType = "";
+                            if (moved) el.dataset.dragged = "1";
+                            document.removeEventListener("pointermove", move, true);
+                            document.removeEventListener("pointerup", up, true);
+                            document.removeEventListener("pointercancel", up, true);
+                        };
+                        document.addEventListener("pointermove", move, true);
+                        document.addEventListener("pointerup", up, true);
+                        document.addEventListener("pointercancel", up, true);
+                    }, { capture: true, passive: true });
                     document.addEventListener("scroll", (event) => {
                         const el = event.target;
                         if (!el.matches?.(".nearby-pager")) return;
@@ -5131,11 +5168,22 @@ fn RouteDetail(
     use_future(move || async move {
         let mut evaluation = document::eval(
             r#"
+                window.__hkWrcDepth = (el) => {
+                    const width = Math.max(el.clientWidth, 1);
+                    Array.from(el.children).forEach((page, index) => {
+                        const card = page.querySelector?.(".wrc-card");
+                        if (!card) return;
+                        const distance = Math.min(Math.abs(index * width - el.scrollLeft) / width, 1);
+                        card.style.opacity = String(1 - distance * 0.24);
+                        card.style.transform = `scale(${1 - distance * 0.035})`;
+                    });
+                };
                 if (!window.__hkDirPagerBound) {
                     window.__hkDirPagerBound = true;
                     document.addEventListener("scroll", (event) => {
                         const el = event.target;
                         if (!el.matches?.(".wrc-scroll")) return;
+                        window.__hkWrcDepth?.(el);
                         const width = Math.max(el.clientWidth, 1);
                         window.clearTimeout(el.hkDirSettle);
                         el.hkDirSettle = window.setTimeout(() => {
@@ -5173,6 +5221,7 @@ fn RouteDetail(
                         };
                         const up = () => {
                             el.style.scrollSnapType = "";
+                            window.__hkWrcDepth?.(el);
                             document.removeEventListener("pointermove", move, true);
                             document.removeEventListener("pointerup", up, true);
                             document.removeEventListener("pointercancel", up, true);
@@ -5205,7 +5254,7 @@ fn RouteDetail(
     use_effect(use_reactive!(|(pager_route,)| {
         let active_page = direction_page_index(&pager_route);
         let _ = document::eval(&format!(
-            "document.querySelectorAll('.wrc-scroll').forEach((el) => requestAnimationFrame(() => el.scrollTo({{ left: {active_page} * el.clientWidth, behavior: 'instant' }})));"
+            "document.querySelectorAll('.wrc-scroll').forEach((el) => requestAnimationFrame(() => {{ el.scrollTo({{ left: {active_page} * el.clientWidth, behavior: 'instant' }}); window.__hkWrcDepth?.(el); }}));"
         ));
     }));
     let route_for_load = route.clone();
@@ -5364,6 +5413,7 @@ fn RouteDetail(
                             // chord should suppress them, so this goes up
                             // as a real line, not the provisional flag.
                             map::set_route(&estimate, &colour, false);
+                            map::fit_route_wide(&estimate);
                             drew_estimate = true;
                         }
                     }
@@ -5530,6 +5580,7 @@ fn RouteDetail(
                             api::shape::point_at_distance(&shape, &distances, distance);
                     }
                     map::set_route(&coordinates, &colour, false);
+                    map::fit_route_wide(&coordinates);
                     map::set_stops(&map_stops);
                     projected_map_stops.set(map_stops);
                 });
@@ -5912,6 +5963,15 @@ fn RouteDetail(
         .and_then(|rows| pin_eta_candidate(rows, chrono::Utc::now().timestamp_millis()));
     let pin_is_tram = matches!(&route, RouteSelection::Tram { .. });
     let pin_route_label = route.route_display(lang).to_string();
+    let floating_route_label = route.route_display(lang).into_owned();
+    let floating_route_len = floating_route_label.chars().count();
+    let floating_route_class = if floating_route_len > 7 {
+        "wrc-route-number long"
+    } else if floating_route_len > 4 {
+        "wrc-route-number medium"
+    } else {
+        "wrc-route-number"
+    };
     let pin_destination = route.destination(lang).to_string();
     let interchange_rows = interchanges();
     let selected_index = selected_id
@@ -6067,38 +6127,43 @@ fn RouteDetail(
         section {
             class: "route-detail",
             "data-draggable-sheet": "route",
-            div { class: "route-map-label",
-                if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
-                    img {
-                        class: "route-operator-logo",
-                        src: asset!("/assets/logos/kmb.svg"),
-                        alt: "KMB",
-                    }
-                    img {
-                        class: "route-operator-logo",
-                        src: asset!("/assets/logos/ctb.svg"),
-                        alt: "Citybus",
-                    }
-                } else if route.operator() == "KMB" {
-                    img {
-                        class: "route-operator-logo",
-                        src: asset!("/assets/logos/kmb.svg"),
-                        alt: "KMB",
-                    }
-                } else if route.operator() == "CTB" {
-                    img {
-                        class: "route-operator-logo",
-                        src: asset!("/assets/logos/ctb.svg"),
-                        alt: "Citybus",
-                    }
-                } else {
-                    span {
-                        class: "route-wordmark",
-                        style: "color: {route.colour()};",
-                        "{route.operator()}"
+            div {
+                class: "route-map-label",
+                style: "--route-color: {route.colour()};",
+                div { class: "route-operator-logos",
+                    if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
+                        img {
+                            class: "route-operator-logo",
+                            src: asset!("/assets/logos/kmb.svg"),
+                            alt: "KMB",
+                        }
+                        img {
+                            class: "route-operator-logo",
+                            src: asset!("/assets/logos/ctb.svg"),
+                            alt: "Citybus",
+                        }
+                    } else if route.operator() == "KMB" {
+                        img {
+                            class: "route-operator-logo",
+                            src: asset!("/assets/logos/kmb.svg"),
+                            alt: "KMB",
+                        }
+                    } else if route.operator() == "CTB" {
+                        img {
+                            class: "route-operator-logo",
+                            src: asset!("/assets/logos/ctb.svg"),
+                            alt: "Citybus",
+                        }
+                    } else {
+                        span {
+                            class: "route-wordmark",
+                            style: "color: {route.colour()};",
+                            "{route.operator()}"
+                        }
                     }
                 }
                 strong {
+                    class: "route-map-label-number",
                     style: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
                         "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;".to_owned()
                     } else {
@@ -6106,6 +6171,7 @@ fn RouteDetail(
                     },
                     "{route.route_display(lang)}"
                 }
+                strong { class: "{floating_route_class}", style: "color: {route.colour()};", "{floating_route_label}" }
             }
             if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
                 div {

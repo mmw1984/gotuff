@@ -353,6 +353,13 @@ pub fn fit_route(coordinates: &[[f64; 2]], focus: Option<[f64; 2]>) {
     invoke(&format!("fit(...{payload})"));
 }
 
+pub fn fit_route_wide(coordinates: &[[f64; 2]]) {
+    let Ok(payload) = serde_json::to_string(coordinates) else {
+        return;
+    };
+    invoke(&format!("fitWide({payload})"));
+}
+
 pub fn set_user_location(lat: f64, lon: f64, center: bool) {
     invoke(&format!("setUserLocation({lat}, {lon}, {center})"));
 }

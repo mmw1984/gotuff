@@ -84,6 +84,20 @@ test('route framing clears retained Home padding before single-stop and route fi
   }
 });
 
+test('regular width route fits suppress immediate stop-centering while the camera settles', () => {
+  const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+  assert.match(map, /focusGuardUntil = focus \|\| wide \? Date\.now\(\) \+ 1500 : 0;/);
+});
+
+test('regular width fits the whole route instead of zooming to the boarding stop', () => {
+  const { window, camera } = harness();
+  window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  camera.calls = [];
+  window.hkMap.fit([[114, 22], [115, 23]], [114.5, 22.5]);
+  assert.deepEqual(camera.calls, ['padding', 'fit']);
+  assert.equal(camera.easeOptions, undefined);
+});
+
 test('route bottom padding follows the journey sheet when present', () => {
   const { window, elements } = harness();
   // No sheet in the DOM: bounded fallback.

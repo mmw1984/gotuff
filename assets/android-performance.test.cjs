@@ -107,3 +107,9 @@ test('bundled route shapes resolve before the expensive road estimate fallback',
   assert.ok(bundled >= 0 && estimate > bundled);
   assert.match(app, /if bundled_shape\.is_none\(\)\s*&& matches!\(route, RouteSelection::Bus\(_\) \| RouteSelection::Gmb \{ \.\. \}\)/);
 });
+
+test('road geometry refits wide route cameras after replacing stop-only bounds', () => {
+  assert.match(map, /fitWide\(coordinates\)/);
+  assert.match(app, /map::set_route\(&coordinates, &colour, false\);\s*map::fit_route_wide\(&coordinates\);/);
+  assert.match(app, /map::set_route\(&estimate, &colour, false\);\s*map::fit_route_wide\(&estimate\);/);
+});

@@ -1702,7 +1702,8 @@
     resetCameraPadding();
     // Leaving walking navigation hands over a tilted camera; framing a route
     // or journey must always come back to a north-up, flat view.
-    if (focus) {
+    const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+    if (focus && !wide) {
       map.easeTo({
         center: focus,
         zoom: 16,
@@ -2553,7 +2554,15 @@
     fit(coordinates, focus = null) {
       pendingFit = coordinates;
       pendingFocus = focus;
-      focusGuardUntil = focus ? Date.now() + 1500 : 0;
+      const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+      focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
+      applyPendingFit();
+    },
+    fitWide(coordinates) {
+      if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
+      pendingFit = coordinates;
+      pendingFocus = null;
+      focusGuardUntil = Date.now() + 1500;
       applyPendingFit();
     },
     reportCenter() {

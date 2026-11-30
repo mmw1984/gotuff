@@ -23,3 +23,14 @@ test('nearby ETA digits flip individually like Wheels split-flap', () => {
   assert.match(css, /@keyframes eta-digit-flip/);
   assert.match(css, /rotateX\(-90deg\)/);
 });
+
+test('desktop nearby pager drags scroll pages without activating the row click', () => {
+  const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
+  assert.match(app, /__hkNearbyPagerBound/);
+  assert.match(app, /closest\?\.\("\.nearby-row"\)/);
+  assert.match(app, /querySelector\?\.\("\.nearby-pager"\)/);
+  assert.match(app, /el\.style\.scrollSnapType = "none"/);
+  assert.match(app, /if \(moved\) el\.dataset\.dragged = "1"/);
+  assert.match(app, /event\.stopPropagation\(\);/);
+  assert.match(app, /document\.addEventListener\("dragstart"/);
+});

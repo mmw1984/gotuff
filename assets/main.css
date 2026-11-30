@@ -495,6 +495,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  min-height: 100dvh;
   height: fit-content;
   overflow: clip;
   padding: 0;
@@ -2280,7 +2281,9 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 
 .route-detail {
   --route-sheet-compact: 43vh;
+  --route-sheet-compact: 43dvh;
   --route-sheet-expanded: 92vh;
+  --route-sheet-expanded: 92dvh;
   position: absolute;
   z-index: 4;
   inset: 0;
@@ -2303,6 +2306,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 .route-detail::before {
   position: absolute;
   top: calc(100vh - var(--route-sheet-compact) - 130px);
+  top: calc(100dvh - var(--route-sheet-compact) - 130px);
   right: 0;
   left: 0;
   height: calc(var(--route-sheet-compact) + 130px);
@@ -2417,37 +2421,92 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   left: 18px;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: calc(100vw - 36px);
+  padding: 9px 13px 10px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.92);
   color: #172325;
-  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.9);
+  box-shadow: 0 8px 24px rgba(18, 32, 34, 0.2);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   transform: translateY(var(--route-label-scroll, 0px));
   animation: route-label-in 360ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms backwards;
   pointer-events: none;
 }
 
+.route-map-label::before {
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: 0;
+  width: 5px;
+  border-radius: 0 5px 5px 0;
+  background: var(--route-color, #666);
+  content: "";
+}
+
+.route-operator-logos {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  align-self: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  gap: 7px;
+}
+
 .route-wordmark {
-  font-size: 22px;
+  font-size: 17px;
   font-weight: 900;
   letter-spacing: -0.02em;
   font-style: italic;
 }
 
 .route-operator-logo {
-  height: 24px;
+  height: 16px;
   width: auto;
-  align-self: flex-start;
+  max-width: 100%;
+  flex: 0 0 auto;
+  min-width: 0;
   object-fit: contain;
 }
 
-.route-operator-logo + .route-operator-logo {
-  margin-top: 8px;
+.route-operator-logos:has(.route-operator-logo + .route-operator-logo) .route-operator-logo {
+  height: 13px;
 }
 
-.route-map-label strong {
+.route-map-label-number {
+  display: none;
+}
+
+.wrc-route-number {
+  display: inline-flex;
+  align-items: center;
   align-self: flex-start;
-  font-size: 67px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 0.98;
+  font-size: 36px;
+  font-weight: 850;
+  line-height: 0.95;
+  letter-spacing: -0.025em;
+  text-shadow: none;
+  white-space: nowrap;
+}
+
+.wrc-route-number.medium {
+  font-size: clamp(26px, 3vw, 32px);
+}
+
+.wrc-route-number.long {
+  font-size: clamp(20px, 2.4vw, 24px);
+  letter-spacing: -0.01em;
+}
+
+@media (max-width: 340px) {
+  .wrc-route-number {
+    font-size: 32px;
+  }
 }
 
 .live-source-chip {
@@ -2456,6 +2515,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   pointer-events: auto;
   right: 14px;
   top: calc(100vh - var(--route-sheet-compact) - 44px);
+  top: calc(100dvh - var(--route-sheet-compact) - 44px);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2586,6 +2646,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   position: absolute;
   z-index: 1;
   top: calc(100vh - var(--route-sheet-compact));
+  top: calc(100dvh - var(--route-sheet-compact));
   right: 0;
   left: 0;
   display: flex;
@@ -3048,7 +3109,7 @@ body.nav-exiting .amenity-screen.under-spot {
 /* Wheels DirectionCard: route-coloured squircle card, horizontal snap pages. */
 .wrc-scroll {
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   overflow-x: auto;
   overflow-y: hidden;
   scroll-snap-type: x mandatory;
@@ -3069,39 +3130,35 @@ body.nav-exiting .amenity-screen.under-spot {
 .wrc-page {
   position: relative;
   display: flex;
-  min-width: calc(100% + 1px);
+  width: 100%;
+  min-width: 100%;
   box-sizing: border-box;
   padding: 0;
   scroll-snap-align: start;
 }
 
-.wrc-preview .wrc-card {
-  opacity: 0.78;
-  transform: scale(0.985);
-  transform-origin: center top;
-}
-
 .wrc-card {
   position: relative;
   flex: 1;
+  min-width: 0;
   box-sizing: border-box;
   padding: 20px 25px 25px;
   border-radius: 15px;
   background: var(--route-color, #666);
   box-shadow: 0 1px 10px #00000021;
   color: #fff;
-  animation: wrc-card-swap 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: wrc-card-swap 180ms ease-out;
 }
 
 @keyframes wrc-card-swap {
   from {
-    opacity: 0.35;
-    transform: translateX(18px) scale(0.985);
+    opacity: 0.55;
+    transform: scale(0.965);
   }
 
   to {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: scale(1);
   }
 }
 
@@ -3135,9 +3192,8 @@ body.nav-exiting .amenity-screen.under-spot {
 }
 
 .wrc-etas {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: start;
+  display: flex;
+  align-items: flex-start;
   gap: 8px;
   margin-top: 16px;
   padding: 0 10px;
@@ -3145,8 +3201,10 @@ body.nav-exiting .amenity-screen.under-spot {
 
 .wrc-eta {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
   gap: 4px;
   text-align: center;
 }
@@ -3159,7 +3217,7 @@ body.nav-exiting .amenity-screen.under-spot {
   gap: 4px;
   /* Fixed line height keeps numeric and word labels the same row height. */
   height: 34px;
-  font-size: clamp(24px, 8vw, 34px);
+  font-size: 32px;
   font-weight: 500;
   letter-spacing: -1px;
   line-height: 1;
@@ -3174,6 +3232,12 @@ body.nav-exiting .amenity-screen.under-spot {
 .wrc-eta-num.text {
   font-size: clamp(16px, 5vw, 21px);
   letter-spacing: 0;
+}
+
+@media (max-width: 360px) {
+  .wrc-eta-num {
+    font-size: 28px;
+  }
 }
 
 .wrc-eta-num.live {
@@ -6840,39 +6904,27 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
     left: var(--rw-free-l);
   }
 
-  /* Close dismisses the column, so it lives inside its top corner;
-     every other tool floats on the map at the free edge. */
+  /* Keep the mobile control rail at the trailing edge of the free map,
+     just outside the column, so the buttons never cover card content. */
   .map-tool.close {
     top: calc(var(--rw-inset-t) + 8px);
     left: auto;
-    right: calc(var(--rw-inset-r) + 8px);
-  }
-
-  .route-map-tools {
     right: var(--rw-free-r);
   }
 
-  /* Route chrome keeps its compact split — label at the sheet's leading
-     top corner, ETA-source chip at the trailing one — except the sheet
-     is the column card here, so both sit just above its top edge. The
-     chip is inside .route-detail, which IS the column, so it is
-     fixed-anchored to the viewport to reach the card top. */
-  .route-map-label {
-    right: auto;
-    left: calc(
-      100vw - var(--rw-inset-r) - var(--rw-panel-w) + 18px
-    );
-    bottom: calc(var(--route-sheet-compact) + 8px);
-    /* Long line names wrap inside the column instead of running past
-       the viewport edge. */
-    max-width: calc(var(--rw-panel-w) - 36px);
+  .route-map-tools {
+    z-index: 5;
+    top: calc(var(--rw-inset-t) + 56px);
+    right: var(--rw-free-r);
   }
 
-  /* The 67px compact route number is wider than the column on narrow
-     regular widths (e.g. a 720px foldable inner), where one-word names
-     like "Disneyland" cannot wrap — scale it with the panel instead. */
-  .route-map-label strong {
-    font-size: clamp(34px, calc(var(--rw-panel-w) / 7), 67px);
+  /* Keep the mobile floating-label position on the free map area, but
+     use the compact route badge there instead of the large display type. */
+  .route-map-label {
+    right: var(--rw-free-r);
+    bottom: var(--rw-inset-b);
+    left: auto;
+    max-width: calc(100vw - var(--rw-free-r) - var(--rw-free-l));
   }
 
   .live-source-chip {
@@ -6974,10 +7026,6 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
 
   .route-arrival-card {
     padding-top: 34px;
-  }
-
-  .wrc-eta-num {
-    font-size: clamp(26px, calc(var(--rw-panel-w) / 12), 34px);
   }
 
   .live-source-menu {
