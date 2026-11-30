@@ -9419,7 +9419,7 @@ fn JourneyDetailScreen(
                                 ..
                             } => {
                                 let adjust = &option.adjusts[leg_index];
-                                let deps = api::journey::departures(variant, 3);
+                                let deps = api::journey::departures_at(variant, boarding_stop, 3);
                                 let mut seen = HashSet::new();
                                 let siblings = api::journey::sibling_routes(
                                         boarding_stop,
@@ -9478,7 +9478,7 @@ fn JourneyDetailScreen(
                                                                 style: "color: {journey_operator_colour(pattern.operator, &pattern.route)};",
                                                                 "{api::journey::route_label(pattern.operator, &pattern.route)}"
                                                             }
-                                                            if let Some(next) = api::journey::departures(&pattern.variant, 1).first() {
+                                                            if let Some(next) = api::journey::departures_at(&pattern.variant, boarding_stop, 1).first() {
                                                                 span { class: "journey-wait sched", "{next}′" }
                                                             }
                                                         }
