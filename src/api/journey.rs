@@ -910,9 +910,9 @@ async fn correct_transitous(
     // PedRoute can make an access or transfer walk longer than MOTIS assumed,
     // and a later live departure shifts everything after it. Re-filter live
     // ETAs against those corrected boarding times instead of the original
-    // Transitous timetable. Recompute once more when an upstream correction
-    // changes: a first-pass departure can itself be unreachable, which also
-    // changes the arrival baseline for downstream transfers.
+    // Transitous timetable. Iterate until stable (bounded by the number of
+    // legs): one replacement departure can make the next transfer unreachable,
+    // so a fixed two-pass search is not enough for a multi-transfer cascade.
     let walk_deltas: Vec<f32> = corrections
         .iter()
         .map(|correction| correction.delta_minutes)
@@ -927,7 +927,7 @@ async fn correct_transitous(
         .collect();
     let mut corrected_earliest =
         transitous_corrected_earliest(&itinerary, &ride_timings, &walk_deltas, &live_waits);
-    for _ in 0..2 {
+    for _ in 0..itinerary.legs.len().max(1) {
         let queried: Vec<Option<WaitEstimate>> =
             futures::future::join_all(itinerary.legs.iter().enumerate().map(|(index, leg)| {
                 let earliest = corrected_earliest.get(index).copied().flatten();
@@ -1185,7 +1185,7 @@ pub fn departures_for_leg(
 }
 
 /// Minutes until upcoming terminus departures for diagnostics. Journey detail
-/// should use `departures_at` because intermediate stops are offset from the
+/// should use `departures_for_leg` because intermediate stops are offset from the
 /// pack's first-stop timetable.
 #[cfg(test)]
 fn departures(variant: &str, limit: usize) -> Vec<u16> {
@@ -3005,8 +3005,8 @@ mod tests {
             path: vec![point(22.3), point(22.31)],
         };
         let itinerary = Itinerary {
-            legs: vec![leg("a", 5.0), leg("b", 2.0)],
-            estimated_minutes: 27.0,
+            legs: vec![leg("a", 5.0), leg("b", 0.0)],
+            estimated_minutes: 30.0,
         };
         let requested_at = chrono::Utc::now();
         let at = |minutes: i64| requested_at + chrono::Duration::minutes(minutes);
@@ -3017,9 +3017,9 @@ mod tests {
                 departure: at(10),
             }),
             Some(TransitousRideTiming {
-                arrival: at(15),
-                wait_minutes: 2.0,
-                departure: at(17),
+                arrival: at(20),
+                wait_minutes: 0.0,
+                departure: at(20),
             }),
         ];
         let waits = vec![
@@ -3032,6 +3032,17 @@ mod tests {
                 source: WaitSource::Scheduled,
             }),
         ];
+        let baseline = transitous_adjusted_minutes(
+            &itinerary,
+            &ride_timings,
+            &[0.0, 0.0],
+            &[None, None],
+            requested_at,
+        );
+        assert!(
+            (baseline - 30.0).abs() < 0.2,
+            "uncorrected chain should preserve the static journey time: {baseline}"
+        );
         let adjusted = transitous_adjusted_minutes(
             &itinerary,
             &ride_timings,
