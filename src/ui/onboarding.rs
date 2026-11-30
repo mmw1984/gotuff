@@ -14,7 +14,7 @@ use crate::{
 const PAGE_COUNT: usize = 3;
 const CONFETTI_PIECES: usize = 12;
 const SWIPE_THRESHOLD_PX: f64 = 50.0;
-const FINISH_DELAY: Duration = Duration::from_millis(1_000);
+const FINISH_DELAY: Duration = Duration::from_millis(1_200);
 
 #[component]
 pub fn OnboardingFlow(on_finish: EventHandler<()>) -> Element {

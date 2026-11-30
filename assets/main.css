@@ -5843,8 +5843,8 @@ html[data-morph-done="station"] .sheet-backdrop > .station-sheet {
    matching source record (body.morph-closing set by the back handler). */
 body.morph-closing .route-detail[data-dismissed],
 body.morph-closing .journey-screen[data-dismissed] {
-  transform: none;
-  transition: none;
+  transform: none !important;
+  transition: none !important;
   animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
 }
 
@@ -6991,7 +6991,8 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   /* Compact dissolve gradients exist to blend the map into a bottom
      sheet. The column carries its own shadow, so they read as a stray
      white wash here — drop them. */
-  .route-detail {
+  .route-detail,
+  html[data-morph-active="route"] .route-detail {
     --route-sheet-compact: calc(100vh - var(--rw-inset-t) - var(--rw-inset-b));
     top: var(--rw-inset-t);
     bottom: var(--rw-inset-b);

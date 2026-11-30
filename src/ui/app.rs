@@ -2865,7 +2865,7 @@ fn dismiss_splash(mut show_splash: Signal<bool>, mut splash_fading: Signal<bool>
     }
     splash_fading.set(true);
     spawn(async move {
-        Delay::new(Duration::from_millis(260)).await;
+        Delay::new(Duration::from_millis(300)).await;
         show_splash.set(false);
     });
 }
@@ -3188,7 +3188,7 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                     // Outlast the longest marked exit — morph-close is 240ms,
                     // the slide-down transition 220ms — so the page isn't cut
                     // before its final frame.
-                    Delay::new(Duration::from_millis(240)).await;
+                    Delay::new(Duration::from_millis(280)).await;
                 }
                 // Pop and flip together — recomputing the landing page so a
                 // second back press during the exit can't strand the stack,

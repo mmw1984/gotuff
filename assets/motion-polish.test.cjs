@@ -47,3 +47,24 @@ test('route back into search reveals through the inverse morph instead of a full
   assert.match(css, /html\[data-perf="low"\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-reduced 160ms/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*html\[data-perf\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-no-motion 1ms !important/);
 });
+
+
+test('element morphs stay single-motion in Safari layouts', () => {
+  // The compact column uses its horizontal panel entrance even while
+  // data-morph-active selects the mobile push-in rule.
+  assert.ok(css.includes('.route-detail,\n  html[data-morph-active="route"] .route-detail {'));
+  assert.match(css, /html\[data-morph-active="route"\] \.route-detail \{[\s\S]*?animation: regular-panel-in 260ms/);
+  // The dismissed sheet's slide-down transform is !important, so the
+  // replacement morph must explicitly win or both motions play at once.
+  assert.ok(css.includes('body.morph-closing .route-detail[data-dismissed],\nbody.morph-closing .journey-screen[data-dismissed] {\n  transform: none !important;\n  transition: none !important;'));
+});
+
+test('exit unmount timers outlast their visible animations', () => {
+  const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
+  assert.match(onboarding, /FINISH_DELAY: Duration = Duration::from_millis\(1_200\)/);
+  const delays = [...css.matchAll(/\.confetti:nth-child\(\d+\) \{[\s\S]*?animation-delay: (\d+)ms;/g)].map((match) => Number(match[1]));
+  assert.ok(Math.max(...delays) + 1000 <= 1200, 'last confetti piece must finish before onboarding unmounts');
+  assert.match(app, /transition: opacity 260ms ease-out/);
+  assert.match(app, /dismiss_splash[\s\S]*?Delay::new\(Duration::from_millis\(300\)\)/);
+  assert.match(app, /morph-close is 240ms[\s\S]*?Delay::new\(Duration::from_millis\(280\)\)/);
+});
