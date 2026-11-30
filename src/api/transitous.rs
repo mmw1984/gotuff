@@ -40,6 +40,10 @@ async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String
 pub struct PlanResponse {
     #[serde(default)]
     pub itineraries: Vec<PlanItinerary>,
+    /// Direct non-transit itineraries (usually walking), returned separately
+    /// by MOTIS rather than in `itineraries`.
+    #[serde(default)]
+    pub direct: Vec<PlanItinerary>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -108,36 +112,6 @@ pub struct PlanGeometry {
     pub precision: u8,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StopRoutesResponse {
-    #[serde(default)]
-    pub routes: Vec<StopRoute>,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StopRoute {
-    #[serde(default)]
-    pub route_id: String,
-    #[serde(default)]
-    pub route_short_name: Option<String>,
-    #[serde(default)]
-    pub route_long_name: Option<String>,
-    #[serde(default)]
-    pub mode: String,
-    #[serde(default)]
-    pub agency_id: Option<String>,
-    #[serde(default)]
-    pub agency_name: Option<String>,
-    #[serde(default)]
-    pub route_color: Option<String>,
-    #[serde(default)]
-    pub route_text_color: Option<String>,
-}
-
 /// Time-aware multimodal planning for one origin/destination pair.
 pub async fn plan(origin: Coordinates, destination: Coordinates) -> Result<PlanResponse, String> {
     // MOTIS silently ignores fractional seconds and can fall back to a stale
@@ -152,21 +126,6 @@ pub async fn plan(origin: Coordinates, destination: Coordinates) -> Result<PlanR
         urlencoding::encode(&time),
     ))
     .await
-}
-
-/// Routes serving stops near a coordinate. Transitous currently exposes this
-/// as a coordinate/radius lookup rather than an operator-native stop lookup.
-#[allow(dead_code)]
-pub async fn routes_near(
-    center: Coordinates,
-    radius_metres: u32,
-) -> Result<Vec<StopRoute>, String> {
-    let response: StopRoutesResponse = get_json(&format!(
-        "{BASE}/stop?center={},{}&radius={radius_metres}",
-        center.lat, center.lon,
-    ))
-    .await?;
-    Ok(response.routes)
 }
 
 /// Remove the feed/operator prefix (`hk-Hong-Kong-Transit_KMB-…`) so IDs can
@@ -257,5 +216,15 @@ mod tests {
         .unwrap();
         assert_eq!(response.itineraries.len(), 1);
         assert_eq!(response.itineraries[0].legs[0].mode, "WALK");
+    }
+
+    #[test]
+    fn parses_direct_walks_separately_from_transit_itineraries() {
+        let response: PlanResponse = serde_json::from_str(
+            r#"{"direct":[{"duration":180,"startTime":"2026-11-30T07:35:00Z","endTime":"2026-11-30T07:38:00Z","legs":[{"mode":"WALK","duration":180,"from":{"lat":22.3,"lon":114.1},"to":{"lat":22.301,"lon":114.101}}]}],"itineraries":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(response.direct.len(), 1);
+        assert_eq!(response.direct[0].legs[0].mode, "WALK");
     }
 }

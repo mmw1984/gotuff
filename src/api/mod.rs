@@ -28,8 +28,7 @@ pub mod search;
 #[allow(dead_code)]
 pub mod shape;
 pub mod tram;
-// Hosted MOTIS multimodal routing used as the cloud journey planner. Stop-route
-// lookup is exposed for fallback discovery while the native catalog remains primary.
+// Hosted MOTIS multimodal routing used as the cloud journey planner.
 pub mod transitous;
 
 async fn get_text(url: &str, referer: &str) -> Result<String, String> {

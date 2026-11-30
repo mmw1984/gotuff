@@ -204,6 +204,22 @@ fn native_id(id: &str) -> &str {
     id.split_once('-').map(|(_, native)| native).unwrap_or(id)
 }
 
+/// Operator-native station/stop code used when comparing community-GTFS
+/// identifiers with the pack. MTR GTFS stop IDs are per-platform
+/// (`MTR-PLATFORM-MOK-2`), while Transitous usually references the parent
+/// station (`MTR-MOK`); both reduce to `MOK`.
+fn operator_stop_code(operator: Operator, id: &str) -> &str {
+    let native = native_id(id);
+    match operator {
+        Operator::Mtr => native
+            .strip_prefix("PLATFORM-")
+            .and_then(|rest| rest.rsplit_once('-').map(|(code, _)| code))
+            .unwrap_or(native),
+        Operator::LightRail => native.strip_prefix("LR").unwrap_or(native),
+        _ => native,
+    }
+}
+
 /// A catalog route row resolved for a ride leg.
 struct CatalogLeg {
     route: &'static catalog::Route,
@@ -474,6 +490,8 @@ async fn plan_transitous(
     let converted: Vec<_> = response
         .itineraries
         .into_iter()
+        // MOTIS returns direct walking itineraries outside the transit list.
+        .chain(response.direct)
         .filter_map(|raw| convert_transitous_itinerary(raw, requested_at))
         .filter(|(itinerary, _)| seen.insert(ride_signature(itinerary)))
         .collect();
@@ -572,6 +590,52 @@ fn transitous_stop(operator: Operator, place: &super::transitous::PlanPlace) -> 
     }))
 }
 
+fn transitous_pack_variant(
+    operator: Operator,
+    route: &str,
+    boarding_stop: &Stop,
+    alighting_stop: &Stop,
+    stops: usize,
+) -> Option<String> {
+    let boarding = operator_stop_code(operator, &boarding_stop.id);
+    let alighting = operator_stop_code(operator, &alighting_stop.id);
+    joined()
+        .routes
+        .iter()
+        .filter(|pattern| {
+            pattern.operator == operator
+                && match operator {
+                    Operator::Gmb => {
+                        pattern.route == route
+                            || pattern
+                                .route
+                                .rsplit_once('-')
+                                .map(|(_, number)| number == route)
+                                .unwrap_or(false)
+                    }
+                    _ => pattern.route == route,
+                }
+        })
+        .filter_map(|pattern| {
+            let ids: Vec<&str> = pattern.stop_ids.iter().map(String::as_str).collect();
+            let (_, span) = ids
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| operator_stop_code(operator, id) == boarding)
+                .flat_map(|(i, _)| {
+                    ids.iter()
+                        .enumerate()
+                        .skip(i + 1)
+                        .filter(move |(_, id)| operator_stop_code(operator, id) == alighting)
+                        .map(move |(j, _)| (i, j - i))
+                })
+                .min_by_key(|(_, span)| span.abs_diff(stops))?;
+            Some((pattern, span))
+        })
+        .min_by_key(|(_, span)| span.abs_diff(stops))
+        .map(|(pattern, _)| pattern.variant.clone())
+}
+
 fn transitous_leg(raw: &super::transitous::PlanLeg, wait_minutes: f64) -> Option<Leg> {
     let from = Coordinates {
         lat: raw.from.lat,
@@ -615,17 +679,17 @@ fn transitous_leg(raw: &super::transitous::PlanLeg, wait_minutes: f64) -> Option
             .chain(std::iter::once(alighting_stop.coordinates))
             .collect();
     }
+    let stops = raw.intermediate_stops.len() + 1;
+    let variant = transitous_pack_variant(operator, &route, &boarding_stop, &alighting_stop, stops)
+        .or_else(|| raw.route_id.clone().map(|id| format!("transitous:{id}")))
+        .unwrap_or_else(|| "transitous".to_owned());
     Some(Leg::Ride {
         operator,
         route,
-        variant: raw
-            .route_id
-            .clone()
-            .map(|id| format!("transitous:{id}"))
-            .unwrap_or_else(|| "transitous".to_owned()),
+        variant,
         boarding_stop,
         alighting_stop,
-        stops: raw.intermediate_stops.len() + 1,
+        stops,
         estimated_minutes: ((raw.duration / 60.0) + wait_minutes) as f32,
         path,
     })
@@ -704,12 +768,63 @@ async fn correct_transitous(
         .map(|timing| timing.map(|timing| timing.arrival))
         .collect();
     let corrections = adjust_timed(&itinerary, &earliest).await;
+
+    // PedRoute can make an access or transfer walk longer than MOTIS assumed,
+    // and a later live departure shifts everything after it. Re-filter live
+    // ETAs against that corrected boarding time instead of the original
+    // Transitous timetable, otherwise the UI can recommend a departure the
+    // rider can no longer physically catch.
+    let mut corrected_earliest = Vec::with_capacity(itinerary.legs.len());
+    let mut shift = chrono::Duration::zero();
+    for (index, leg) in itinerary.legs.iter().enumerate() {
+        corrected_earliest.push(ride_timings[index].map(|timing| timing.arrival + shift));
+        match leg {
+            Leg::Walk { .. } => {
+                let delta = corrections
+                    .get(index)
+                    .map(|correction| correction.delta_minutes)
+                    .unwrap_or(0.0);
+                shift += chrono::Duration::milliseconds((f64::from(delta) * 60_000.0) as i64);
+            }
+            Leg::Ride { .. } => {
+                let Some(timing) = ride_timings[index] else {
+                    continue;
+                };
+                let Some(wait) = corrections
+                    .get(index)
+                    .and_then(|correction| correction.wait)
+                    .filter(|wait| wait.source == WaitSource::Live)
+                else {
+                    continue;
+                };
+                let scheduled_departure_in =
+                    (timing.departure - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
+                shift += chrono::Duration::milliseconds(
+                    ((wait.minutes - scheduled_departure_in) * 60_000.0) as i64,
+                );
+            }
+        }
+    }
+
+    let live_waits =
+        futures::future::join_all(itinerary.legs.iter().enumerate().map(|(index, leg)| {
+            let earliest = corrected_earliest.get(index).copied().flatten();
+            async move {
+                match leg {
+                    Leg::Walk { .. } => None,
+                    Leg::Ride { .. } => live_wait_minutes(leg, earliest).await,
+                }
+            }
+        }))
+        .await;
+
     let adjusts: Vec<LegAdjust> = itinerary
         .legs
         .iter()
         .zip(corrections)
         .zip(ride_timings)
-        .map(|((leg, correction), timing)| match leg {
+        .zip(live_waits)
+        .map(|(((leg, correction), timing), live_minutes)| match leg {
             Leg::Walk { .. } => correction,
             Leg::Ride { .. } => {
                 let now = chrono::Utc::now();
@@ -718,18 +833,18 @@ async fn correct_transitous(
                     wait_minutes: 0.0,
                     departure: now,
                 });
-                if let Some(wait) = correction
-                    .wait
-                    .filter(|wait| wait.source == WaitSource::Live)
-                {
+                if let Some(minutes) = live_minutes {
                     let scheduled_departure_in =
                         (timing.departure - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
                     LegAdjust {
                         // Correct the scheduled departure by the live departure
                         // delta. Using the raw "minutes from now" ETA directly
                         // would count the access walk a second time.
-                        delta_minutes: (wait.minutes - scheduled_departure_in) as f32,
-                        wait: Some(wait),
+                        delta_minutes: (minutes - scheduled_departure_in) as f32,
+                        wait: Some(WaitEstimate {
+                            minutes,
+                            source: WaitSource::Live,
+                        }),
                         walk_minutes: None,
                         walk_metres: None,
                         walk_path: None,
@@ -2430,6 +2545,7 @@ mod tests {
         let Leg::Ride {
             operator,
             route,
+            variant,
             boarding_stop,
             ..
         } = &itinerary.legs[1]
@@ -2438,6 +2554,10 @@ mod tests {
         };
         assert_eq!(*operator, Operator::Mtr);
         assert_eq!(route, "TWL");
+        assert!(
+            variant.starts_with("td:MTR-TWL:"),
+            "cloud ride resolves to a timetable variant: {variant}"
+        );
         assert_eq!(boarding_stop.id, "MTR-MOK");
     }
 
@@ -2463,6 +2583,26 @@ mod tests {
             best.adjusted_minutes,
             best.itinerary.legs.len()
         );
+        for (leg, adjust) in best.itinerary.legs.iter().zip(&best.adjusts) {
+            match leg {
+                Leg::Walk {
+                    estimated_minutes,
+                    ..
+                } => eprintln!(
+                    "walk static={estimated_minutes:.1} delta={:.1} real={:?}",
+                    adjust.delta_minutes, adjust.walk_minutes
+                ),
+                Leg::Ride {
+                    route,
+                    variant,
+                    estimated_minutes,
+                    ..
+                } => eprintln!(
+                    "ride {route} variant={variant} static={estimated_minutes:.1} delta={:.1} wait={:?}",
+                    adjust.delta_minutes, adjust.wait
+                ),
+            }
+        }
         assert!(best
             .itinerary
             .legs
