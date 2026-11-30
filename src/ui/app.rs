@@ -5010,12 +5010,21 @@ fn gmb_opposite_choice(choice: &GmbOption, alternatives: &[GmbOption]) -> Option
 
 fn gmb_variant_choice(
     route_id: &str,
-    preferred_seq: &str,
+    current: &GmbOption,
     alternatives: &[GmbOption],
 ) -> Option<GmbOption> {
     alternatives
         .iter()
-        .find(|item| item.route_id == route_id && item.route_seq == preferred_seq)
+        .find(|item| {
+            item.route_id == route_id
+                && item.destination == current.destination
+                && item.origin == current.origin
+        })
+        .or_else(|| {
+            alternatives
+                .iter()
+                .find(|item| item.route_id == route_id && item.destination == current.destination)
+        })
         .or_else(|| alternatives.iter().find(|item| item.route_id == route_id))
         .cloned()
 }
@@ -5805,7 +5814,7 @@ fn RouteDetail(
             .filter(|item| item.route_id != choice.route_id)
             .filter(|item| seen_variant_ids.insert(item.route_id.clone()))
             .filter_map(|item| {
-                gmb_variant_choice(&item.route_id, &choice.route_seq, alternatives)
+                gmb_variant_choice(&item.route_id, choice, alternatives)
                     .map(|target| (item.route_id.clone(), target))
             })
             .collect::<Vec<_>>(),
@@ -10441,8 +10450,8 @@ mod tests {
             route_code: "3".to_owned(),
             route_id: route_id.to_owned(),
             route_seq: route_seq.to_owned(),
-            origin: "甲".to_owned(),
-            destination: "乙".to_owned(),
+            origin: if route_seq == "1" { "甲" } else { "乙" }.to_owned(),
+            destination: if route_seq == "1" { "乙" } else { "甲" }.to_owned(),
             origin_en: String::new(),
             destination_en: String::new(),
             description: if route_id == "special" {
@@ -10479,8 +10488,9 @@ mod tests {
             gmb_test_option("special", "1"),
             gmb_test_option("special", "2"),
         ];
-        let choice = super::gmb_variant_choice("special", "2", &alternatives)
-            .expect("matching special direction");
+        let choice =
+            super::gmb_variant_choice("special", &gmb_test_option("normal", "2"), &alternatives)
+                .expect("matching special direction");
         assert_eq!(choice.route_id, "special");
         assert_eq!(choice.route_seq, "2");
     }
