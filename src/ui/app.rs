@@ -1501,12 +1501,14 @@ pub fn App() -> Element {
                         const width = Math.max(el.clientWidth, 1);
                         const position = el.scrollLeft / width;
                         const current = Number(el.dataset.hkPageIndex || "0");
-                        // Hysteresis: a deliberate 35% drag switches pages,
+                        // Hysteresis: a deliberate 35% drag moves one page,
                         // while tiny scroll-snap adjustments do not oscillate.
-                        let index = current;
-                        if (current === 0 && position > 0.35) index = 1;
-                        if (current === 1 && position < 0.65) index = 0;
-                        index = Math.min(Math.max(el.children.length - 1, 0), index);
+                        let index = Math.round(position);
+                        if (index === current) {
+                            if (position > current + 0.35) index = current + 1;
+                            if (position < current - 0.35) index = current - 1;
+                        }
+                        index = Math.min(Math.max(el.children.length - 1, 0), Math.max(0, index));
                         const key = el.dataset.rowKey || "";
                         if (el.dataset.hkPageIndex !== String(index)) {
                             el.dataset.hkPageIndex = String(index);
@@ -5135,10 +5137,14 @@ fn RouteDetail(
                         const el = event.target;
                         if (!el.matches?.(".wrc-scroll")) return;
                         const width = Math.max(el.clientWidth, 1);
-                        const index = Math.min(
-                            Math.max(el.children.length - 1, 0),
-                            Math.round(el.scrollLeft / width),
-                        );
+                        const position = el.scrollLeft / width;
+                        const current = Number(el.dataset.hkDirIndex || "0");
+                        let index = Math.round(position);
+                        if (index === current) {
+                            if (position > current + 0.35) index = current + 1;
+                            if (position < current - 0.35) index = current - 1;
+                        }
+                        index = Math.min(Math.max(el.children.length - 1, 0), Math.max(0, index));
                         if (el.dataset.hkDirIndex !== String(index)) {
                             el.dataset.hkDirIndex = String(index);
                             const active = Number(el.dataset.activeIndex || 0);
