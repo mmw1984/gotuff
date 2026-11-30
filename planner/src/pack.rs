@@ -206,8 +206,15 @@ impl TransitPack {
             if departure < minute {
                 departure += (minute - departure).div_ceil(headway) * headway;
             }
-            if departure <= row.end_minute {
+            // Frequency rows otherwise expose only their first upcoming
+            // departure, making it impossible for callers to skip a bus or
+            // train that the rider cannot physically reach.
+            for _ in 0..limit {
+                if departure > row.end_minute {
+                    break;
+                }
                 departures.push(departure);
+                departure = departure.saturating_add(headway);
             }
         }
         departures.sort_unstable();

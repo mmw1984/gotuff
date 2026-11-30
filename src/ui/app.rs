@@ -9485,7 +9485,13 @@ fn JourneyDetailScreen(
                                 ..
                             } => {
                                 let adjust = &option.adjusts[leg_index];
-                                let deps = api::journey::departures(variant, 3);
+                                let deps = api::journey::departures_for_leg(
+                                    variant,
+                                    boarding_stop,
+                                    alighting_stop,
+                                    *stops,
+                                    3,
+                                );
                                 let mut seen = HashSet::new();
                                 let siblings = api::journey::sibling_routes(
                                         boarding_stop,
@@ -9544,7 +9550,14 @@ fn JourneyDetailScreen(
                                                                 style: "color: {journey_operator_colour(pattern.operator, &pattern.route)};",
                                                                 "{api::journey::route_label(pattern.operator, &pattern.route)}"
                                                             }
-                                                            if let Some(next) = api::journey::departures(&pattern.variant, 1).first() {
+                                                            if let Some(next) = api::journey::departures_for_leg(
+                                                                &pattern.variant,
+                                                                boarding_stop,
+                                                                alighting_stop,
+                                                                *stops,
+                                                                1,
+                                                            )
+                                                            .first() {
                                                                 span { class: "journey-wait sched", "{next}′" }
                                                             }
                                                         }
