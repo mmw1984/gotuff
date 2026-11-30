@@ -9,8 +9,9 @@ the exact requested origin and destination are sent to the hosted
 Transitous/MOTIS service, and returned candidate journeys may be corrected
 with journey-specific official operator ETA and pedestrian-routing requests.
 Users can turn off **雲端路線規劃 / Cloud journey planning** in Settings; the
-app then plans from the bundled offline network instead of sending the
-endpoints to Transitous.
+app then plans statically from the bundled transport network without sending
+the endpoints to Transitous or journey-specific walking/ETA correction
+services.
 
 Offline data packs and map privacy are separate follow-up stages.
 

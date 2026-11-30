@@ -455,10 +455,40 @@ pub async fn plan(
             return options;
         }
     }
-    plan_offline(origin, destination).await
+    plan_offline(origin, destination, cloud_routing).await
 }
 
-async fn plan_offline(origin: Coordinates, destination: Coordinates) -> Vec<JourneyOption> {
+fn uncorrected_options(itineraries: Vec<Itinerary>) -> Vec<JourneyOption> {
+    itineraries
+        .into_iter()
+        .map(|itinerary| {
+            let adjusted_minutes = itinerary.estimated_minutes;
+            let adjusts = itinerary
+                .legs
+                .iter()
+                .map(|_| LegAdjust {
+                    delta_minutes: 0.0,
+                    wait: None,
+                    walk_minutes: None,
+                    walk_metres: None,
+                    walk_steps: None,
+                    walk_path: None,
+                })
+                .collect();
+            JourneyOption {
+                adjusted_minutes,
+                itinerary,
+                adjusts,
+            }
+        })
+        .collect()
+}
+
+async fn plan_offline(
+    origin: Coordinates,
+    destination: Coordinates,
+    correct: bool,
+) -> Vec<JourneyOption> {
     let Ok(data) = journey() else {
         return Vec::new();
     };
@@ -468,6 +498,9 @@ async fn plan_offline(origin: Coordinates, destination: Coordinates) -> Vec<Jour
         .into_iter()
         .filter(|itinerary| seen.insert(ride_signature(itinerary)))
         .collect();
+    if !correct {
+        return uncorrected_options(unique);
+    }
     let all_adjusts = futures::future::join_all(unique.iter().map(adjust)).await;
     let mut options: Vec<JourneyOption> = unique
         .into_iter()
@@ -3291,6 +3324,30 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn offline_privacy_mode_uses_static_adjustments() {
+        let options = plan_offline(
+            Coordinates {
+                lat: 22.3459,
+                lon: 114.1935,
+            },
+            Coordinates {
+                lat: 22.2774,
+                lon: 114.1795,
+            },
+            false,
+        )
+        .await;
+        assert!(!options.is_empty());
+        for option in &options {
+            assert_eq!(option.adjusted_minutes, option.itinerary.estimated_minutes);
+            assert_eq!(option.adjusts.len(), option.itinerary.legs.len());
+            assert!(option.adjusts.iter().all(|adjust| adjust.wait.is_none()
+                && adjust.walk_minutes.is_none()
+                && adjust.walk_path.is_none()));
+        }
+    }
+
     async fn demo(origin: Coordinates, destination: Coordinates) {
         eprintln!(
             "pack: {} stops, {} patterns, {} headways",
@@ -3298,7 +3355,7 @@ mod tests {
             pack().network().routes.len(),
             pack().headways().len()
         );
-        let options = plan_offline(origin, destination).await;
+        let options = plan_offline(origin, destination, true).await;
         assert!(!options.is_empty());
         for (shown, option) in options.iter().enumerate() {
             eprintln!(
