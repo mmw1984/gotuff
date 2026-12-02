@@ -48,6 +48,61 @@ test('route back into search reveals through the inverse morph instead of a full
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*html\[data-perf\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-no-motion 1ms !important/);
 });
 
+test('home route exits reverse the sheet swap instead of clip-morphing', () => {
+  assert.match(app, /let morph_close = morph_target != "route" \|\| !home_landing;/);
+  assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
+  const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
+  assert.match(sheetDrag, /function|const currentSheetOffset/);
+  assert.match(sheetDrag, /const from = currentSheetOffset\(f\);/);
+  assert.doesNotMatch(sheetDrag, /rec\.holding = false;\s*requestAnimationFrame\(\(\) => window\.__hkMorphFlipCancel\(\)\);/);
+});
+
+test('home route returns restore the pre-route camera during the exit', () => {
+  const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(map, /let homeCameraBeforeRoute = null;/);
+  assert.match(map, /function captureHomeCamera\(\) \{[\s\S]*center: map\.getCenter\(\)[\s\S]*padding: map\.getPadding/);
+  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*duration: 340/);
+  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*layoutChanged[\s\S]*padding,[\s\S]*refreshPadding/);
+  assert.match(sheet, /src\.closest\("\.nearby-sheet"\)[\s\S]*window\.hkMap\?\.captureHomeCamera\?/);
+  assert.match(app, /window\.hkMap\?\.restoreHomeCamera\?/);
+  assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
+  assert.match(app, /fn close_navigation_back[\s\S]*handle_navigation_back[\s\S]*__hkSuppressPopstate[\s\S]*history\.back/);
+  assert.match(app, /window\.addEventListener\("popstate"[\s\S]*__hkSuppressPopstate[\s\S]*return/);
+  assert.match(app, /kind: "native-back"/);
+  assert.match(app, /"native-back" =>[\s\S]*close_navigation_back/);
+  assert.match(app, /fn pop_route_stop[\s\S]*?\n\}\n\nfn handle_navigation_back/);
+  assert.doesNotMatch(app.match(/fn pop_route_stop[\s\S]*?\n\}/)?.[0] || '', /push_browser_history/);
+  assert.match(map, /homeCameraRestoreUntil = Date\.now\(\) \+ 900/);
+  assert.match(map, /Date\.now\(\) > homeCameraRestoreUntil[\s\S]*recenter\(true\)/);
+  assert.match(map, /function sheetLayoutRect[\s\S]*DOMMatrixReadOnly[\s\S]*rect\.top - matrix\.m42/);
+  assert.match(map, /const rect = sheetLayoutRect\(sheet\);/);
+});
+
+test('search route entries morph from their result row with search visible underneath', () => {
+  const js = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(js, /document\.documentElement\.dataset\.morphOriginKey = key \|\| "";/);
+  assert.doesNotMatch(js, /dataset\.morphKey/);
+  assert.doesNotMatch(css, /html\[data-morph-active="route"\]\[data-morph-key\^="search-"\]/);
+  assert.match(css, /html\[data-morph-active="route"\]\[data-morph-origin-key\^="search-"\] \.route-detail,[\s\S]*animation: morph-open/);
+  assert.match(css, /html\[data-morph-active="route"\]:not\(\[data-morph-origin-key\^="search-"\]\) \.route-detail \{\s*animation: screen-push-in/);
+  assert.match(css, /html\[data-morph-active="route"\]\[data-morph-origin-key\^="search-"\] \.search-screen\.search-under \{\s*visibility: visible;/);
+  const reduced = css.split('/* Page-transition animations added with the seamless-navigation pass')[1]?.split('/* Stepped Android performance tiers')[0];
+  assert.match(reduced, /html\[data-morph-active="route"\]:not\(\[data-morph-origin-key\^="search-"\]\) \.route-detail,/);
+  assert.match(reduced, /html\[data-morph-active="route"\]\[data-morph-origin-key\^="search-"\] \.route-detail,/);
+  assert.match(app, /prefers-reduced-motion: reduce[\s\S]*dataset\.morphActive = "";/);
+});
+
+test('unified route design is persisted and switchable', () => {
+  const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'utf8');
+  assert.match(preferences, /pub unified_route_design: bool,/);
+  assert.match(preferences, /unified_route_design: true,/);
+  assert.match(app, /document\.documentElement\.dataset\.routeDesign/);
+  assert.match(css, /html\[data-route-design="unified"\] \.nearby-route-number,[\s\S]*font-family: var\(--route-typeface\)/);
+  assert.match(css, /html\[data-route-design="unified"\] \.route-result \{/);
+});
+
 
 test('element morphs stay single-motion in Safari layouts', () => {
   // The compact column uses its horizontal panel entrance even while
@@ -80,7 +135,7 @@ test('exit unmount timers outlast their visible animations', () => {
 test('route close keeps its rendered state through the exit animation', () => {
   const detail = app.split('Screen::Route(route) => rsx! {')[1]?.split('on_swap: move |route|')[0];
   assert.ok(detail, 'missing route detail close handler');
-  assert.match(detail, /on_close: move \|_\| \{\s*\/\/ Close means leave the route, not step back through[\s\S]*?stop_history\.set\(Vec::new\(\)\);\s*request_navigation_back\(\);/);
+  assert.match(detail, /on_close: move \|_\| \{\s*\/\/ Close means leave the route, not step back through[\s\S]*?stop_history\.set\(Vec::new\(\)\);\s*close_navigation_back\(/);
   assert.doesNotMatch(detail, /selected_stop\.set\(None\)|map::clear\(\)/);
 
   const closeButton = app.split('class: "map-tool close"')[1]?.split('CloseIcon')[0];

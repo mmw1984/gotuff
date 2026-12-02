@@ -147,6 +147,7 @@
         // cleared instead by promote_morph on an unanchored push and by the
         // back-flip cleanup.
         document.documentElement.dataset.morphActive = target || "";
+        document.documentElement.dataset.morphOriginKey = key || "";
     };
     // When an open morph lands, lock the page's animations: morphActive
     // lingering (or a remount/recompute) must not replay morph-open or let
@@ -247,9 +248,19 @@
     };
     const moveParts = (f, off) => {
         for (const el of liveParts(f)) {
-            el.style.visibility = "";
+            el.style.visibility = "visible";
             el.style.transform = `translateY(${off}px)`;
         }
+    };
+    // rAF coalescing can advance f.offset several frames past the transform
+    // that actually painted. Reversing from that logical value makes the
+    // sheet jump farther down before it returns, so read the painted inline
+    // transform when it exists and treat it as the truth.
+    const currentSheetOffset = (f) => {
+        const sheet = liveSheet(f);
+        const match = sheet?.style.transform.match(/translateY\((-?[\d.]+)px\)/);
+        const painted = match ? Number.parseFloat(match[1]) : NaN;
+        return Number.isFinite(painted) ? painted : f.offset || 0;
     };
     // Map chrome that is not anchored to the sheet fades instead of popping
     // away when the temporary keep-alive Home overlay unmounts.
@@ -282,7 +293,21 @@
             const rec =
                 f || (window.__hkMorphFlip = { sheet: null, offset: 0 });
             rec.holding = true;
+            const alreadyParked = liveSheet(rec);
+            const parkedOffset = currentSheetOffset(rec);
+            if (alreadyParked && parkedOffset > 0) {
+                // Home now stays mounted under a direct Home→Route drill-in, so
+                // there is no remount to wait for. Release in the same beat as
+                // Back instead of spending two rAF ticks (often 100ms+ in a
+                // WebView) parked off-screen while the route is already leaving.
+                moveParts(rec, parkedOffset);
+                rec.offset = parkedOffset;
+                rec.holding = false;
+                window.__hkMorphFlipCancel();
+                return;
+            }
             const t0 = performance.now();
+            let parkedFrame = false;
             const park = (now) => {
                 if (!rec.holding) return;
                 const sheet = liveSheet(rec);
@@ -291,8 +316,18 @@
                         rec.offset = sheetExitDistance(sheet);
                     }
                     moveParts(rec, rec.offset);
+                    // Home often remounts after the back handler starts. Keep
+                    // watching until the sheet has painted one parked frame,
+                    // then release immediately — a fixed 60ms hold either
+                    // missed that remount (visible pop) or sat parked as a
+                    // dead beat under the closing page.
+                    if (parkedFrame) {
+                        window.__hkMorphFlipCancel();
+                        return;
+                    }
+                    parkedFrame = true;
                 }
-                if (now - t0 < 60) {
+                if (now - t0 < 280) {
                     requestAnimationFrame(park);
                 } else {
                     window.__hkMorphFlipCancel();
@@ -302,7 +337,7 @@
             return;
         }
         if (!f) return;
-        const from = f.offset || 0;
+        const from = currentSheetOffset(f);
         if (from <= 0) {
             window.__hkMorphFlip = null;
             f.dead = true;
@@ -378,6 +413,7 @@
             // back instead of leaving it missing under the home page.
             setTimeout(() => {
                 if (
+                    rec &&
                     window.__hkMorphFlip === f &&
                     window.__hkMorphPending === rec
                 ) {
@@ -415,6 +451,9 @@
                 target,
             );
             if (target === "route") {
+                if (src.closest(".nearby-sheet")) {
+                    window.hkMap?.captureHomeCamera?.();
+                }
                 // Do not start the home sheet's exit in the click-capture
                 // phase: Dioxus still has to mount the route page, so the
                 // sheet finishes first and exposes a bare-map flash. Arm it
@@ -492,11 +531,21 @@
                 const expand = scroller.scrollTop > Math.min(120, max * 0.5);
                 const isExpanded = panel.classList.contains("timeline-expanded");
                 const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
-                const labelScroll = wide || scroller.scrollTop < 24 ? 0 : -scroller.scrollTop;
-                scroller.querySelector(".route-map-label")?.style.setProperty(
-                    "--route-label-scroll",
-                    `${labelScroll}px`,
-                );
+                const label = scroller.querySelector(".route-map-label");
+                if (label) {
+                    // Follow the sheet only through its own travel. Once the
+                    // sheet is fully raised, extra scroll is timeline scrolling;
+                    // continuing to subtract it here is what made the label fly
+                    // far above (or off) the sheet on long routes/font sizes.
+                    const cs = getComputedStyle(scroller);
+                    const compact = parseFloat(cs.getPropertyValue("--route-sheet-compact")) || 43;
+                    const expanded = parseFloat(cs.getPropertyValue("--route-sheet-expanded")) || 92;
+                    const travel = Math.max(0, (expanded - compact) / 100) * window.innerHeight;
+                    const shift = wide ? 0 : -Math.min(scroller.scrollTop, travel);
+                    label.style.top = "";
+                    label.style.bottom = "";
+                    label.style.setProperty("--route-label-scroll", `${shift}px`);
+                }
                 window.hkMap?.syncRoutePadding?.();
                 if (expand !== isExpanded) action.click();
                 return;
@@ -626,15 +675,13 @@
             640,
         );
     };
-    root.addEventListener(
-        "click",
-        (event) => {
-            if (event.target.closest?.(".map-tool.close")) springBack();
-        },
-        true,
-    );
     window.addEventListener("hk-back", () => {
-        if (!root.querySelector(":scope > .search-screen:not(.search-under)")) springBack();
+        if (
+            !root.querySelector(":scope > .search-screen:not(.search-under)") &&
+            !root.querySelector(":scope > .route-detail")
+        ) {
+            springBack();
+        }
     });
     // Rust-driven back flips (button/Android Back) fire this once the page
     // below remounts — same reveal bounce as a pull-dismiss.
@@ -695,7 +742,7 @@
             return;
         }
         if (scroller.hasAttribute("data-dismissed")) return;
-        springBack();
+        if (!scroller.classList.contains("route-detail")) springBack();
         clearPullFx();
         scroller.setAttribute("data-dismissed", "");
         window.setTimeout(() => {

@@ -462,20 +462,17 @@ button:disabled {
 
 .search-word {
   position: relative;
-  display: inline-block;
-  height: 1em;
+  display: inline-grid;
+  height: 1.55em;
+  line-height: 1.55;
+  padding-right: 2px;
   perspective: 500px;
 }
 
-.search-word-sizer {
-  visibility: hidden;
-}
-
 .search-word-layer {
-  position: absolute;
-  inset: 0;
+  grid-area: 1 / 1;
   display: block;
-  overflow: hidden;
+  overflow: visible;
   transform-style: preserve-3d;
   transition:
     transform 420ms cubic-bezier(0.3, 1.2, 0.45, 1),
@@ -890,11 +887,23 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* Timetable-derived ETAs have no live pulse and render dimmed until a live
-   prediction replaces them. */
-.nearby-eta.scheduled strong,
+/* Timetable-derived ETAs have no live pulse. Keep the number readable and
+   label the source explicitly so it does not look like a failed/empty ETA. */
+.nearby-eta-source {
+  color: #748084;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.nearby-eta.scheduled strong {
+  color: #364448;
+}
+
 .nearby-eta.scheduled > span {
-  color: #8a8a8a;
+  color: #748084;
+  font-size: 13px;
 }
 
 .nearby-message {
@@ -1022,6 +1031,17 @@ button:disabled {
 .home-overlay.morph-under * {
   animation: none !important;
   transition: none !important;
+}
+
+/* While a route exit is rebuilding Home underneath, the remounted sheet can
+   appear before sheet-drag.js parks it. Keep those parts hidden for their
+   first paint; the rAF driver marks them visible in the same frame it applies
+   the off-screen transform. */
+.home-overlay.home-returning .nearby-sheet,
+.home-overlay.home-returning .mode-chips,
+.home-overlay.home-returning .home-actions,
+.home-overlay.home-returning .home-bottom-glass {
+  visibility: hidden;
 }
 
 /* The hidden parent's header must also sit below the covering sheet
@@ -1826,6 +1846,8 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .search-header {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -1833,7 +1855,18 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   height: 120px;
   min-height: 120px;
   padding: max(env(safe-area-inset-top, 0px), var(--sat, 0px)) 24px 0 20px;
-  border-bottom: 1px solid #e0e0e0;
+  border-bottom: 0;
+}
+
+.search-header::after {
+  position: absolute;
+  right: 0;
+  bottom: -24px;
+  left: 0;
+  height: 24px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0));
+  content: "";
+  pointer-events: none;
 }
 
 .back-button {
@@ -1961,6 +1994,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   gap: 20px;
   border-bottom: 0;
   border-radius: 0;
+  background: var(--result-bg);
   color: #fff;
   text-align: left;
   box-shadow:
@@ -2265,11 +2299,35 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .route-keypad button {
-  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    transform 190ms cubic-bezier(0.2, 1.35, 0.32, 1),
+    border-radius 130ms ease-out,
+    background-color 130ms ease-out,
+    color 130ms ease-out;
 }
 
 .route-keypad button:active {
-  transform: scale(0.96);
+  animation: keypad-key-hit 220ms cubic-bezier(0.2, 1.25, 0.32, 1) both;
+}
+
+@keyframes keypad-key-hit {
+  0% {
+    border-radius: 8px;
+    background: rgba(28, 41, 43, 0);
+    transform: scale(1);
+  }
+
+  38% {
+    border-radius: 16px;
+    background: rgba(28, 41, 43, 0.1);
+    transform: scale(0.86);
+  }
+
+  100% {
+    border-radius: 16px;
+    background: rgba(28, 41, 43, 0.04);
+    transform: scale(1);
+  }
 }
 
 .keypad-special .asset-mask-icon {
@@ -2668,6 +2726,21 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 .journey-screen[data-dismissed] {
   transform: translateY(105%) !important;
   transition: transform 220ms cubic-bezier(0.4, 0, 0.7, 0.3) !important;
+}
+
+/* The route close/map controls live outside the scrolling sheet container,
+   so the sheet's dismiss transform cannot carry them. Fade them out with a
+   short downward settle instead of leaving frozen chrome on the map until
+   the navigation flip removes it. */
+.app-shell:has(.route-detail[data-dismissed]) > .map-tool.close,
+.app-shell:has(.route-detail[data-dismissed]) > .route-map-tools {
+  animation: none;
+  opacity: 0;
+  transform: translateY(18px) scale(0.96);
+  transition:
+    opacity 150ms ease-in,
+    transform 180ms cubic-bezier(0.4, 0, 0.7, 0.3);
+  pointer-events: none;
 }
 
 /* When a route sheet is pulled down to dismiss, the home content underneath
@@ -3240,6 +3313,11 @@ body.nav-exiting .amenity-screen.under-spot {
 
 .wrc-eta-num.live {
   opacity: 1;
+}
+
+.wrc-eta-num .eta-digits {
+  display: inline-flex;
+  align-items: center;
 }
 
 .wrc-eta-num .live-eta-icon {
@@ -5909,6 +5987,7 @@ button.favourite-card:active {
    shrinks the page into the rect the element occupies in the revealed
    layer. Targets: route list rows, journey option cards, station pins, the
    pick bar and the walk-nav start button. */
+html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail,
 html[data-morph-active="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
 html[data-morph-active="detail"] .journey-screen.detail-screen,
 html[data-morph-active="picker"] .destination-picker,
@@ -5921,8 +6000,16 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
 /* Route open mirrors its exit: the home sheet slides down out (driven by
    sheet-drag.js) while the detail pushes up from the bottom — same motion
    pair as the dismiss, reversed. No clip morph on this target. */
-html[data-morph-active="route"] .route-detail {
+html[data-morph-active="route"]:not([data-morph-origin-key^="search-"]) .route-detail {
   animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Search rows are real morph anchors: while Route grows out of a result,
+   keep the already-mounted Search list visible around the expanding clip.
+   Once morph-active clears the normal .search-under rule hides it again
+   beneath the now opaque route page. */
+html[data-morph-active="route"][data-morph-origin-key^="search-"] .search-screen.search-under {
+  visibility: visible;
 }
 
 /* The floating header beside a morphing journey screen just fades — a
@@ -6023,8 +6110,10 @@ body.morph-closing .journey-header:not(.nav-under) {
 /* Page-transition animations added with the seamless-navigation pass: no
    motion under reduced-motion — pages simply appear/dismiss. */
 @media (prefers-reduced-motion: reduce) {
-  /* The attribute-qualified flip selector outranks .route-detail. */
+  /* The origin-qualified flip selectors outrank .route-detail. */
   html[data-morph-active="route"] .route-detail,
+  html[data-morph-active="route"]:not([data-morph-origin-key^="search-"]) .route-detail,
+  html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail,
   .route-detail,
   .journey-screen,
   .sheet-backdrop,
@@ -6909,6 +6998,276 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
      floating cards) — regular width re-anchors them, it does not
      re-skin them.
    ===================================================================== */
+/* ---------------------------------------------------------------------------
+ * Unified route design (Settings → 統一路線新設計)
+ *
+ * The classic interface stays untouched under data-route-design="classic".
+ * The unified pass keeps each operator's colour identity, but gives Home,
+ * Search and Route Detail one shared visual grammar: Geist/Glow Sans route
+ * numerals, compact card radii, soft shadows and consistent ETA typography.
+ * ------------------------------------------------------------------------- */
+html[data-route-design="unified"] {
+  --route-typeface: "Geist", "Glow Sans TC", "PingFang HK", "PingFang TC", sans-serif;
+  --route-card-radius: 16px;
+  --route-card-shadow: 0 1px 10px rgba(0, 0, 0, 0.13);
+  --route-card-shadow-lifted: 0 8px 24px rgba(18, 32, 34, 0.14);
+}
+
+html[data-route-design="unified"] .nearby-route-number,
+html[data-route-design="unified"] .result-number,
+html[data-route-design="unified"] .wrc-route-number,
+html[data-route-design="unified"] .wrc-eta-num,
+html[data-route-design="unified"] .nearby-eta strong {
+  font-family: var(--route-typeface);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Home: nearby departures become compact route-accented cards inside the
+   sheet instead of a flat list of full-width separators. */
+html[data-route-design="unified"] .nearby-list {
+  gap: 3px;
+  padding-top: 9px;
+  padding-right: 12px;
+  padding-left: 12px;
+}
+
+html[data-route-design="unified"] .nearby-row,
+html[data-route-design="unified"] .nearby-list > .nearby-row:first-child {
+  min-height: 116px;
+  margin: 3px 0;
+  padding: 8px 22px 12px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--route-color, #778789) 13%, transparent);
+  border-radius: 18px;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--route-color, #778789) 8%, white), rgba(255, 255, 255, 0) 58%),
+    rgba(255, 255, 255, 0.94);
+  box-shadow: 0 3px 14px rgba(18, 32, 34, 0.07);
+}
+
+html[data-route-design="unified"] .nearby-row.joint {
+  border-color: rgba(0, 83, 185, 0.13);
+  background:
+    linear-gradient(90deg, rgba(0, 83, 185, 0.09), rgba(238, 23, 31, 0.07) 48%, rgba(255, 255, 255, 0) 68%),
+    rgba(255, 255, 255, 0.94);
+}
+
+html[data-route-design="unified"] .nearby-row::after {
+  display: none;
+}
+
+html[data-route-design="unified"] .nearby-row:active {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--route-color, #778789) 12%, white), rgba(255, 255, 255, 0) 62%),
+    #f7f9f9;
+  transform: scale(0.985);
+}
+
+html[data-route-design="unified"] .nearby-route-number {
+  font-size: 42px;
+  line-height: 0.98;
+}
+
+html[data-route-design="unified"] .nearby-line-pill {
+  height: 36px;
+  border-radius: 10px;
+  font-family: var(--route-typeface);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 36px;
+}
+
+html[data-route-design="unified"] .nearby-description strong {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+html[data-route-design="unified"] .nearby-destination {
+  color: #5c696b;
+  font-weight: 600;
+}
+
+html[data-route-design="unified"] .nearby-eta strong {
+  font-size: 31px;
+}
+
+/* Search: use the same white route-accented cards as Home; joint services
+   carry both operator colours instead of becoming a flat red or blue slab. */
+html[data-route-design="unified"] .search-results {
+  padding: 8px 0 16px;
+  background: #f3f6f6;
+}
+
+html[data-route-design="unified"][data-search-anim="b"] .search-screen .search-results {
+  padding-bottom: calc(var(--search-kbd-h) + var(--search-bubble-bottom));
+}
+
+html[data-route-design="unified"] .route-result {
+  width: calc(100% - 28px);
+  height: auto;
+  min-height: 84px;
+  margin: 8px 14px;
+  padding: 0 18px;
+  gap: 16px;
+  border: 1px solid color-mix(in srgb, var(--route-color, #778789) 13%, transparent);
+  border-radius: var(--route-card-radius);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--route-color, #778789) 8%, white), rgba(255, 255, 255, 0) 58%),
+    rgba(255, 255, 255, 0.94);
+  box-shadow: var(--route-card-shadow);
+  color: #1c292b;
+  overflow: hidden;
+  transition:
+    transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 150ms ease-out;
+}
+
+html[data-route-design="unified"] .route-result.joint {
+  border-color: rgba(0, 83, 185, 0.13);
+  background:
+    linear-gradient(90deg, rgba(0, 83, 185, 0.09), rgba(238, 23, 31, 0.07) 48%, rgba(255, 255, 255, 0) 68%),
+    rgba(255, 255, 255, 0.94);
+}
+
+html[data-route-design="unified"] .route-result:active {
+  transform: scale(0.96);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+}
+
+html[data-route-design="unified"] .result-number {
+  min-width: 74px;
+  color: var(--route-color, #778789);
+  font-size: 32px;
+  text-align: left;
+}
+
+html[data-route-design="unified"] .result-number.joint {
+  background-image: linear-gradient(to bottom right, #0053b9 0%, #0053b9 49.5%, #ee171f 50.5%, #ee171f 100%);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: #0053b9;
+  -webkit-text-fill-color: transparent;
+}
+
+html[data-route-design="unified"] .result-number.rail {
+  letter-spacing: -0.025em;
+}
+
+html[data-route-design="unified"] .result-number.rail.long {
+  font-size: 21px;
+}
+
+html[data-route-design="unified"] .result-detail {
+  gap: 4px;
+}
+
+html[data-route-design="unified"] .result-detail strong,
+html[data-route-design="unified"] .result-operator {
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+
+html[data-route-design="unified"] .result-direction {
+  font-size: 14px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+html[data-route-design="unified"] .result-region {
+  border-color: color-mix(in srgb, var(--route-color, #778789) 45%, white);
+  border-radius: 6px;
+  color: #536367;
+  font-weight: 700;
+}
+
+html[data-route-design="unified"] .search-show-more {
+  margin: 10px 14px 18px;
+  border: 1px solid rgba(35, 134, 60, 0.12);
+  border-radius: var(--route-card-radius);
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(18, 32, 34, 0.06);
+}
+
+/* Route detail: the floating route identity and the direction/ETA card use
+   the same numeral voice as the rows that opened them. */
+html[data-route-design="unified"] .route-map-label {
+  border-color: color-mix(in srgb, var(--route-color, #66787a) 20%, rgba(255, 255, 255, 0.68));
+  border-radius: 18px;
+  background:
+    linear-gradient(105deg, color-mix(in srgb, var(--route-color, #66787a) 12%, white), rgba(255, 255, 255, 0) 58%),
+    rgba(255, 255, 255, 0.91);
+  box-shadow: var(--route-card-shadow-lifted);
+}
+
+html[data-route-design="unified"] .route-map-label.joint {
+  border-color: rgba(0, 83, 185, 0.18);
+  background:
+    linear-gradient(105deg, rgba(0, 83, 185, 0.11), rgba(238, 23, 31, 0.08) 46%, rgba(255, 255, 255, 0) 66%),
+    rgba(255, 255, 255, 0.91);
+}
+
+html[data-route-design="unified"] .route-arrival-card {
+  padding-bottom: 4px;
+}
+
+html[data-route-design="unified"] .route-swap-row {
+  gap: 4px;
+  padding: 2px 0 0;
+}
+
+html[data-route-design="unified"] .route-swap {
+  padding: 2px 4px;
+}
+
+html[data-route-design="unified"] .timeline-toggle {
+  min-height: 44px;
+  padding: 4px 0;
+}
+
+html[data-route-design="unified"] .timeline-earlier-toggle {
+  min-height: 38px;
+  padding: 3px 0 3px 12px;
+}
+
+html[data-route-design="unified"] .route-wordmark,
+html[data-route-design="unified"] .wrc-head,
+html[data-route-design="unified"] .timeline-name {
+  font-family: var(--route-typeface);
+}
+
+html[data-route-design="unified"] .wrc-card {
+  border-radius: 18px;
+  box-shadow: var(--route-card-shadow);
+}
+
+html[data-route-design="unified"] .wrc-head {
+  font-weight: 750;
+  letter-spacing: -0.015em;
+}
+
+html[data-route-design="unified"] .wrc-station {
+  font-weight: 500;
+  opacity: 0.88;
+}
+
+html[data-route-design="unified"] .wrc-eta-num {
+  font-weight: 750;
+}
+
+html[data-route-design="unified"] .wrc-eta-agency {
+  font-weight: 700;
+}
+
+html[data-route-design="unified"] .timeline-toggle,
+html[data-route-design="unified"] .timeline-earlier-toggle {
+  font-weight: 650;
+}
+
 @media (min-width: 600px) and (min-height: 480px) {
   :root {
     /* Column geometry: width, then per-edge insets (safe area + margin). */
@@ -7043,9 +7402,9 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   /* Keep the mobile floating-label position on the free map area, but
      use the compact route badge there instead of the large display type. */
   .route-map-label {
-    right: var(--rw-free-r);
+    right: auto;
     bottom: var(--rw-inset-b);
-    left: auto;
+    left: var(--rw-free-l);
     max-width: calc(100vw - var(--rw-free-r) - var(--rw-free-l));
   }
 

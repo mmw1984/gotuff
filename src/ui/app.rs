@@ -954,6 +954,7 @@ pub fn App() -> Element {
     let mut performance_mode = use_signal(store::PerformanceMode::default);
     let mut thermal_optimization = use_signal(|| true);
     let mut cloud_routing = use_signal(|| true);
+    let mut unified_route_design = use_signal(|| true);
     let mut onboarded = use_signal(|| None::<bool>);
     let mut quick_places = use_signal(|| (None::<store::QuickPlace>, None::<store::QuickPlace>));
     let mut quick_places_open = use_signal(|| false);
@@ -1084,6 +1085,7 @@ pub fn App() -> Element {
         performance_mode.set(settings.performance_mode);
         thermal_optimization.set(settings.thermal_optimization);
         cloud_routing.set(settings.cloud_routing);
+        unified_route_design.set(settings.unified_route_design);
         language.set(match settings.language {
             store::Language::ZhHk => Lang::ZhHk,
             store::Language::En => Lang::En,
@@ -1156,11 +1158,11 @@ pub fn App() -> Element {
         // scrolling expands ETA coverage but never inserts new route cards
         // mid-scroll. Only the 30s tick re-evaluates service windows.
         let stop_limit = api::nearby::NEARBY_STOP_LIMIT;
-        if let Some(previous) = nearby_refresh_task.peek().as_ref() {
-            previous.cancel();
-        }
         if !home_visible {
             return;
+        }
+        if let Some(previous) = nearby_refresh_task.peek().as_ref() {
+            previous.cancel();
         }
         let mut nearby_rows = nearby_rows;
         let mut nearby_live = nearby_live;
@@ -1182,6 +1184,14 @@ pub fn App() -> Element {
         nearby_refresh_task.set(Some(spawn(async move {
             let mut batches = batches;
             loop {
+                if *screen.peek() != Screen::Home || !*APP_FOREGROUND.peek() {
+                    // Hidden pages still let the in-flight first batch finish,
+                    // but must not keep polling the network underneath Search
+                    // or Route. Cancellation here would lose every partial
+                    // operator batch before the one-commit publish.
+                    Delay::new(Duration::from_millis(500)).await;
+                    continue;
+                }
                 // Re-evaluate schedule windows + static ETAs each tick so
                 // routes appear/disappear as their service windows move.
                 let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
@@ -1196,11 +1206,14 @@ pub fn App() -> Element {
                             return;
                         }
                         batches[operator] = rows;
-                        nearby_live.set((lat, lon, batches.clone()));
-                        nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
                     },
                 )
                 .await;
+                // Publish operator batches in one commit. Updating per operator
+                // made cards appear and reorder several times in a row; the
+                // sheet should settle once with the complete live picture.
+                nearby_live.set((lat, lon, batches.clone()));
+                nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
                 if let Ok(recent) = store::STORE.recent_routes().await {
                     nearby_boost.set(recent.into_iter().collect());
                 }
@@ -1253,6 +1266,11 @@ pub fn App() -> Element {
                 );
                 window.addEventListener("popstate", (event) => {
                     document.querySelector(".amenity-photo-viewer")?.remove();
+                    if (window.__hkSuppressPopstate) {
+                        window.__hkSuppressPopstate = false;
+                        window.__hkNativeBackPending = false;
+                        return;
+                    }
                     if (event.state && event.state.hkTransit) {
                         dioxus.send({ id: "", kind: "back" });
                     }
@@ -1273,6 +1291,9 @@ pub fn App() -> Element {
                 window.addEventListener("hk-unpinned", () => {
                     dioxus.send({ id: "", kind: "unpinned" });
                 });
+                window.addEventListener("hk-back-stepped", () => {
+                    window.__hkNativeBackPending = false;
+                });
                 window.addEventListener("hk-back", () => {
                     const photoViewer = document.querySelector(".amenity-photo-viewer");
                     if (photoViewer) {
@@ -1281,7 +1302,18 @@ pub fn App() -> Element {
                     }
                     const state = window.history.state;
                     if (state && state.hkTransit && !state.root) {
-                        window.history.back();
+                        // Native Back reaches JS before any browser entry has
+                        // moved. Handle it in the same navigation turn as the
+                        // close button, then consume exactly one entry silently
+                        // from Rust; otherwise popstate pays a second WebView
+                        // round trip and the exit visibly starts in jumps.
+                        if (!window.__hkNativeBackPending) {
+                            window.__hkNativeBackPending = true;
+                            window.setTimeout(() => {
+                                window.__hkNativeBackPending = false;
+                            }, 900);
+                            dioxus.send({ id: "", kind: "native-back" });
+                        }
                     } else if (document.querySelector(".nearby-sheet.expanded")) {
                         const nearbySheet = document.querySelector(".nearby-sheet");
                         if (nearbySheet) nearbySheet.scrollTo({ top: 0, behavior: "smooth" });
@@ -1301,6 +1333,21 @@ pub fn App() -> Element {
             match event.kind.as_str() {
                 "back" => {
                     handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
+                }
+                "native-back" => {
+                    let stepped_through_stop = matches!(screen(), Screen::Route(_))
+                        && pop_route_stop(stop_history, selected_stop);
+                    if stepped_through_stop {
+                        haptic(Haptic::Soft);
+                        *SEARCH_JUST_OPENED.write() = false;
+                    } else {
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    }
                 }
                 "pin-started" => {
                     *PINNED_DEPARTURE.write() = true;
@@ -1599,6 +1646,14 @@ pub fn App() -> Element {
         } else {
             "false"
         };
+        document::eval(&format!(
+            "document.documentElement.dataset.routeDesign = '{}';",
+            if unified_route_design() {
+                "unified"
+            } else {
+                "classic"
+            }
+        ));
         let script = r#"
                 window.__hkPerfConfig = {
                     searchAnim: '__ANIMATION__',
@@ -2272,7 +2327,7 @@ if (window.__hkMeasurePill !== measurePill) {
                     let bus_routes_for_nearby = bus_routes();
                     rsx! {
                         div {
-                            class: if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
+                            class: if home_under && NAV_EXITING() { "home-overlay morph-under home-returning" } else if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
                             "inert": (home_under
                                 || favourites_open
                                 || settings_open
@@ -2528,6 +2583,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 performance_mode,
                                 thermal_optimization,
                                 cloud_routing,
+                                unified_route_design,
                                 on_close: move |_| request_navigation_back(),
                             }
                         }
@@ -2589,7 +2645,12 @@ if (window.__hkMeasurePill !== measurePill) {
                             // Close means leave the route, not step back through
                             // the stops the rider inspected inside it.
                             stop_history.set(Vec::new());
-                            request_navigation_back();
+                            close_navigation_back(
+                                screen,
+                                navigation_stack,
+                                stop_history,
+                                selected_stop,
+                            );
                         },
                         on_swap: move |route| {
                             // Keep the station the user was looking at as the
@@ -2901,16 +2962,20 @@ fn is_home_family(screen: &Screen) -> bool {
     )
 }
 
-/// Leaving a Home-family screen for an element-anchored push keeps the
-/// overlay mounted under the morphing page for ~450ms so the morph-open
-/// clip visibly grows out of the tapped element over the same backdrop.
+/// Leaving a Home-family screen keeps the overlay mounted for the whole
+/// drill-in, not just the opening morph. Back then reveals the same rows and
+/// ETA state instead of remounting Home after the return animation has already
+/// finished; the exit path still clears the keep-alive shortly after landing.
 fn keep_home_under(previous: Option<Screen>, next: &Screen) {
+    if matches!(previous, Some(Screen::Search(_))) && !is_home_family(next) {
+        // Search is itself kept alive under the pushed page. Keeping Home
+        // mounted below that stack leaves its floating controls visible but
+        // inert during a Search-origin route transition.
+        *MORPH_HOME_UNDER.write() = false;
+        return;
+    }
     if previous.as_ref().is_some_and(is_home_family) && !is_home_family(next) {
         *MORPH_HOME_UNDER.write() = true;
-        spawn(async move {
-            Delay::new(Duration::from_millis(450)).await;
-            *MORPH_HOME_UNDER.write() = false;
-        });
     }
 }
 
@@ -2939,6 +3004,13 @@ fn promote_morph(depth: usize) {
     window.__hkMorphPending = null;
     if (m && Date.now() - m.when < 800) {{
         (window.__hkMorphStack = window.__hkMorphStack || {{}})[{depth}] = m;
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {{
+            // No morph-open animation means no animationend event to clear
+            // the gate. Leave it latched and Search would stay visible under
+            // Route for the whole drill-in; close it immediately instead.
+            document.documentElement.dataset.morphDone = m.target || "";
+            document.documentElement.dataset.morphActive = "";
+        }}
     }} else {{
         // A push the last tap didn't anchor: clear any stale morph target so
         // the new page plays its own entry animation, not a replayed morph.
@@ -2976,6 +3048,23 @@ fn push_browser_history() {
 
 fn request_navigation_back() {
     document::eval("window.history.back();");
+}
+
+/// Close buttons already know the rider wants to leave the top page. Handle
+/// that navigation in the same Rust event turn and consume the matching
+/// browser entry silently, instead of paying a second WebView round trip
+/// through `history.back()` → `popstate` before the exit animation can start.
+fn close_navigation_back(
+    screen: Signal<Screen>,
+    stack: Signal<Vec<Screen>>,
+    stop_history: Signal<Vec<String>>,
+    selected_stop: Signal<Option<String>>,
+) {
+    handle_navigation_back(screen, stack, stop_history, selected_stop);
+    document::eval(
+        r#"window.__hkSuppressPopstate = true;
+window.history.back();"#,
+    );
 }
 
 fn request_device_location() {
@@ -3056,6 +3145,23 @@ fn refit_revealed_page(final_next: &Screen, leaving: &Screen) {
     }
 }
 
+fn pop_route_stop(
+    mut stop_history: Signal<Vec<String>>,
+    mut selected_stop: Signal<Option<String>>,
+) -> bool {
+    let Some(previous_stop) = stop_history.write().pop() else {
+        return false;
+    };
+    selected_stop.set(Some(previous_stop));
+    // The route sheet stays mounted, so a pull-dismiss or back-slide may have
+    // left it parked off-screen — bring it back.
+    document::eval(
+        r#"document.querySelectorAll('[data-dismissed]').forEach((el) => el.removeAttribute('data-dismissed'));
+window.dispatchEvent(new CustomEvent('hk-back-stepped'));"#,
+    );
+    true
+}
+
 fn handle_navigation_back(
     mut screen: Signal<Screen>,
     mut stack: Signal<Vec<Screen>>,
@@ -3066,20 +3172,12 @@ fn handle_navigation_back(
     // Any Back step ends the pill→page morph state — popping into Search must
     // not replay the morph meant for the tap that first opened it.
     *SEARCH_JUST_OPENED.write() = false;
-    if matches!(screen(), Screen::Route(_)) {
-        if let Some(previous_stop) = stop_history.write().pop() {
-            selected_stop.set(Some(previous_stop));
-            // The route sheet stays mounted, so a pull-dismiss or back-slide
-            // may have left it parked off-screen — bring it back.
-            document::eval(
-                r#"document.querySelectorAll('[data-dismissed]').forEach((el) => el.removeAttribute('data-dismissed'));"#,
-            );
-            // This back press consumed the route's browser entry; re-arm it
-            // so the next back still lands on the route and can step through
-            // the remaining stop history instead of exiting outright.
-            push_browser_history();
-            return;
-        }
+    if matches!(screen(), Screen::Route(_)) && pop_route_stop(stop_history, selected_stop) {
+        // Browser-initiated Back already consumed the route's entry; re-arm
+        // it so the next back still lands on the route and can step through
+        // the remaining stop history instead of exiting outright.
+        push_browser_history();
+        return;
     }
 
     let leaving_route = matches!(screen(), Screen::Route(_));
@@ -3161,6 +3259,11 @@ fn handle_navigation_back(
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
             let home_landing = is_home_family(&peek_next);
+            // Home rows open as a continuous sheet swap, not as a clipped
+            // card morph. Keep clip-morph off only when the exit lands back
+            // on Home; routes opened from Search still shrink into their
+            // search result row.
+            let morph_close = morph_target != "route" || !home_landing;
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
 document.documentElement.dataset.morphDone = "";
@@ -3171,7 +3274,14 @@ if (m) delete window.__hkMorphStack[{leaving_depth}];
 // releases the slide-up. Holds for every home landing (route, station,
 // journey and friends), with or without a parked record.
 window.__hkMorphFlipCancel && window.__hkMorphFlipCancel({home_landing} ? "hold" : undefined);
-if (m && m.target === "{morph_target}") {{
+if ("{morph_target}" === "route") {{
+    if ({home_landing}) {{
+        window.hkMap?.restoreHomeCamera?.();
+    }} else {{
+        window.hkMap?.clearHomeCamera?.();
+    }}
+}}
+if ({morph_close} && m && m.target === "{morph_target}") {{
     const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
     const rect = src ? src.getBoundingClientRect() : m;
     window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, m.height <= 44 ? m.height / 2 : 14);
@@ -3179,7 +3289,7 @@ if (m && m.target === "{morph_target}") {{
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     el.setAttribute("{attr}", "");
-    if (m && m.target === "{morph_target}") {{
+    if ({morph_close} && m && m.target === "{morph_target}") {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
         window.__hkMorphCloseMainThread?.(morphEl);
     }}
@@ -3223,10 +3333,12 @@ window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();
 document.body.classList.add("nav-return");
 setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 );
-                if matches!(
-                    final_next,
-                    Screen::Home | Screen::Favourites | Screen::Settings
-                ) {
+                if !leaving_route
+                    && matches!(
+                        final_next,
+                        Screen::Home | Screen::Favourites | Screen::Settings
+                    )
+                {
                     document::eval("window.dispatchEvent(new Event('hk-spring-back'));");
                 }
                 if (leaving_route && !matches!(final_next, Screen::Route(_)))
@@ -3303,18 +3415,13 @@ fn nearby_for_modes(
         .collect()
 }
 
-/// Drop direction pages without an ETA (neither live nor scheduled), except
-/// green-minibus rows: their static stop coverage is useful even when the feed
-/// has no prediction, so those rows remain visible with a dash.
+/// Drop direction pages without a live ETA. Timetable-derived fallbacks are
+/// not predictions, so showing them as grey times makes dead routes look
+/// available on Home.
 fn keep_eta_rows(rows: &mut Vec<api::nearby::NearbyRow>) {
     for row in rows.iter_mut() {
-        row.pages.retain(|page| {
-            page.minutes.is_some()
-                || page
-                    .kinds
-                    .iter()
-                    .any(|kind| matches!(kind, api::nearby::DepartureKind::Gmb { .. }))
-        });
+        row.pages
+            .retain(|page| page.minutes.is_some() && !page.scheduled);
     }
     rows.retain(|row| !row.pages.is_empty());
 }
@@ -3641,7 +3748,8 @@ fn NearbyRows(
                 rsx! {
                     div {
                         key: "{row_key}",
-                        class: "nearby-row",
+                        class: if row.joint_colour.is_some() { "nearby-row joint" } else { "nearby-row" },
+                        style: "--route-color: {row_colour};",
                         "data-morph-src": "route",
                         "data-morph-key": "{morph_ns}-{row_key}",
                         role: "button",
@@ -3820,6 +3928,13 @@ fn NearbyResultRows(
                 let row_key_for_click = row_key.clone();
                 let bus_routes_for_row = bus_routes.clone();
                 let joint = row.joint_colour.is_some();
+                let row_colour = match &rep_kind {
+                    Some(api::nearby::DepartureKind::Kmb { .. }) => "#EE171F",
+                    Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => mtr::line_colour(line_code),
+                    Some(api::nearby::DepartureKind::Ctb { .. }) => "#0053B9",
+                    Some(api::nearby::DepartureKind::Gmb { .. }) => "#34C759",
+                    _ => row.colour.as_str(),
+                };
                 let (background, number, number_class, label) = match &rep_kind {
                     Some(api::nearby::DepartureKind::Kmb { .. }) => (
                         if joint {
@@ -3915,10 +4030,10 @@ fn NearbyResultRows(
                 rsx! {
                     button {
                         key: "{row_key}",
-                        class: "route-result",
+                        class: if joint { "route-result joint" } else { "route-result" },
                         "data-morph-src": "route",
                         "data-morph-key": "{morph_ns}-{row_key}",
-                        style: "background: {background};",
+                        style: "--result-bg: {background}; --route-color: {row_colour};",
                         onclick: move |_| {
                             open_nearby_row(
                                 row_for_click.clone(),
@@ -3929,7 +4044,7 @@ fn NearbyResultRows(
                                 on_navigate,
                             );
                         },
-                        span { class: "{number_class}", "{number}" }
+                        span { class: if joint { "{number_class} joint" } else { "{number_class}" }, "{number}" }
                         span { class: "result-detail",
                             strong { "{label}" }
                             span { class: "result-direction", "{direction}" }
@@ -4186,19 +4301,23 @@ fn SearchScreen(
                                             }
                                         }
                                     };
+                                    let route_colour = match route.company {
+                                        BusCompany::Kmb => "#EE171F",
+                                        BusCompany::Ctb => "#0053B9",
+                                    };
                                         rsx! {
                                             button {
                                                 key: "{key}",
-                                                class: "route-result",
+                                                class: if route.joint { "route-result joint" } else { "route-result" },
                                                 "data-morph-src": "route",
                                                 "data-morph-key": "search-{key}",
-                                                style: "background: {background};",
+                                                style: "--result-bg: {background}; --route-color: {route_colour};",
                                                 onclick: move |_| {
                                                     haptic(Haptic::Light);
                                                     record_route_view(viewed.clone());
                                                     on_open.call(selection.clone());
                                                 },
-                                            span { class: "result-number", "{route.route}" }
+                                            span { class: if route.joint { "result-number joint" } else { "result-number" }, "{route.route}" }
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
@@ -4223,23 +4342,35 @@ fn SearchScreen(
                                     let destination = route.destination.clone();
                                     let code = route.code.clone();
                                     let light_rail = route.light_rail;
+                                    let rail_label = if light_rail {
+                                        route.code.clone()
+                                    } else {
+                                        rail_data::mtr_line(&route.code)
+                                            .map(|line| i18n::display_name(lang, line.name_zh, line.name_en))
+                                            .unwrap_or_else(|| Cow::Borrowed(route.code.as_str()))
+                                            .into_owned()
+                                    };
+                                    let rail_number_class = if light_rail {
+                                        "result-number"
+                                    } else if rail_label.chars().count() > 8 {
+                                        "result-number rail long"
+                                    } else {
+                                        "result-number rail"
+                                    };
+                                    let route_colour = if light_rail { "#CDA410" } else { mtr::line_colour(&route.code) };
                                     rsx! {
                                         button {
                                             key: "{key}",
                                             class: "route-result",
                                             "data-morph-src": "route",
                                             "data-morph-key": "search-{key}",
-                                            style: "background: {background};",
+                                            style: "--result-bg: {background}; --route-color: {route_colour};",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
                                                 record_route_view(viewed.clone());
                                                 on_rail_open.call((code.clone(), light_rail));
                                             },
-                                            span { class: if route.light_rail { "result-number" } else { "result-number rail" },
-                                                if route.light_rail { "{route.code}" } else {
-                                                    "{rail_data::mtr_line(&route.code).map(|line| i18n::display_name(lang, line.name_zh, line.name_en)).unwrap_or_else(|| Cow::Borrowed(route.code.as_str()))}"
-                                                }
-                                            }
+                                            span { class: "{rail_number_class}", "{rail_label}" }
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
@@ -4266,7 +4397,7 @@ fn SearchScreen(
                                             class: "route-result",
                                             "data-morph-src": "route",
                                             "data-morph-key": "search-tram-{key}-{direction.as_str()}",
-                                            style: "background: linear-gradient(180deg, #00693E, #005E37);",
+                                            style: "--result-bg: linear-gradient(180deg, #00693E, #005E37); --route-color: #00693E;",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
                                                 record_route_view(viewed.clone());
@@ -4609,7 +4740,7 @@ fn GmbSearchRow(
             "data-gmb-key": "{summary.region}|{summary.route_code}",
             "data-morph-src": "route",
             "data-morph-key": "search-gmb-{summary.region}-{summary.route_code}",
-            style: "background: linear-gradient(180deg, #34C759, #2EB350);",
+            style: "--result-bg: linear-gradient(180deg, #34C759, #2EB350); --route-color: #34C759;",
             onclick: move |_| {
                 haptic(Haptic::Light);
                 if let Some(choice) = selection.clone() {
@@ -6141,7 +6272,7 @@ fn RouteDetail(
             class: "route-detail",
             "data-draggable-sheet": "route",
             div {
-                class: "route-map-label",
+                class: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) { "route-map-label joint" } else { "route-map-label" },
                 style: "--route-color: {route.colour()};",
                 div { class: "route-operator-logos",
                     if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
@@ -6303,7 +6434,27 @@ fn RouteDetail(
                                                     class: "wrc-eta",
                                                     span {
                                                         class: "{eta_num_class(&eta.label, eta.live)}",
-                                                        "{eta.label}"
+                                                        span { class: "eta-digits",
+                                                        {
+                                                            let label = eta.label.as_str();
+                                                            let len = label.chars().count();
+                                                            let digits = label
+                                                                .chars()
+                                                                .enumerate()
+                                                                .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
+                                                                .collect::<Vec<_>>();
+                                                            rsx! {
+                                                                for (i, ch, delay) in digits {
+                                                                    span {
+                                                                        key: "{i}-{ch}",
+                                                                        class: "eta-digit",
+                                                                        style: "animation-delay: {delay}ms;",
+                                                                        "{ch}"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        }
                                                     }
                                                     if !eta.clock.is_empty() {
                                                         span { class: "wrc-eta-clock", "{eta.clock}" }
@@ -7939,6 +8090,7 @@ fn SettingsSheet(
     mut performance_mode: Signal<store::PerformanceMode>,
     mut thermal_optimization: Signal<bool>,
     mut cloud_routing: Signal<bool>,
+    mut unified_route_design: Signal<bool>,
     on_close: EventHandler<()>,
 ) -> Element {
     let lang = language();
@@ -8036,6 +8188,27 @@ fn SettingsSheet(
                                 cloud_routing.set(next);
                                 persist_settings_update(move |settings| {
                                     settings.cloud_routing = next;
+                                });
+                            },
+                            span { class: "settings-toggle-thumb" }
+                        }
+                    }
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::UnifiedRouteDesignSetting)}" }
+                            p { "{text(lang, Text::UnifiedRouteDesignHint)}" }
+                        }
+                        button {
+                            class: if unified_route_design() { "settings-toggle selected" } else { "settings-toggle" },
+                            role: "switch",
+                            aria_label: text(lang, Text::UnifiedRouteDesignSetting),
+                            aria_checked: unified_route_design(),
+                            onclick: move |_| {
+                                haptic(Haptic::Light);
+                                let next = !unified_route_design();
+                                unified_route_design.set(next);
+                                persist_settings_update(move |settings| {
+                                    settings.unified_route_design = next;
                                 });
                             },
                             span { class: "settings-toggle-thumb" }
@@ -10071,16 +10244,12 @@ fn SearchWord(#[props(default = false)] live: bool, lang: Lang) -> Element {
     let words = i18n::search_words(lang);
     // Whole-word layers rather than per-letter absolute positioning: Latin
     // letters are not 1em wide, so character slots overlap/clip English text.
-    let sizer = if words[0].chars().count() >= words[1].chars().count() {
-        words[0]
-    } else {
-        words[1]
-    };
+    // Both layers share one grid cell, so the animated word is as wide as the
+    // wider phrase even when same-length phrases render at different widths.
     rsx! {
         span { class: "search-word",
             span { class: if active { "search-word-layer off" } else { "search-word-layer" }, "{words[0]}" }
             span { class: if active { "search-word-layer" } else { "search-word-layer off" }, "{words[1]}" }
-            span { class: "search-word-sizer", "{sizer}" }
         }
     }
 }

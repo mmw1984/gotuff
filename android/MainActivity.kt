@@ -29,8 +29,14 @@ class MainActivity : WryActivity() {
     // --- android17 hooks begin ---
     private var nativeBridge: HkNativeBridge? = null
 
+    // Wry's legacy key handler would consume KEYCODE_BACK and call
+    // WebView.goBack() before the Android 13+ back callback reaches the app.
+    // That re-enters navigation through popstate one frame later (and skips
+    // predictive-back commit events entirely). Always let HkBackHandler own
+    // Back; the page decides whether that means step a stop, close a sheet,
+    // or move the task behind Home.
     override val handleBackNavigation: Boolean
-        get() = nativeBridge?.handlesBack != true
+        get() = false
     // --- android17 hooks end ---
     @Volatile
     private var safeTopInset = 0f

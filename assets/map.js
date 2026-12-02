@@ -24,6 +24,13 @@
   let pendingFit = null;
   let pendingFocus = null;
   let focusGuardUntil = 0;
+  // Camera the user left behind when a Home row drilled into Route. Route
+  // fits replace it temporarily; restoring this exact state at Back start
+  // makes the map participate in the return motion instead of drifting only
+  // after Home has already landed.
+  let homeCameraBeforeRoute = null;
+  let homeCameraRestoreUntil = 0;
+  let homeCameraPaddingTicket = 0;
   // A fresh fix that beat the map load: consumed by the load handler, which
   // jumps the camera onto it before the splash lifts.
   let pendingLaunchFix = null;
@@ -151,6 +158,73 @@
     // route zoomed in/off-screen. Starting a new easeTo/fitBounds already
     // interrupts any older camera move that truly conflicts with it.
     map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  }
+
+  function captureHomeCamera() {
+    if (!loaded) return;
+    homeCameraPaddingTicket += 1;
+    homeCameraBeforeRoute = {
+      center: map.getCenter(),
+      zoom: map.getZoom(),
+      pitch: map.getPitch(),
+      bearing: map.getBearing(),
+      padding: map.getPadding ? map.getPadding() : { top: 0, bottom: 0, left: 0, right: 0 },
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      wide: window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches,
+    };
+  }
+
+  function restoreHomeCamera() {
+    if (!loaded || !homeCameraBeforeRoute) return false;
+    const camera = homeCameraBeforeRoute;
+    homeCameraBeforeRoute = null;
+    homeCameraRestoreUntil = Date.now() + 900;
+    userCameraGesture = false;
+    const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+    const layoutChanged =
+      camera.viewportWidth !== window.innerWidth ||
+      camera.viewportHeight !== window.innerHeight ||
+      camera.wide !== wide;
+    // While Home is sliding back in, its sheet still carries the temporary
+    // translateY, so measuring it here would produce the same wrong padding
+    // as restoring stale wide-layout insets after a resize. Keep the exact
+    // snapshot when the layout is unchanged; otherwise start neutral and
+    // re-measure once the sheet transform has cleared.
+    const padding = layoutChanged
+      ? { top: 0, bottom: 0, left: 0, right: 0 }
+      : camera.padding;
+    map.easeTo({
+      center: camera.center,
+      zoom: camera.zoom,
+      pitch: camera.pitch,
+      bearing: camera.bearing,
+      padding,
+      duration: 340,
+      essential: true,
+    });
+    if (layoutChanged) {
+      const ticket = ++homeCameraPaddingTicket;
+      const refreshPadding = (attempt = 0) => {
+        if (ticket !== homeCameraPaddingTicket) return;
+        const sheet = document.querySelector(".nearby-sheet");
+        if (sheet?.style.transform && attempt < 10) {
+          window.setTimeout(() => refreshPadding(attempt + 1), 80);
+          return;
+        }
+        const current = homePadding().padding;
+        if (current) {
+          map.easeTo({ padding: current, duration: 120, essential: true });
+        }
+      };
+      window.setTimeout(() => refreshPadding(), 300);
+    }
+    return true;
+  }
+
+  function clearHomeCamera() {
+    homeCameraPaddingTicket += 1;
+    homeCameraBeforeRoute = null;
   }
 
   function homePadding() {
@@ -335,8 +409,27 @@
     }
     restoreBack();
   };
+  const commitNativeBack = () => {
+    if (backPanel?.classList?.contains("search-screen")) {
+      if (backDim) backDim.style.opacity = "0";
+      backTimer = setTimeout(clearBack, 210);
+      return;
+    }
+    // A committed predictive gesture on a route/journey page is handed to
+    // the real exit animation. Do not spring it back toward zero first: if
+    // Rust steps through a selected stop instead, pop_route_stop emits
+    // hk-back-stepped and restores the panel explicitly.
+    if (
+      backPanel?.classList?.contains("route-detail") ||
+      backPanel?.classList?.contains("journey-screen")
+    ) {
+      return;
+    }
+    commitBack();
+  };
   window.addEventListener("hk-back-cancel", restoreBack);
-  window.addEventListener("hk-back", commitBack);
+  window.addEventListener("hk-back-stepped", restoreBack);
+  window.addEventListener("hk-back", commitNativeBack);
   window.addEventListener("popstate", commitBack);
 
   function kickRepaint() {
@@ -364,7 +457,12 @@
     if (home && !wasHome && loaded) {
       requestAnimationFrame(() => {
         map.resize();
-        window.hkMap.recenter(true);
+        // A Home→Route round trip already restores the exact pre-route
+        // camera. The legacy remount recenter fires in the same window and
+        // otherwise overwrites the pan/zoom the rider had left Home with.
+        if (Date.now() > homeCameraRestoreUntil) {
+          window.hkMap.recenter(true);
+        }
       });
     }
     // WebView compositor can keep stale texture tiles across page
@@ -1738,12 +1836,39 @@
   // pad pushes the far end of the line (and any live markers on it) under
   // the sheet. Pad by the sheet's real extent so the whole route stays
   // visible: below the sheet on compact widths, beside it on regular.
+  // During the container's own push-in/out transform, a sheet rect measured
+  // with getBoundingClientRect is hundreds of pixels below its final layout
+  // position. Fit padding must describe where the sheet is travelling to,
+  // not the transient whole-screen transform; pull/overscroll transforms are
+  // inline and still count as real user movement.
+  function sheetLayoutRect(sheet) {
+    const rect = sheet?.getBoundingClientRect();
+    if (!sheet || !rect) return rect;
+    const container = sheet.closest(".route-detail, .journey-screen");
+    if (!container || container.style.transform) return rect;
+    const transform = getComputedStyle(container).transform;
+    if (!transform || transform === "none") return rect;
+    try {
+      const matrix = new DOMMatrixReadOnly(transform);
+      return {
+        top: rect.top - matrix.m42,
+        bottom: rect.bottom - matrix.m42,
+        left: rect.left - matrix.m41,
+        right: rect.right - matrix.m41,
+        height: rect.height,
+        width: rect.width,
+      };
+    } catch {
+      return rect;
+    }
+  }
+
   function routePadding() {
     const sheet =
       document.querySelector(".journey-sheet") ||
       document.querySelector(".route-sheet") ||
       document.querySelector(".amenity-sheet");
-    const rect = sheet?.getBoundingClientRect();
+    const rect = sheetLayoutRect(sheet);
     const mapRect = map.getContainer().getBoundingClientRect();
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     if (wide) {
@@ -2567,6 +2692,15 @@
     },
     reportCenter() {
       if (!map?.isMoving()) emitMapCenter();
+    },
+    captureHomeCamera() {
+      captureHomeCamera();
+    },
+    restoreHomeCamera() {
+      return restoreHomeCamera();
+    },
+    clearHomeCamera() {
+      clearHomeCamera();
     },
     recenter(keepZoom = false) {
       if (loaded) {
