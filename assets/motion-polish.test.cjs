@@ -70,6 +70,9 @@ test('search route entries morph from their result row with search visible under
   assert.match(css, /html\[data-morph-active="route"\]\[data-morph-key\^="search-"\] \.route-detail,[\s\S]*animation: morph-open/);
   assert.match(css, /html\[data-morph-active="route"\]:not\(\[data-morph-key\^="search-"\]\) \.route-detail \{\s*animation: screen-push-in/);
   assert.match(css, /html\[data-morph-active="route"\]\[data-morph-key\^="search-"\] \.search-screen\.search-under \{\s*visibility: visible;/);
+  const reduced = css.split('/* Page-transition animations added with the seamless-navigation pass')[1]?.split('/* Stepped Android performance tiers')[0];
+  assert.match(reduced, /html\[data-morph-active="route"\]:not\(\[data-morph-key\^="search-"\]\) \.route-detail,/);
+  assert.match(reduced, /html\[data-morph-active="route"\]\[data-morph-key\^="search-"\] \.route-detail,/);
 });
 
 test('unified route design is persisted and switchable', () => {

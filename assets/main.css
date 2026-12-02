@@ -6110,8 +6110,10 @@ body.morph-closing .journey-header:not(.nav-under) {
 /* Page-transition animations added with the seamless-navigation pass: no
    motion under reduced-motion — pages simply appear/dismiss. */
 @media (prefers-reduced-motion: reduce) {
-  /* The attribute-qualified flip selector outranks .route-detail. */
+  /* The origin-qualified flip selectors outrank .route-detail. */
   html[data-morph-active="route"] .route-detail,
+  html[data-morph-active="route"]:not([data-morph-key^="search-"]) .route-detail,
+  html[data-morph-active="route"][data-morph-key^="search-"] .route-detail,
   .route-detail,
   .journey-screen,
   .sheet-backdrop,
