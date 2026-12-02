@@ -82,3 +82,22 @@ test('route close keeps its rendered state through the exit animation', () => {
   assert.ok(closeButton, 'missing route close button');
   assert.doesNotMatch(closeButton, /map::clear\(\)/);
 });
+
+test('journey sheets do not turn drags into text selection', () => {
+  const rule = css.split('-webkit-user-select: none;')[0];
+  assert.match(rule, /\.journey-screen, \.route-detail, \.settings-list/);
+});
+
+test('journey loading and detail polish have reduced-motion-safe compositor animations', () => {
+  assert.match(css, /\.journey-skeleton-time::after,[\s\S]*animation: journey-skeleton-sweep/);
+  assert.match(css, /\.journey-detail-leg \{[\s\S]*animation: eta-enter 240ms ease-out backwards/);
+  assert.match(css, /\.journey-detail-leg:not\(:last-of-type\)::before/);
+  assert.ok(css.includes('  .journey-card-main,\n  .journey-detail-leg,'));
+  assert.ok(css.includes('  .journey-skeleton-time::after,\n  .journey-skeleton-legs::after {\n    animation: none;'));
+});
+
+test('search prompt flips whole words instead of em-positioned Latin letters', () => {
+  assert.match(app, /class: if active \{ "search-word-layer off" \}/);
+  assert.doesNotMatch(app, /left:\s*\{index\}em/);
+  assert.match(css, /\.search-word-layer \{[\s\S]*position: absolute/);
+});

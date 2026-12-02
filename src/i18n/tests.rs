@@ -51,6 +51,16 @@ fn formats_dynamic_ui_copy() {
         "小巴 1A · A",
         "Minibus 1A · A",
     );
+    assert_localized(
+        |lang| ride_summary(lang, 1, 8.0),
+        "1 個站 · 車程約 8 分鐘",
+        "1 stop · about 8 min ride",
+    );
+    assert_localized(
+        |lang| ride_summary(lang, 2, 8.0),
+        "2 個站 · 車程約 8 分鐘",
+        "2 stops · about 8 min ride",
+    );
 }
 
 #[test]

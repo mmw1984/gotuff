@@ -2430,7 +2430,6 @@ if (window.__hkMeasurePill !== measurePill) {
                                     span { class: "search-prompt",
                                         "{text(language(), Text::SearchPromptPrefix)}"
                                         SearchWord { live: search_mode.is_none() && !SEARCH_CLOSING(), lang: language() }
-                                        "{text(language(), Text::SearchPromptSuffix)}"
                                     }
                                 }
                                 div { class: "quick-anchor",
@@ -4068,7 +4067,6 @@ fn SearchScreen(
                     span { class: "search-prompt",
                         "{text(lang, Text::SearchPromptPrefix)}"
                         SearchWord { lang }
-                        "{text(lang, Text::SearchPromptSuffix)}"
                     }
                 }
                 }
@@ -9134,7 +9132,17 @@ fn JourneyScreen(
                 }
                 div { class: "journey-results",
                     if loading {
-                        div { class: "journey-message", "{text(lang, Text::PlanningRoute)}" }
+                        div {
+                            class: "journey-loading",
+                            role: "status",
+                            aria_label: "{text(lang, Text::PlanningRoute)}",
+                            for index in 0..3 {
+                                div { key: "skeleton-{index}", class: "journey-skeleton",
+                                    span { class: "journey-skeleton-time" }
+                                    span { class: "journey-skeleton-legs" }
+                                }
+                            }
+                        }
                     } else if list.is_empty() {
                         div { class: "journey-message",
                             "{text(lang, Text::NoTransitRoute)}"
@@ -9214,7 +9222,7 @@ fn JourneyScreen(
                                                                     }
                                                                     span {
                                                                         class: "journey-leg-route",
-                                                                        style: "color: {journey_operator_colour(*operator, route)};",
+                                                                        style: "--operator-color: {journey_operator_colour(*operator, route)};",
                                                                         "{api::journey::route_label(*operator, route)}"
                                                                     }
                                                                     if let Some(wait) = wait {
@@ -9277,7 +9285,7 @@ fn JourneyScreen(
                                                                         span {
                                                                             key: "sib-{leg_index}",
                                                                             class: "journey-sibling-route",
-                                                                            style: "color: {journey_operator_colour(*operator, route)};",
+                                                                            style: "--operator-color: {journey_operator_colour(*operator, route)};",
                                                                             "{api::journey::route_label(*operator, route)}"
                                                                         }
                                                                     }
@@ -9543,7 +9551,7 @@ fn JourneyDetailScreen(
                                         div { class: "journey-detail-body",
                                             div { class: "journey-detail-route",
                                                 strong {
-                                                    style: "color: {journey_operator_colour(*operator, route)};",
+                                                    style: "--operator-color: {journey_operator_colour(*operator, route)};",
                                                     "{api::journey::route_label(*operator, route)}"
                                                 }
                                                 if let Some(wait) = adjust.wait {
@@ -9574,11 +9582,9 @@ fn JourneyDetailScreen(
                                                         span {
                                                             key: "sib-{pattern.operator:?}-{pattern.route}-{pattern.variant}",
                                                             class: "journey-leg",
-                                                            span { class: "journey-leg-icon",
-                                                                {operator_icon(pattern.operator)}
-                                                            }
                                                             span {
-                                                                style: "color: {journey_operator_colour(pattern.operator, &pattern.route)};",
+                                                                class: "journey-leg-route",
+                                                                style: "--operator-color: {journey_operator_colour(pattern.operator, &pattern.route)};",
                                                                 "{api::journey::route_label(pattern.operator, &pattern.route)}"
                                                             }
                                                             if let Some(next) = api::journey::departures_for_leg(
@@ -10054,23 +10060,19 @@ fn SearchWord(#[props(default = false)] live: bool, lang: Lang) -> Element {
         }
     });
     let active = SEARCH_WORD_FLIPPED();
+    let words = i18n::search_words(lang);
+    // Whole-word layers rather than per-letter absolute positioning: Latin
+    // letters are not 1em wide, so character slots overlap/clip English text.
+    let sizer = if words[0].chars().count() >= words[1].chars().count() {
+        words[0]
+    } else {
+        words[1]
+    };
     rsx! {
         span { class: "search-word",
-            for (index, ch) in i18n::search_words(lang)[0].chars().enumerate() {
-                span {
-                    class: if active { "search-word-ch off" } else { "search-word-ch" },
-                    style: "left: {index}em; transition-delay: {index * 60}ms;",
-                    "{ch}"
-                }
-            }
-            for (index, ch) in i18n::search_words(lang)[1].chars().enumerate() {
-                span {
-                    class: if active { "search-word-ch" } else { "search-word-ch off" },
-                    style: "left: {index}em; transition-delay: {index * 60}ms;",
-                    "{ch}"
-                }
-            }
-            span { class: "search-word-sizer", "{i18n::search_words(lang)[1]}" }
+            span { class: if active { "search-word-layer off" } else { "search-word-layer" }, "{words[0]}" }
+            span { class: if active { "search-word-layer" } else { "search-word-layer off" }, "{words[1]}" }
+            span { class: "search-word-sizer", "{sizer}" }
         }
     }
 }

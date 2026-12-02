@@ -64,7 +64,7 @@ body::after {
 
 :is(.nearby-list, .search-results, .favourites-list, .route-timeline,
   .mtr-directions, .lrt-platform-list, .mode-chips, .route-eta-row,
-  .keypad-letters) {
+  .keypad-letters, .journey-screen, .route-detail, .settings-list) {
   -webkit-user-select: none;
   user-select: none;
 }
@@ -471,19 +471,21 @@ button:disabled {
   visibility: hidden;
 }
 
-.search-word-ch {
+.search-word-layer {
   position: absolute;
-  top: 0;
-  display: inline-block;
+  inset: 0;
+  display: block;
+  overflow: hidden;
   transform-style: preserve-3d;
   transition:
-    transform 480ms cubic-bezier(0.3, 1.35, 0.45, 1),
-    opacity 300ms ease;
+    transform 420ms cubic-bezier(0.3, 1.2, 0.45, 1),
+    opacity 240ms ease;
+  white-space: nowrap;
 }
 
-.search-word-ch.off {
+.search-word-layer.off {
   opacity: 0;
-  transform: translateY(55%) rotateX(85deg);
+  transform: translateY(55%) rotateX(70deg);
 }
 
 .nearby-sheet {
@@ -5084,7 +5086,8 @@ button.favourite-card:active {
 }
 
 .journey-card.selected .journey-card-main {
-  background: rgba(22, 131, 76, 0.07);
+  background: linear-gradient(90deg, rgba(22, 131, 76, 0.12), rgba(22, 131, 76, 0.035));
+  box-shadow: inset 3px 0 0 #16834c;
 }
 
 .journey-card-main {
@@ -5096,12 +5099,16 @@ button.favourite-card:active {
   border: none;
   background: none;
   text-align: left;
-  transition: background-color 160ms ease-out;
+  transition:
+    background-color 160ms ease-out,
+    box-shadow 180ms ease-out,
+    transform 160ms ease-out;
+  will-change: transform;
 }
 
 .journey-card-main:active {
   background: #f6f6f6;
-  transform: scale(0.985);
+  transform: scale(0.985) translateX(1px);
 }
 
 .journey-card-head {
@@ -5150,8 +5157,8 @@ button.favourite-card:active {
   color: #172426;
 }
 
-.journey-leg + .journey-leg::before {
-  margin-right: 2px;
+.journey-leg:not(:last-child)::after {
+  margin-left: 2px;
   content: "›";
   font-weight: 500;
   color: #a8b3b6;
@@ -5181,7 +5188,14 @@ button.favourite-card:active {
 /* Route numbers ride in their operator colour like the nearby rows and
    favourite badges — one visual language for "which route" everywhere. */
 .journey-leg-route {
-  font-weight: 700;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--operator-color, #536064) 22%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--operator-color, #536064) 10%, white);
+  color: var(--operator-color, #536064);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.15;
 }
 
 /* Wait times read like the nearby ETAs: a bare number, green with a
@@ -5210,6 +5224,65 @@ button.favourite-card:active {
 .journey-wait.sched {
   font-weight: 600;
   color: #9aa4a6;
+}
+
+/* Loading skeletons reserve the result-row shape so the sheet does not jump
+   when planning finishes. */
+.journey-loading {
+  display: flex;
+  flex-direction: column;
+}
+
+.journey-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 22px 17px;
+  border-bottom: 1px solid #eeeeee;
+}
+
+.journey-skeleton-time,
+.journey-skeleton-legs {
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #edf0ef;
+}
+
+.journey-skeleton-time {
+  width: 108px;
+  height: 31px;
+}
+
+.journey-skeleton-legs {
+  width: min(78%, 300px);
+  height: 17px;
+}
+
+.journey-skeleton-time::after,
+.journey-skeleton-legs::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 15%, rgba(255, 255, 255, 0.72) 45%, transparent 75%);
+  animation: journey-skeleton-sweep 1.35s ease-in-out infinite;
+  content: "";
+  transform: translateX(-100%);
+}
+
+.journey-skeleton:nth-child(2) .journey-skeleton-time::after,
+.journey-skeleton:nth-child(2) .journey-skeleton-legs::after {
+  animation-delay: 120ms;
+}
+
+.journey-skeleton:nth-child(3) .journey-skeleton-time::after,
+.journey-skeleton:nth-child(3) .journey-skeleton-legs::after {
+  animation-delay: 240ms;
+}
+
+@keyframes journey-skeleton-sweep {
+  to {
+    transform: translateX(100%);
+  }
 }
 
 /* Secondary action rows match the timeline's expander toggles: grey text,
@@ -5276,8 +5349,16 @@ button.favourite-card:active {
   color: #536064;
 }
 
-.journey-sibling-route + .journey-sibling-route::before {
-  margin-right: 4px;
+.journey-sibling-route {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--operator-color, #536064) 9%, white);
+  color: var(--operator-color, #536064);
+  font-weight: 800;
+}
+
+.journey-sibling-route:not(:last-child)::after {
+  margin-left: 4px;
   content: "›";
   font-weight: 500;
   color: #a8b3b6;
@@ -5304,10 +5385,36 @@ button.favourite-card:active {
 }
 
 .journey-detail-leg {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 12px;
   padding: 13px 15px;
+  animation: eta-enter 240ms ease-out backwards;
+}
+
+.journey-detail-leg:nth-child(2) {
+  animation-delay: 35ms;
+}
+
+.journey-detail-leg:nth-child(3) {
+  animation-delay: 70ms;
+}
+
+.journey-detail-leg:nth-child(n + 4) {
+  animation-delay: 105ms;
+}
+
+.journey-detail-leg:not(:last-of-type)::before {
+  position: absolute;
+  z-index: 0;
+  top: 42px;
+  bottom: -12px;
+  left: 28px;
+  width: 2px;
+  border-radius: 2px;
+  background: #dfe6e3;
+  content: "";
 }
 
 .journey-detail-leg + .journey-detail-leg {
@@ -5315,15 +5422,18 @@ button.favourite-card:active {
 }
 
 .journey-detail-icon {
+  position: relative;
   display: flex;
   width: 28px;
   height: 28px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
+  z-index: 1;
   margin-top: 2px;
   border-radius: 9px;
   background: #f1f4f3;
+  box-shadow: 0 0 0 3px #fff;
 }
 
 .journey-detail-icon .asset-image,
@@ -5358,8 +5468,13 @@ button.favourite-card:active {
 }
 
 .journey-detail-route strong {
-  font-size: 16px;
-  font-weight: 700;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--operator-color, #536064) 22%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--operator-color, #536064) 10%, white);
+  color: var(--operator-color, #536064);
+  font-size: 15px;
+  font-weight: 800;
 }
 
 .journey-detail-sub {
@@ -5384,7 +5499,11 @@ button.favourite-card:active {
   font-size: 14px;
 }
 
-.journey-detail-siblings .journey-leg + .journey-leg::before {
+.journey-detail-siblings .journey-leg-route {
+  font-size: 12px;
+}
+
+.journey-detail-siblings .journey-leg::after {
   content: none;
 }
 
@@ -5411,10 +5530,17 @@ button.favourite-card:active {
   }
 
   .journey-card,
+  .journey-card-main,
+  .journey-detail-leg,
   .journey-sibling,
   .journey-family-toggle .asset-mask-icon,
   .pick-reticle {
     transition: none;
+  }
+
+  .journey-skeleton-time::after,
+  .journey-skeleton-legs::after {
+    animation: none;
   }
 }
 
