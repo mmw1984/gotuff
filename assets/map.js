@@ -2625,9 +2625,10 @@
       applyPendingFit();
     },
     fitWide(coordinates) {
-      if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
+      // Geometry can finish loading while compact. Remember it for a later
+      // fold/unfold refit without discarding the original boarding-stop focus.
       lastFitCoordinates = coordinates;
-      lastFitFocus = null;
+      if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
       pendingFit = coordinates;
       pendingFocus = null;
       focusGuardUntil = Date.now() + 1500;
