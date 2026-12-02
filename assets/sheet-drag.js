@@ -291,7 +291,7 @@
                 // WebView) parked off-screen while the route is already leaving.
                 moveParts(rec, rec.offset);
                 rec.holding = false;
-                requestAnimationFrame(() => window.__hkMorphFlipCancel());
+                window.__hkMorphFlipCancel();
                 return;
             }
             const t0 = performance.now();

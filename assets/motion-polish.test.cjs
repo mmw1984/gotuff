@@ -51,6 +51,9 @@ test('route back into search reveals through the inverse morph instead of a full
 test('home route exits reverse the sheet swap instead of clip-morphing', () => {
   assert.match(app, /let morph_close = morph_target != "route" \|\| !home_landing;/);
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
+  const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
+  assert.doesNotMatch(sheetDrag, /rec\.holding = false;\s*requestAnimationFrame\(\(\) => window\.__hkMorphFlipCancel\(\)\);/);
 });
 
 test('home route returns restore the pre-route camera during the exit', () => {
