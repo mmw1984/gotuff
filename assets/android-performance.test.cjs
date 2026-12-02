@@ -4,6 +4,7 @@ const { test } = require('node:test');
 
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
 const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
 const nearby = readFileSync(`${__dirname}/../src/api/nearby.rs`, 'utf8');
 const bridge = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/main/HkNativeBridge.kt`, 'utf8');
@@ -121,6 +122,11 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(app, /kind: "native-back"/);
   assert.match(map, /hk-back-stepped/);
   assert.match(map, /commitNativeBack[\s\S]*route-detail[\s\S]*journey-screen[\s\S]*return/);
+  assert.match(map, /nativeDetailBack = true/);
+  assert.match(map, /popstate[\s\S]*!nativeDetailBack[\s\S]*commitBack/);
+  assert.match(map, /if \(progress <= 0\) return;/);
+  assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(liveSheet\(f\)\)/);
+  assert.equal((sheet.match(/const t = Math\.max\(0, Math\.min\(1, \(now - t0\) \/ DUR\)\)/g) || []).length, 2);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);
 });

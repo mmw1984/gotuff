@@ -265,6 +265,7 @@
   let backDim = null;
   let backPanel = null;
   let backClose = null;
+  let nativeDetailBack = false;
   function clearBack() {
     clearTimeout(backTimer);
     if (backPanel) {
@@ -294,6 +295,10 @@
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     if (!detail || !Number.isFinite(detail.progress)) return;
     const progress = Math.max(0, Math.min(1, detail.progress));
+    // Android can emit a zero-progress started event even for the back
+    // button. Do not arm drag state for that alone; committing still has to
+    // behave like the close button, not like a cancelled drag.
+    if (progress <= 0) return;
     // Wheels model: the sheet panel slides down translateY(p·10vh), a dim
     // overlay fades in over the map, and the close button arms red — the
     // rest of the page does not move.
@@ -423,6 +428,17 @@
       backPanel?.classList?.contains("route-detail") ||
       backPanel?.classList?.contains("journey-screen")
     ) {
+      nativeDetailBack = true;
+      if (backDim) backDim.style.opacity = "0";
+      backClose?.classList.remove("back-armed");
+      // Keep the panel's current drag transform as the starting point for
+      // the real data-dismissed exit. Cleanup happens after the exit has
+      // landed; crucially, the silent popstate that synchronizes browser
+      // history must not spring the panel back up in between.
+      backTimer = setTimeout(() => {
+        nativeDetailBack = false;
+        clearBack();
+      }, 260);
       return;
     }
     commitBack();
@@ -430,7 +446,9 @@
   window.addEventListener("hk-back-cancel", restoreBack);
   window.addEventListener("hk-back-stepped", restoreBack);
   window.addEventListener("hk-back", commitNativeBack);
-  window.addEventListener("popstate", commitBack);
+  window.addEventListener("popstate", () => {
+    if (!nativeDetailBack) commitBack();
+  });
 
   function kickRepaint() {
     if (!loaded) return;

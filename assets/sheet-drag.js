@@ -257,10 +257,19 @@
     // sheet jump farther down before it returns, so read the painted inline
     // transform when it exists and treat it as the truth.
     const currentSheetOffset = (f) => {
-        const sheet = liveSheet(f);
-        const match = sheet?.style.transform.match(/translateY\((-?[\d.]+)px\)/);
-        const painted = match ? Number.parseFloat(match[1]) : NaN;
-        return Number.isFinite(painted) ? painted : f.offset || 0;
+        // A remounted Home sheet starts with no inline transform. Read the
+        // previous sheet node first — even after it disconnects, its inline
+        // transform is still the last painted parked position. Falling back
+        // to the fresh node here made Back park the remount at a recalculated,
+        // larger distance before returning (a visible downward flicker).
+        const inlineOffset = (sheet) => {
+            const match = sheet?.style.transform.match(/translateY\((-?[\d.]+)px\)/);
+            return match ? Number.parseFloat(match[1]) : NaN;
+        };
+        const painted = inlineOffset(f.sheet);
+        if (Number.isFinite(painted)) return painted;
+        const remount = inlineOffset(liveSheet(f));
+        return Number.isFinite(remount) ? remount : f.offset || 0;
     };
     // Map chrome that is not anchored to the sheet fades instead of popping
     // away when the temporary keep-alive Home overlay unmounts.
@@ -372,7 +381,7 @@
                 return;
             }
             f.sheet = sheet;
-            const t = Math.min(1, (now - t0) / DUR);
+            const t = Math.max(0, Math.min(1, (now - t0) / DUR));
             const off = from * (1 - ease(t));
             moveParts(f, off);
             fadeParts(f, ease(t));
@@ -398,7 +407,7 @@
         const ease = (t) => 1 - Math.pow(1 - t, 3);
         const step = (now) => {
             if (f.dead) return;
-            const t = Math.min(1, (now - t0) / DUR);
+            const t = Math.max(0, Math.min(1, (now - t0) / DUR));
             f.offset = distance * ease(t);
             moveParts(f, f.offset);
             fadeParts(f, Math.max(0, 1 - t * 1.35));
