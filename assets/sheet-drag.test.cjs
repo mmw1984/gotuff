@@ -64,9 +64,15 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     root.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
     let freshSearch = null;
     let prewarmSearch = null;
+    let routeMounted = false;
+    const nearbySheet = {
+        isConnected: true,
+        style: {},
+        getBoundingClientRect: () => ({ top: nearbyTop, height: 4610 }),
+    };
     const bodyClassAdds = [];
     root.querySelector = (selector) => selector === ".nearby-sheet"
-        ? { getBoundingClientRect: () => ({ top: nearbyTop }) }
+        ? nearbySheet
         : selector === ":scope > .search-screen.search-fresh" ? freshSearch
         : selector === ":scope > .search-prewarm" ? prewarmSearch
         : selector === ":scope > .search-screen:not(.search-under)" && kind === "search" && !searchUnder ? sheet : null;
@@ -89,6 +95,8 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
             }),
             querySelector: (selector) =>
                 selector === ".app-shell" ? root
+                : selector === ".nearby-sheet" ? nearbySheet
+                : selector === ".route-detail" && routeMounted ? sheet
                 : selector.includes("map-tool.close") ? closeButton : null,
         },
         matchMedia: () => ({ matches: false }),
@@ -109,10 +117,21 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         window: windowMock,
     });
     sheet.panel = panel;
-    return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, emitWindow(type) {
+    return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, nearbySheet, emitWindow(type) {
         listeners.get("window:" + type)();
     }, emit(type, payload) {
         listeners.get(type)({ type, isPrimary: true, button: 0, pointerId: 1, clientX: 0, clientY: 0, target, ...payload });
+    }, clickRouteRow() {
+        const row = {
+            getBoundingClientRect: () => ({ left: 0, top: nearbyTop, width: 400, height: 130 }),
+            getAttribute: (name) => name === "data-morph-src" ? "route" : name === "data-morph-key" ? "nearby-row" : null,
+        };
+        row.closest = (selector) => selector === "[data-morph-src]" ? row
+            : selector === ".nearby-sheet" ? nearbySheet
+            : null;
+        listeners.get("document:click")({ target: row });
+    }, mountRoute() {
+        routeMounted = true;
     }, clickSearchPill() {
         const pill = { getBoundingClientRect: () => ({ left: 80, top: 700, width: 240, height: 60 }) };
         listeners.get("document:click")({
@@ -159,6 +178,19 @@ test("the search pill tap anchors the transition to the visible nearby sheet", (
     const full = setup("search", { nearbyTop: -30 });
     full.clickSearchPill();
     assert.equal(full.rootStyle.get("--search-home-top"), "0px");
+});
+
+test("route open moves the home sheet by its visible height, not its full content height", () => {
+    const env = setup("route", { nearbyTop: 553.6 });
+    env.clickRouteRow();
+    env.mountRoute();
+    env.nextFrame();
+    env.runFrame(160);
+
+    const offset = Number(env.nearbySheet.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1]);
+    const visibleDistance = 810 - 553.6 + 32;
+    assert.ok(Math.abs(offset - visibleDistance * 0.875) < 0.01, `offset ${offset} should track the visible sheet height`);
+    assert.ok(offset < 300, `offset ${offset} must not use the multi-screen content height`);
 });
 
 test("A starts at the tapped pill rect and arms the morph after a paint opportunity", () => {
