@@ -1268,6 +1268,7 @@ pub fn App() -> Element {
                     document.querySelector(".amenity-photo-viewer")?.remove();
                     if (window.__hkSuppressPopstate) {
                         window.__hkSuppressPopstate = false;
+                        window.__hkNativeBackPending = false;
                         return;
                     }
                     if (event.state && event.state.hkTransit) {
@@ -1298,7 +1299,18 @@ pub fn App() -> Element {
                     }
                     const state = window.history.state;
                     if (state && state.hkTransit && !state.root) {
-                        window.history.back();
+                        // Native Back reaches JS before any browser entry has
+                        // moved. Handle it in the same navigation turn as the
+                        // close button, then consume exactly one entry silently
+                        // from Rust; otherwise popstate pays a second WebView
+                        // round trip and the exit visibly starts in jumps.
+                        if (!window.__hkNativeBackPending) {
+                            window.__hkNativeBackPending = true;
+                            window.setTimeout(() => {
+                                window.__hkNativeBackPending = false;
+                            }, 900);
+                            dioxus.send({ id: "", kind: "native-back" });
+                        }
                     } else if (document.querySelector(".nearby-sheet.expanded")) {
                         const nearbySheet = document.querySelector(".nearby-sheet");
                         if (nearbySheet) nearbySheet.scrollTo({ top: 0, behavior: "smooth" });
@@ -1318,6 +1330,21 @@ pub fn App() -> Element {
             match event.kind.as_str() {
                 "back" => {
                     handle_navigation_back(screen, navigation_stack, stop_history, selected_stop);
+                }
+                "native-back" => {
+                    let stepped_through_stop = matches!(screen(), Screen::Route(_))
+                        && pop_route_stop(stop_history, selected_stop);
+                    if stepped_through_stop {
+                        haptic(Haptic::Soft);
+                        *SEARCH_JUST_OPENED.write() = false;
+                    } else {
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    }
                 }
                 "pin-started" => {
                     *PINNED_DEPARTURE.write() = true;
@@ -3115,6 +3142,22 @@ fn refit_revealed_page(final_next: &Screen, leaving: &Screen) {
     }
 }
 
+fn pop_route_stop(
+    mut stop_history: Signal<Vec<String>>,
+    mut selected_stop: Signal<Option<String>>,
+) -> bool {
+    let Some(previous_stop) = stop_history.write().pop() else {
+        return false;
+    };
+    selected_stop.set(Some(previous_stop));
+    // The route sheet stays mounted, so a pull-dismiss or back-slide may have
+    // left it parked off-screen — bring it back.
+    document::eval(
+        r#"document.querySelectorAll('[data-dismissed]').forEach((el) => el.removeAttribute('data-dismissed'));"#,
+    );
+    true
+}
+
 fn handle_navigation_back(
     mut screen: Signal<Screen>,
     mut stack: Signal<Vec<Screen>>,
@@ -3125,20 +3168,12 @@ fn handle_navigation_back(
     // Any Back step ends the pill→page morph state — popping into Search must
     // not replay the morph meant for the tap that first opened it.
     *SEARCH_JUST_OPENED.write() = false;
-    if matches!(screen(), Screen::Route(_)) {
-        if let Some(previous_stop) = stop_history.write().pop() {
-            selected_stop.set(Some(previous_stop));
-            // The route sheet stays mounted, so a pull-dismiss or back-slide
-            // may have left it parked off-screen — bring it back.
-            document::eval(
-                r#"document.querySelectorAll('[data-dismissed]').forEach((el) => el.removeAttribute('data-dismissed'));"#,
-            );
-            // This back press consumed the route's browser entry; re-arm it
-            // so the next back still lands on the route and can step through
-            // the remaining stop history instead of exiting outright.
-            push_browser_history();
-            return;
-        }
+    if matches!(screen(), Screen::Route(_)) && pop_route_stop(stop_history, selected_stop) {
+        // Browser-initiated Back already consumed the route's entry; re-arm
+        // it so the next back still lands on the route and can step through
+        // the remaining stop history instead of exiting outright.
+        push_browser_history();
+        return;
     }
 
     let leaving_route = matches!(screen(), Screen::Route(_));

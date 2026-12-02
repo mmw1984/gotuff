@@ -70,6 +70,10 @@ test('home route returns restore the pre-route camera during the exit', () => {
   assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
   assert.match(app, /fn close_navigation_back[\s\S]*handle_navigation_back[\s\S]*__hkSuppressPopstate[\s\S]*history\.back/);
   assert.match(app, /window\.addEventListener\("popstate"[\s\S]*__hkSuppressPopstate[\s\S]*return/);
+  assert.match(app, /kind: "native-back"/);
+  assert.match(app, /"native-back" =>[\s\S]*close_navigation_back/);
+  assert.match(app, /fn pop_route_stop[\s\S]*?\n\}\n\nfn handle_navigation_back/);
+  assert.doesNotMatch(app.match(/fn pop_route_stop[\s\S]*?\n\}/)?.[0] || '', /push_browser_history/);
   assert.match(map, /homeCameraRestoreUntil = Date\.now\(\) \+ 900/);
   assert.match(map, /Date\.now\(\) > homeCameraRestoreUntil[\s\S]*recenter\(true\)/);
   assert.match(map, /function sheetLayoutRect[\s\S]*DOMMatrixReadOnly[\s\S]*rect\.top - matrix\.m42/);
