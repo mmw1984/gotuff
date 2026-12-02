@@ -409,8 +409,27 @@
     }
     restoreBack();
   };
+  const commitNativeBack = () => {
+    if (backPanel?.classList?.contains("search-screen")) {
+      if (backDim) backDim.style.opacity = "0";
+      backTimer = setTimeout(clearBack, 210);
+      return;
+    }
+    // A committed predictive gesture on a route/journey page is handed to
+    // the real exit animation. Do not spring it back toward zero first: if
+    // Rust steps through a selected stop instead, pop_route_stop emits
+    // hk-back-stepped and restores the panel explicitly.
+    if (
+      backPanel?.classList?.contains("route-detail") ||
+      backPanel?.classList?.contains("journey-screen")
+    ) {
+      return;
+    }
+    commitBack();
+  };
   window.addEventListener("hk-back-cancel", restoreBack);
-  window.addEventListener("hk-back", commitBack);
+  window.addEventListener("hk-back-stepped", restoreBack);
+  window.addEventListener("hk-back", commitNativeBack);
   window.addEventListener("popstate", commitBack);
 
   function kickRepaint() {

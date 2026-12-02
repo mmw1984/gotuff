@@ -3153,7 +3153,8 @@ fn pop_route_stop(
     // The route sheet stays mounted, so a pull-dismiss or back-slide may have
     // left it parked off-screen — bring it back.
     document::eval(
-        r#"document.querySelectorAll('[data-dismissed]').forEach((el) => el.removeAttribute('data-dismissed'));"#,
+        r#"document.querySelectorAll('[data-dismissed]').forEach((el) => el.removeAttribute('data-dismissed'));
+window.dispatchEvent(new CustomEvent('hk-back-stepped'));"#,
     );
     true
 }

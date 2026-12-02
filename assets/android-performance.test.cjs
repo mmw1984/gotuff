@@ -119,4 +119,7 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(mainActivity, /override val handleBackNavigation: Boolean\s*get\(\) = false/);
   assert.doesNotMatch(mainActivity, /handleBackNavigation[\s\S]{0,120}handlesBack != true/);
   assert.match(app, /kind: "native-back"/);
+  assert.match(map, /hk-back-stepped/);
+  assert.match(map, /commitNativeBack[\s\S]*route-detail[\s\S]*journey-screen[\s\S]*return/);
+  assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
 });
