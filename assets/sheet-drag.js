@@ -211,6 +211,17 @@
         f.sheet && f.sheet.isConnected
             ? f.sheet
             : document.querySelector(".nearby-sheet");
+    // The sheet element is as tall as its whole scrollable list, often several
+    // thousand pixels. Only its visible part has to leave the shell; using the
+    // full height keeps the return off-screen for almost the whole animation
+    // and makes the sheet pop in at the last frame.
+    const sheetExitDistance = (sheet) => {
+        const rect = sheet.getBoundingClientRect();
+        const shellRect = root.getBoundingClientRect();
+        const bottom = rect.bottom ?? rect.top + rect.height;
+        const visible = Math.min(bottom, shellRect.bottom) - Math.max(rect.top, shellRect.top);
+        return Math.max(0, visible) + 32;
+    };
     // The mode pills sit on the sheet's top edge — they belong to it, so
     // every park/slide moves them as one piece.
     const liveParts = (f) => {
@@ -277,8 +288,7 @@
                 const sheet = liveSheet(rec);
                 if (sheet) {
                     if (!rec.offset) {
-                        rec.offset =
-                            sheet.getBoundingClientRect().height + 32;
+                        rec.offset = sheetExitDistance(sheet);
                     }
                     moveParts(rec, rec.offset);
                 }
@@ -345,7 +355,7 @@
         const sheet = src.closest(".nearby-sheet");
         if (!sheet) return; // non-sheet morph sources: page morph alone
         const rec = window.__hkMorphPending;
-        const distance = sheet.getBoundingClientRect().height + 32;
+        const distance = sheetExitDistance(sheet);
         const f = { sheet, dead: false, offset: 0 };
         window.__hkMorphFlip = f;
         const t0 = performance.now();
