@@ -1158,11 +1158,11 @@ pub fn App() -> Element {
         // scrolling expands ETA coverage but never inserts new route cards
         // mid-scroll. Only the 30s tick re-evaluates service windows.
         let stop_limit = api::nearby::NEARBY_STOP_LIMIT;
-        if let Some(previous) = nearby_refresh_task.peek().as_ref() {
-            previous.cancel();
-        }
         if !home_visible {
             return;
+        }
+        if let Some(previous) = nearby_refresh_task.peek().as_ref() {
+            previous.cancel();
         }
         let mut nearby_rows = nearby_rows;
         let mut nearby_live = nearby_live;
@@ -1184,6 +1184,14 @@ pub fn App() -> Element {
         nearby_refresh_task.set(Some(spawn(async move {
             let mut batches = batches;
             loop {
+                if *screen.peek() != Screen::Home || !*APP_FOREGROUND.peek() {
+                    // Hidden pages still let the in-flight first batch finish,
+                    // but must not keep polling the network underneath Search
+                    // or Route. Cancellation here would lose every partial
+                    // operator batch before the one-commit publish.
+                    Delay::new(Duration::from_millis(500)).await;
+                    continue;
+                }
                 // Re-evaluate schedule windows + static ETAs each tick so
                 // routes appear/disappear as their service windows move.
                 let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
@@ -2920,6 +2928,13 @@ fn is_home_family(screen: &Screen) -> bool {
 /// ETA state instead of remounting Home after the return animation has already
 /// finished; the exit path still clears the keep-alive shortly after landing.
 fn keep_home_under(previous: Option<Screen>, next: &Screen) {
+    if matches!(previous, Some(Screen::Search(_))) && !is_home_family(next) {
+        // Search is itself kept alive under the pushed page. Keeping Home
+        // mounted below that stack leaves its floating controls visible but
+        // inert during a Search-origin route transition.
+        *MORPH_HOME_UNDER.write() = false;
+        return;
+    }
     if previous.as_ref().is_some_and(is_home_family) && !is_home_family(next) {
         *MORPH_HOME_UNDER.write() = true;
     }
@@ -4248,6 +4263,21 @@ fn SearchScreen(
                                     let destination = route.destination.clone();
                                     let code = route.code.clone();
                                     let light_rail = route.light_rail;
+                                    let rail_label = if light_rail {
+                                        route.code.clone()
+                                    } else {
+                                        rail_data::mtr_line(&route.code)
+                                            .map(|line| i18n::display_name(lang, line.name_zh, line.name_en))
+                                            .unwrap_or_else(|| Cow::Borrowed(route.code.as_str()))
+                                            .into_owned()
+                                    };
+                                    let rail_number_class = if light_rail {
+                                        "result-number"
+                                    } else if rail_label.chars().count() > 8 {
+                                        "result-number rail long"
+                                    } else {
+                                        "result-number rail"
+                                    };
                                     let route_colour = if light_rail { "#CDA410" } else { mtr::line_colour(&route.code) };
                                     rsx! {
                                         button {
@@ -4261,11 +4291,7 @@ fn SearchScreen(
                                                 record_route_view(viewed.clone());
                                                 on_rail_open.call((code.clone(), light_rail));
                                             },
-                                            span { class: if route.light_rail { "result-number" } else { "result-number rail" },
-                                                if route.light_rail { "{route.code}" } else {
-                                                    "{rail_data::mtr_line(&route.code).map(|line| i18n::display_name(lang, line.name_zh, line.name_en)).unwrap_or_else(|| Cow::Borrowed(route.code.as_str()))}"
-                                                }
-                                            }
+                                            span { class: "{rail_number_class}", "{rail_label}" }
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",

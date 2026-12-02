@@ -7146,6 +7146,10 @@ html[data-route-design="unified"] .result-number.rail {
   letter-spacing: -0.025em;
 }
 
+html[data-route-design="unified"] .result-number.rail.long {
+  font-size: 21px;
+}
+
 html[data-route-design="unified"] .result-detail {
   gap: 4px;
 }
