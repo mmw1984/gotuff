@@ -7101,8 +7101,20 @@ html[data-route-design="unified"] .search-show-more {
 html[data-route-design="unified"] .route-map-label {
   border-color: color-mix(in srgb, var(--route-color, #66787a) 20%, rgba(255, 255, 255, 0.68));
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.9);
+  background:
+    linear-gradient(105deg, color-mix(in srgb, var(--route-color, #66787a) 12%, white), rgba(255, 255, 255, 0) 58%),
+    rgba(255, 255, 255, 0.91);
   box-shadow: var(--route-card-shadow-lifted);
+}
+
+html[data-route-design="unified"] .route-swap-row {
+  gap: 4px;
+  padding: 4px 0 0;
+}
+
+html[data-route-design="unified"] .timeline-toggle {
+  min-height: 44px;
+  padding: 4px 0;
 }
 
 html[data-route-design="unified"] .route-wordmark,
