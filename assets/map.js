@@ -30,6 +30,7 @@
   // after Home has already landed.
   let homeCameraBeforeRoute = null;
   let homeCameraRestoreUntil = 0;
+  let homeCameraPaddingTicket = 0;
   // A fresh fix that beat the map load: consumed by the load handler, which
   // jumps the camera onto it before the splash lifts.
   let pendingLaunchFix = null;
@@ -161,12 +162,16 @@
 
   function captureHomeCamera() {
     if (!loaded) return;
+    homeCameraPaddingTicket += 1;
     homeCameraBeforeRoute = {
       center: map.getCenter(),
       zoom: map.getZoom(),
       pitch: map.getPitch(),
       bearing: map.getBearing(),
       padding: map.getPadding ? map.getPadding() : { top: 0, bottom: 0, left: 0, right: 0 },
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      wide: window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches,
     };
   }
 
@@ -176,19 +181,49 @@
     homeCameraBeforeRoute = null;
     homeCameraRestoreUntil = Date.now() + 900;
     userCameraGesture = false;
+    const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+    const layoutChanged =
+      camera.viewportWidth !== window.innerWidth ||
+      camera.viewportHeight !== window.innerHeight ||
+      camera.wide !== wide;
+    // While Home is sliding back in, its sheet still carries the temporary
+    // translateY, so measuring it here would produce the same wrong padding
+    // as restoring stale wide-layout insets after a resize. Keep the exact
+    // snapshot when the layout is unchanged; otherwise start neutral and
+    // re-measure once the sheet transform has cleared.
+    const padding = layoutChanged
+      ? { top: 0, bottom: 0, left: 0, right: 0 }
+      : camera.padding;
     map.easeTo({
       center: camera.center,
       zoom: camera.zoom,
       pitch: camera.pitch,
       bearing: camera.bearing,
-      padding: camera.padding,
+      padding,
       duration: 340,
       essential: true,
     });
+    if (layoutChanged) {
+      const ticket = ++homeCameraPaddingTicket;
+      const refreshPadding = (attempt = 0) => {
+        if (ticket !== homeCameraPaddingTicket) return;
+        const sheet = document.querySelector(".nearby-sheet");
+        if (sheet?.style.transform && attempt < 10) {
+          window.setTimeout(() => refreshPadding(attempt + 1), 80);
+          return;
+        }
+        const current = homePadding().padding;
+        if (current) {
+          map.easeTo({ padding: current, duration: 120, essential: true });
+        }
+      };
+      window.setTimeout(() => refreshPadding(), 300);
+    }
     return true;
   }
 
   function clearHomeCamera() {
+    homeCameraPaddingTicket += 1;
     homeCameraBeforeRoute = null;
   }
 

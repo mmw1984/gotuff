@@ -59,6 +59,7 @@ test('home route returns restore the pre-route camera during the exit', () => {
   assert.match(map, /let homeCameraBeforeRoute = null;/);
   assert.match(map, /function captureHomeCamera\(\) \{[\s\S]*center: map\.getCenter\(\)[\s\S]*padding: map\.getPadding/);
   assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*duration: 340/);
+  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*layoutChanged[\s\S]*padding,[\s\S]*refreshPadding/);
   assert.match(sheet, /src\.closest\("\.nearby-sheet"\)[\s\S]*window\.hkMap\?\.captureHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.restoreHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
