@@ -1174,11 +1174,6 @@ html:not([data-search-anim="b"]) .search-screen.search-fresh .search-morph-pill-
   animation-play-state: var(--search-open-play-state, running);
 }
 
-html:not([data-search-anim="b"]) .search-screen.search-fresh .route-keypad {
-  animation: search-content-open 480ms ease-out both;
-  animation-play-state: var(--search-open-play-state, running);
-}
-
 .search-screen.search-fresh .search-morph-pill-anchor {
   animation: search-label-expand 480ms var(--search-morph-curve) both;
   animation-play-state: var(--search-open-play-state, running);
@@ -1196,10 +1191,6 @@ html:not([data-search-anim="b"]) .search-screen.search-fresh .route-keypad {
 
 html:not([data-search-anim="b"]) .search-screen.search-closing .search-morph-pill-mask::before {
   animation: search-pill-fill-close 460ms var(--search-morph-curve) both;
-}
-
-html:not([data-search-anim="b"]) .search-screen.search-closing .route-keypad {
-  animation: search-content-close 460ms ease-out both;
 }
 
 .search-screen.search-closing .search-morph-pill-anchor {
@@ -1261,13 +1252,18 @@ html:not([data-search-anim="b"]) .search-screen.search-closing .route-keypad {
 }
 
 @keyframes search-content-open {
-  0%, 25% { opacity: 0; }
+  /* Keep the results/keypad hidden until the morphing white surface is
+     nearly full-size; otherwise the translucent page floats over the map
+     outside the pill shape. */
+  0%, 60% { opacity: 0; }
   100% { opacity: 1; }
 }
 
 @keyframes search-content-close {
+  /* Reverse handoff: content leaves before the surface has shrunk enough
+     to expose the map underneath it. */
   0% { opacity: 1; }
-  40%, 100% { opacity: 0; }
+  15%, 100% { opacity: 0; }
 }
 
 .search-prewarm,

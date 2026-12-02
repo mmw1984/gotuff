@@ -35,6 +35,9 @@ test('search pill geometry uses stationary boxes with synchronized masks', () =>
   assert.match(rule(`html:not([data-search-anim="b"]) ${closing} .search-morph-pill-mask::before`), /animation: search-pill-fill-close /);
   assert.match(rule(`${fresh} .search-morph-clip`), /search-content-open /);
   assert.match(rule(`${closing} .search-morph-clip`), /search-content-close /);
+  assert.match(css, /@keyframes search-content-open \{\s*\/\*[\s\S]*?0%, 60% \{ opacity: 0; \}/);
+  assert.match(css, /@keyframes search-content-close \{\s*\/\*[\s\S]*?15%, 100% \{ opacity: 0; \}/);
+  assert.doesNotMatch(css, /html:not\(\[data-search-anim="b"\]\) \.search-screen\.search-(?:fresh|closing) \.route-keypad \{\s*animation: search-content-/);
   for (const [state, phase] of [[fresh, 'open'], [closing, 'close']]) {
     const clip = rule(`html[data-search-anim="b"] ${state} .search-keypad-clip`);
     assert.match(clip, new RegExp(`animation: search-b-bubble-${phase} `));
