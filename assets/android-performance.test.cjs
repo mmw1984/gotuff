@@ -113,3 +113,10 @@ test('road geometry refits wide route cameras after replacing stop-only bounds',
   assert.match(app, /map::set_route\(&coordinates, &colour, false\);\s*map::fit_route_wide\(&coordinates\);/);
   assert.match(app, /map::set_route\(&estimate, &colour, false\);\s*map::fit_route_wide\(&estimate\);/);
 });
+
+test('android key back is owned by the app back handler instead of wry history navigation', () => {
+  const mainActivity = readFileSync(`${__dirname}/../android/MainActivity.kt`, 'utf8');
+  assert.match(mainActivity, /override val handleBackNavigation: Boolean\s*get\(\) = false/);
+  assert.doesNotMatch(mainActivity, /handleBackNavigation[\s\S]{0,120}handlesBack != true/);
+  assert.match(app, /kind: "native-back"/);
+});
