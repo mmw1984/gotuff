@@ -244,8 +244,7 @@ translations! {
     BackToRoute => "回到路線", "Back to route";
     EndNavigation => "結束導航", "End navigation";
     MinutesUnit => "分鐘", "min";
-    SearchPromptPrefix => "想", "Where to,";
-    SearchPromptSuffix => "？", "?";
+    SearchPromptPrefix => "想", "Find ";
     NoDepartures => "暫時未有班次", "No departures";
     ScheduledDeparture => "預定班次", "Scheduled";
     TramScheduled => "預定", "Sched.";
@@ -312,7 +311,7 @@ localized_formats! {
     pub fn walk_minutes(minutes: f64) => "步行 {:.0} 分鐘", "{:.0} min walk";
     pub fn walk_map_distance(metres: f64) => "{:.0} 米 · 行人路線圖", "{:.0} m · walking map";
     pub fn in_minutes(minutes: f64) => "{:.0} 分鐘後", "in {:.0} min";
-    pub fn ride_summary(stops: usize, minutes: f64) => "{} 個站 · 車程約 {:.0} 分鐘", "{} stops · about {:.0} min ride";
+    fn ride_summary_plural(stops: usize, minutes: f64) => "{} 個站 · 車程約 {:.0} 分鐘", "{} stops · about {:.0} min ride";
     pub fn departures_label(list: &str) => "班次：{}", "Departures: {}";
     pub fn step_progress(index: usize, total: usize) => "步驟 {} · 共 {} 步", "Step {} of {}";
     pub fn then_step(next: &str) => "然後 {}", "Then {}";
@@ -333,6 +332,14 @@ localized_formats! {
     pub fn favourite_mtr_title(name: &str) => "港鐵 · {}", "MTR · {}";
     pub fn favourite_lrt_title(name: &str) => "輕鐵 · {}", "Light Rail · {}";
     pub fn favourite_tram_title(name: &str) => "電車 · {}", "Tram · {}";
+}
+
+pub fn ride_summary(lang: Lang, stops: usize, minutes: f64) -> String {
+    if lang == Lang::En && stops == 1 {
+        format!("1 stop · about {minutes:.0} min ride")
+    } else {
+        ride_summary_plural(lang, stops, minutes)
+    }
 }
 
 pub fn favourite_stop_count(lang: Lang, count: usize) -> String {
@@ -487,11 +494,11 @@ fn title_case(name: &str) -> String {
         .join(" ")
 }
 
-/// The animated search prompt's flipping word pair ("想去邊度/搭咩車？").
+/// The animated search prompt's flipping word pair, punctuation included.
 pub fn search_words(lang: Lang) -> [&'static str; 2] {
     match lang {
-        Lang::ZhHk => ["去邊度", "搭咩車"],
-        Lang::En => ["Where to", "Which bus"],
+        Lang::ZhHk => ["去邊度？", "搭咩車？"],
+        Lang::En => ["a route?", "a place?"],
     }
 }
 
