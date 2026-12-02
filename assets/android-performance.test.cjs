@@ -122,4 +122,5 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(map, /hk-back-stepped/);
   assert.match(map, /commitNativeBack[\s\S]*route-detail[\s\S]*journey-screen[\s\S]*return/);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
+  assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);
 });

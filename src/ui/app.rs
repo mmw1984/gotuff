@@ -1291,6 +1291,9 @@ pub fn App() -> Element {
                 window.addEventListener("hk-unpinned", () => {
                     dioxus.send({ id: "", kind: "unpinned" });
                 });
+                window.addEventListener("hk-back-stepped", () => {
+                    window.__hkNativeBackPending = false;
+                });
                 window.addEventListener("hk-back", () => {
                     const photoViewer = document.querySelector(".amenity-photo-viewer");
                     if (photoViewer) {
