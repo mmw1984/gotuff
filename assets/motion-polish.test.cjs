@@ -62,6 +62,8 @@ test('home route returns restore the pre-route camera during the exit', () => {
   assert.match(sheet, /src\.closest\("\.nearby-sheet"\)[\s\S]*window\.hkMap\?\.captureHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.restoreHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
+  assert.match(map, /homeCameraRestoreUntil = Date\.now\(\) \+ 900/);
+  assert.match(map, /Date\.now\(\) > homeCameraRestoreUntil[\s\S]*recenter\(true\)/);
 });
 
 test('search route entries morph from their result row with search visible underneath', () => {

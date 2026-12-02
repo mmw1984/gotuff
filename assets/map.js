@@ -29,6 +29,7 @@
   // makes the map participate in the return motion instead of drifting only
   // after Home has already landed.
   let homeCameraBeforeRoute = null;
+  let homeCameraRestoreUntil = 0;
   // A fresh fix that beat the map load: consumed by the load handler, which
   // jumps the camera onto it before the splash lifts.
   let pendingLaunchFix = null;
@@ -173,6 +174,7 @@
     if (!loaded || !homeCameraBeforeRoute) return false;
     const camera = homeCameraBeforeRoute;
     homeCameraBeforeRoute = null;
+    homeCameraRestoreUntil = Date.now() + 900;
     userCameraGesture = false;
     map.easeTo({
       center: camera.center,
@@ -401,7 +403,12 @@
     if (home && !wasHome && loaded) {
       requestAnimationFrame(() => {
         map.resize();
-        window.hkMap.recenter(true);
+        // A Home→Route round trip already restores the exact pre-route
+        // camera. The legacy remount recenter fires in the same window and
+        // otherwise overwrites the pan/zoom the rider had left Home with.
+        if (Date.now() > homeCameraRestoreUntil) {
+          window.hkMap.recenter(true);
+        }
       });
     }
     // WebView compositor can keep stale texture tiles across page
