@@ -53,6 +53,8 @@ test('home route exits reverse the sheet swap instead of clip-morphing', () => {
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
   const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
+  assert.match(sheetDrag, /function|const currentSheetOffset/);
+  assert.match(sheetDrag, /const from = currentSheetOffset\(f\);/);
   assert.doesNotMatch(sheetDrag, /rec\.holding = false;\s*requestAnimationFrame\(\(\) => window\.__hkMorphFlipCancel\(\)\);/);
 });
 

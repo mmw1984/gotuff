@@ -252,6 +252,16 @@
             el.style.transform = `translateY(${off}px)`;
         }
     };
+    // rAF coalescing can advance f.offset several frames past the transform
+    // that actually painted. Reversing from that logical value makes the
+    // sheet jump farther down before it returns, so read the painted inline
+    // transform when it exists and treat it as the truth.
+    const currentSheetOffset = (f) => {
+        const sheet = liveSheet(f);
+        const match = sheet?.style.transform.match(/translateY\((-?[\d.]+)px\)/);
+        const painted = match ? Number.parseFloat(match[1]) : NaN;
+        return Number.isFinite(painted) ? painted : f.offset || 0;
+    };
     // Map chrome that is not anchored to the sheet fades instead of popping
     // away when the temporary keep-alive Home overlay unmounts.
     const fadeParts = (f, opacity) => {
@@ -284,12 +294,14 @@
                 f || (window.__hkMorphFlip = { sheet: null, offset: 0 });
             rec.holding = true;
             const alreadyParked = liveSheet(rec);
-            if (alreadyParked && rec.offset > 0) {
+            const parkedOffset = currentSheetOffset(rec);
+            if (alreadyParked && parkedOffset > 0) {
                 // Home now stays mounted under a direct Home→Route drill-in, so
                 // there is no remount to wait for. Release in the same beat as
                 // Back instead of spending two rAF ticks (often 100ms+ in a
                 // WebView) parked off-screen while the route is already leaving.
-                moveParts(rec, rec.offset);
+                moveParts(rec, parkedOffset);
+                rec.offset = parkedOffset;
                 rec.holding = false;
                 window.__hkMorphFlipCancel();
                 return;
@@ -325,7 +337,7 @@
             return;
         }
         if (!f) return;
-        const from = f.offset || 0;
+        const from = currentSheetOffset(f);
         if (from <= 0) {
             window.__hkMorphFlip = null;
             f.dead = true;
