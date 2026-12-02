@@ -2965,6 +2965,13 @@ fn promote_morph(depth: usize) {
     window.__hkMorphPending = null;
     if (m && Date.now() - m.when < 800) {{
         (window.__hkMorphStack = window.__hkMorphStack || {{}})[{depth}] = m;
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {{
+            // No morph-open animation means no animationend event to clear
+            // the gate. Leave it latched and Search would stay visible under
+            // Route for the whole drill-in; close it immediately instead.
+            document.documentElement.dataset.morphDone = m.target || "";
+            document.documentElement.dataset.morphActive = "";
+        }}
     }} else {{
         // A push the last tap didn't anchor: clear any stale morph target so
         // the new page plays its own entry animation, not a replayed morph.
