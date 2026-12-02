@@ -53,6 +53,14 @@ test('home route exits reverse the sheet swap instead of clip-morphing', () => {
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
 });
 
+test('search route entries morph from their result row with search visible underneath', () => {
+  const js = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(js, /document\.documentElement\.dataset\.morphKey = key \|\| "";/);
+  assert.match(css, /html\[data-morph-active="route"\]\[data-morph-key\^="search-"\] \.route-detail,[\s\S]*animation: morph-open/);
+  assert.match(css, /html\[data-morph-active="route"\]:not\(\[data-morph-key\^="search-"\]\) \.route-detail \{\s*animation: screen-push-in/);
+  assert.match(css, /html\[data-morph-active="route"\]\[data-morph-key\^="search-"\] \.search-screen\.search-under \{\s*visibility: visible;/);
+});
+
 test('unified route design is persisted and switchable', () => {
   const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'utf8');
   assert.match(preferences, /pub unified_route_design: bool,/);

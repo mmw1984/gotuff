@@ -147,6 +147,7 @@
         // cleared instead by promote_morph on an unanchored push and by the
         // back-flip cleanup.
         document.documentElement.dataset.morphActive = target || "";
+        document.documentElement.dataset.morphKey = key || "";
     };
     // When an open morph lands, lock the page's animations: morphActive
     // lingering (or a remount/recompute) must not replay morph-open or let
@@ -282,6 +283,17 @@
             const rec =
                 f || (window.__hkMorphFlip = { sheet: null, offset: 0 });
             rec.holding = true;
+            const alreadyParked = liveSheet(rec);
+            if (alreadyParked && rec.offset > 0) {
+                // Home now stays mounted under a direct Home→Route drill-in, so
+                // there is no remount to wait for. Release in the same beat as
+                // Back instead of spending two rAF ticks (often 100ms+ in a
+                // WebView) parked off-screen while the route is already leaving.
+                moveParts(rec, rec.offset);
+                rec.holding = false;
+                requestAnimationFrame(() => window.__hkMorphFlipCancel());
+                return;
+            }
             const t0 = performance.now();
             let parkedFrame = false;
             const park = (now) => {

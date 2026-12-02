@@ -5987,6 +5987,7 @@ button.favourite-card:active {
    shrinks the page into the rect the element occupies in the revealed
    layer. Targets: route list rows, journey option cards, station pins, the
    pick bar and the walk-nav start button. */
+html[data-morph-active="route"][data-morph-key^="search-"] .route-detail,
 html[data-morph-active="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
 html[data-morph-active="detail"] .journey-screen.detail-screen,
 html[data-morph-active="picker"] .destination-picker,
@@ -5999,8 +6000,16 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
 /* Route open mirrors its exit: the home sheet slides down out (driven by
    sheet-drag.js) while the detail pushes up from the bottom — same motion
    pair as the dismiss, reversed. No clip morph on this target. */
-html[data-morph-active="route"] .route-detail {
+html[data-morph-active="route"]:not([data-morph-key^="search-"]) .route-detail {
   animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Search rows are real morph anchors: while Route grows out of a result,
+   keep the already-mounted Search list visible around the expanding clip.
+   Once morph-active clears the normal .search-under rule hides it again
+   beneath the now opaque route page. */
+html[data-morph-active="route"][data-morph-key^="search-"] .search-screen.search-under {
+  visibility: visible;
 }
 
 /* The floating header beside a morphing journey screen just fades — a
