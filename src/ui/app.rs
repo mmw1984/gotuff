@@ -3202,6 +3202,13 @@ if (m) delete window.__hkMorphStack[{leaving_depth}];
 // releases the slide-up. Holds for every home landing (route, station,
 // journey and friends), with or without a parked record.
 window.__hkMorphFlipCancel && window.__hkMorphFlipCancel({home_landing} ? "hold" : undefined);
+if ("{morph_target}" === "route") {{
+    if ({home_landing}) {{
+        window.hkMap?.restoreHomeCamera?.();
+    }} else {{
+        window.hkMap?.clearHomeCamera?.();
+    }}
+}}
 if ({morph_close} && m && m.target === "{morph_target}") {{
     const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
     const rect = src ? src.getBoundingClientRect() : m;

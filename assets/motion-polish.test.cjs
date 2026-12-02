@@ -53,6 +53,17 @@ test('home route exits reverse the sheet swap instead of clip-morphing', () => {
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
 });
 
+test('home route returns restore the pre-route camera during the exit', () => {
+  const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(map, /let homeCameraBeforeRoute = null;/);
+  assert.match(map, /function captureHomeCamera\(\) \{[\s\S]*center: map\.getCenter\(\)[\s\S]*padding: map\.getPadding/);
+  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*duration: 340/);
+  assert.match(sheet, /src\.closest\("\.nearby-sheet"\)[\s\S]*window\.hkMap\?\.captureHomeCamera\?/);
+  assert.match(app, /window\.hkMap\?\.restoreHomeCamera\?/);
+  assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
+});
+
 test('search route entries morph from their result row with search visible underneath', () => {
   const js = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(js, /document\.documentElement\.dataset\.morphKey = key \|\| "";/);

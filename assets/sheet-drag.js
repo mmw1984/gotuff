@@ -439,6 +439,9 @@
                 target,
             );
             if (target === "route") {
+                if (src.closest(".nearby-sheet")) {
+                    window.hkMap?.captureHomeCamera?.();
+                }
                 // Do not start the home sheet's exit in the click-capture
                 // phase: Dioxus still has to mount the route page, so the
                 // sheet finishes first and exposes a bare-map flash. Arm it

@@ -24,6 +24,11 @@
   let pendingFit = null;
   let pendingFocus = null;
   let focusGuardUntil = 0;
+  // Camera the user left behind when a Home row drilled into Route. Route
+  // fits replace it temporarily; restoring this exact state at Back start
+  // makes the map participate in the return motion instead of drifting only
+  // after Home has already landed.
+  let homeCameraBeforeRoute = null;
   // A fresh fix that beat the map load: consumed by the load handler, which
   // jumps the camera onto it before the splash lifts.
   let pendingLaunchFix = null;
@@ -151,6 +156,38 @@
     // route zoomed in/off-screen. Starting a new easeTo/fitBounds already
     // interrupts any older camera move that truly conflicts with it.
     map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  }
+
+  function captureHomeCamera() {
+    if (!loaded) return;
+    homeCameraBeforeRoute = {
+      center: map.getCenter(),
+      zoom: map.getZoom(),
+      pitch: map.getPitch(),
+      bearing: map.getBearing(),
+      padding: map.getPadding ? map.getPadding() : { top: 0, bottom: 0, left: 0, right: 0 },
+    };
+  }
+
+  function restoreHomeCamera() {
+    if (!loaded || !homeCameraBeforeRoute) return false;
+    const camera = homeCameraBeforeRoute;
+    homeCameraBeforeRoute = null;
+    userCameraGesture = false;
+    map.easeTo({
+      center: camera.center,
+      zoom: camera.zoom,
+      pitch: camera.pitch,
+      bearing: camera.bearing,
+      padding: camera.padding,
+      duration: 340,
+      essential: true,
+    });
+    return true;
+  }
+
+  function clearHomeCamera() {
+    homeCameraBeforeRoute = null;
   }
 
   function homePadding() {
@@ -2567,6 +2604,15 @@
     },
     reportCenter() {
       if (!map?.isMoving()) emitMapCenter();
+    },
+    captureHomeCamera() {
+      captureHomeCamera();
+    },
+    restoreHomeCamera() {
+      return restoreHomeCamera();
+    },
+    clearHomeCamera() {
+      clearHomeCamera();
     },
     recenter(keepZoom = false) {
       if (loaded) {
