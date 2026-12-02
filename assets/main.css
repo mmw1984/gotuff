@@ -462,19 +462,15 @@ button:disabled {
 
 .search-word {
   position: relative;
-  display: inline-block;
+  display: inline-grid;
   height: 1.55em;
   line-height: 1.55;
+  padding-right: 2px;
   perspective: 500px;
 }
 
-.search-word-sizer {
-  visibility: hidden;
-}
-
 .search-word-layer {
-  position: absolute;
-  inset: 0;
+  grid-area: 1 / 1;
   display: block;
   overflow: visible;
   transform-style: preserve-3d;
@@ -1035,6 +1031,17 @@ button:disabled {
 .home-overlay.morph-under * {
   animation: none !important;
   transition: none !important;
+}
+
+/* While a route exit is rebuilding Home underneath, the remounted sheet can
+   appear before sheet-drag.js parks it. Keep those parts hidden for their
+   first paint; the rAF driver marks them visible in the same frame it applies
+   the off-screen transform. */
+.home-overlay.home-returning .nearby-sheet,
+.home-overlay.home-returning .mode-chips,
+.home-overlay.home-returning .home-actions,
+.home-overlay.home-returning .home-bottom-glass {
+  visibility: hidden;
 }
 
 /* The hidden parent's header must also sit below the covering sheet
@@ -1839,6 +1846,8 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .search-header {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -1846,7 +1855,18 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   height: 120px;
   min-height: 120px;
   padding: max(env(safe-area-inset-top, 0px), var(--sat, 0px)) 24px 0 20px;
-  border-bottom: 1px solid #e0e0e0;
+  border-bottom: 0;
+}
+
+.search-header::after {
+  position: absolute;
+  right: 0;
+  bottom: -24px;
+  left: 0;
+  height: 24px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0));
+  content: "";
+  pointer-events: none;
 }
 
 .back-button {
@@ -1974,6 +1994,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   gap: 20px;
   border-bottom: 0;
   border-radius: 0;
+  background: var(--result-bg);
   color: #fff;
   text-align: left;
   box-shadow:
@@ -2278,11 +2299,35 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .route-keypad button {
-  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    transform 190ms cubic-bezier(0.2, 1.35, 0.32, 1),
+    border-radius 130ms ease-out,
+    background-color 130ms ease-out,
+    color 130ms ease-out;
 }
 
 .route-keypad button:active {
-  transform: scale(0.96);
+  animation: keypad-key-hit 220ms cubic-bezier(0.2, 1.25, 0.32, 1) both;
+}
+
+@keyframes keypad-key-hit {
+  0% {
+    border-radius: 8px;
+    background: rgba(28, 41, 43, 0);
+    transform: scale(1);
+  }
+
+  38% {
+    border-radius: 16px;
+    background: rgba(28, 41, 43, 0.1);
+    transform: scale(0.86);
+  }
+
+  100% {
+    border-radius: 16px;
+    background: rgba(28, 41, 43, 0.04);
+    transform: scale(1);
+  }
 }
 
 .keypad-special .asset-mask-icon {
@@ -6986,6 +7031,13 @@ html[data-route-design="unified"] .nearby-list > .nearby-row:first-child {
   box-shadow: 0 3px 14px rgba(18, 32, 34, 0.07);
 }
 
+html[data-route-design="unified"] .nearby-row.joint {
+  border-color: rgba(0, 83, 185, 0.13);
+  background:
+    linear-gradient(90deg, rgba(0, 83, 185, 0.09), rgba(238, 23, 31, 0.07) 48%, rgba(255, 255, 255, 0) 68%),
+    rgba(255, 255, 255, 0.94);
+}
+
 html[data-route-design="unified"] .nearby-row::after {
   display: none;
 }
@@ -7025,8 +7077,8 @@ html[data-route-design="unified"] .nearby-eta strong {
   font-size: 31px;
 }
 
-/* Search: keep each operator colour, but present results as the same
-   squircle card object used by the route detail direction card. */
+/* Search: use the same white route-accented cards as Home; joint services
+   carry both operator colours instead of becoming a flat red or blue slab. */
 html[data-route-design="unified"] .search-results {
   padding: 8px 0 16px;
   background: #f3f6f6;
@@ -7043,12 +7095,24 @@ html[data-route-design="unified"] .route-result {
   margin: 8px 14px;
   padding: 0 18px;
   gap: 16px;
+  border: 1px solid color-mix(in srgb, var(--route-color, #778789) 13%, transparent);
   border-radius: var(--route-card-radius);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--route-color, #778789) 8%, white), rgba(255, 255, 255, 0) 58%),
+    rgba(255, 255, 255, 0.94);
   box-shadow: var(--route-card-shadow);
+  color: #1c292b;
   overflow: hidden;
   transition:
     transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
     box-shadow 150ms ease-out;
+}
+
+html[data-route-design="unified"] .route-result.joint {
+  border-color: rgba(0, 83, 185, 0.13);
+  background:
+    linear-gradient(90deg, rgba(0, 83, 185, 0.09), rgba(238, 23, 31, 0.07) 48%, rgba(255, 255, 255, 0) 68%),
+    rgba(255, 255, 255, 0.94);
 }
 
 html[data-route-design="unified"] .route-result:active {
@@ -7058,8 +7122,19 @@ html[data-route-design="unified"] .route-result:active {
 
 html[data-route-design="unified"] .result-number {
   min-width: 74px;
+  color: var(--route-color, #778789);
   font-size: 32px;
   text-align: left;
+}
+
+html[data-route-design="unified"] .result-number.joint {
+  background-image: linear-gradient(to bottom right, #0053b9 0%, #0053b9 49.5%, #ee171f 50.5%, #ee171f 100%);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: #0053b9;
+  -webkit-text-fill-color: transparent;
 }
 
 html[data-route-design="unified"] .result-number.rail {
@@ -7085,7 +7160,9 @@ html[data-route-design="unified"] .result-direction {
 }
 
 html[data-route-design="unified"] .result-region {
+  border-color: color-mix(in srgb, var(--route-color, #778789) 45%, white);
   border-radius: 6px;
+  color: #536367;
   font-weight: 700;
 }
 
@@ -7106,6 +7183,13 @@ html[data-route-design="unified"] .route-map-label {
     linear-gradient(105deg, color-mix(in srgb, var(--route-color, #66787a) 12%, white), rgba(255, 255, 255, 0) 58%),
     rgba(255, 255, 255, 0.91);
   box-shadow: var(--route-card-shadow-lifted);
+}
+
+html[data-route-design="unified"] .route-map-label.joint {
+  border-color: rgba(0, 83, 185, 0.18);
+  background:
+    linear-gradient(105deg, rgba(0, 83, 185, 0.11), rgba(238, 23, 31, 0.08) 46%, rgba(255, 255, 255, 0) 66%),
+    rgba(255, 255, 255, 0.91);
 }
 
 html[data-route-design="unified"] .route-arrival-card {

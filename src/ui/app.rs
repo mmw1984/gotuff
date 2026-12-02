@@ -2282,7 +2282,7 @@ if (window.__hkMeasurePill !== measurePill) {
                     let bus_routes_for_nearby = bus_routes();
                     rsx! {
                         div {
-                            class: if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
+                            class: if home_under && NAV_EXITING() { "home-overlay morph-under home-returning" } else if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
                             "inert": (home_under
                                 || favourites_open
                                 || settings_open
@@ -3239,10 +3239,12 @@ window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();
 document.body.classList.add("nav-return");
 setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 );
-                if matches!(
-                    final_next,
-                    Screen::Home | Screen::Favourites | Screen::Settings
-                ) {
+                if !leaving_route
+                    && matches!(
+                        final_next,
+                        Screen::Home | Screen::Favourites | Screen::Settings
+                    )
+                {
                     document::eval("window.dispatchEvent(new Event('hk-spring-back'));");
                 }
                 if (leaving_route && !matches!(final_next, Screen::Route(_)))
@@ -3319,18 +3321,13 @@ fn nearby_for_modes(
         .collect()
 }
 
-/// Drop direction pages without an ETA (neither live nor scheduled), except
-/// green-minibus rows: their static stop coverage is useful even when the feed
-/// has no prediction, so those rows remain visible with a dash.
+/// Drop direction pages without a live ETA. Timetable-derived fallbacks are
+/// not predictions, so showing them as grey times makes dead routes look
+/// available on Home.
 fn keep_eta_rows(rows: &mut Vec<api::nearby::NearbyRow>) {
     for row in rows.iter_mut() {
-        row.pages.retain(|page| {
-            page.minutes.is_some()
-                || page
-                    .kinds
-                    .iter()
-                    .any(|kind| matches!(kind, api::nearby::DepartureKind::Gmb { .. }))
-        });
+        row.pages
+            .retain(|page| page.minutes.is_some() && !page.scheduled);
     }
     rows.retain(|row| !row.pages.is_empty());
 }
@@ -3657,7 +3654,7 @@ fn NearbyRows(
                 rsx! {
                     div {
                         key: "{row_key}",
-                        class: "nearby-row",
+                        class: if row.joint_colour.is_some() { "nearby-row joint" } else { "nearby-row" },
                         style: "--route-color: {row_colour};",
                         "data-morph-src": "route",
                         "data-morph-key": "{morph_ns}-{row_key}",
@@ -3756,9 +3753,6 @@ fn NearbyRows(
                                     }
                                     div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
                                         if let Some(minutes) = page.minutes {
-                                            if page.scheduled {
-                                                span { class: "nearby-eta-source", "{text(lang, Text::ScheduledEtaLabel)}" }
-                                            }
                                             div { class: "nearby-eta-wrap",
                                                 if !page.scheduled {
                                                     span {
@@ -3840,6 +3834,13 @@ fn NearbyResultRows(
                 let row_key_for_click = row_key.clone();
                 let bus_routes_for_row = bus_routes.clone();
                 let joint = row.joint_colour.is_some();
+                let row_colour = match &rep_kind {
+                    Some(api::nearby::DepartureKind::Kmb { .. }) => "#EE171F",
+                    Some(api::nearby::DepartureKind::Mtr { line_code, .. }) => mtr::line_colour(line_code),
+                    Some(api::nearby::DepartureKind::Ctb { .. }) => "#0053B9",
+                    Some(api::nearby::DepartureKind::Gmb { .. }) => "#34C759",
+                    _ => row.colour.as_str(),
+                };
                 let (background, number, number_class, label) = match &rep_kind {
                     Some(api::nearby::DepartureKind::Kmb { .. }) => (
                         if joint {
@@ -3935,10 +3936,10 @@ fn NearbyResultRows(
                 rsx! {
                     button {
                         key: "{row_key}",
-                        class: "route-result",
+                        class: if joint { "route-result joint" } else { "route-result" },
                         "data-morph-src": "route",
                         "data-morph-key": "{morph_ns}-{row_key}",
-                        style: "background: {background};",
+                        style: "--result-bg: {background}; --route-color: {row_colour};",
                         onclick: move |_| {
                             open_nearby_row(
                                 row_for_click.clone(),
@@ -3949,7 +3950,7 @@ fn NearbyResultRows(
                                 on_navigate,
                             );
                         },
-                        span { class: "{number_class}", "{number}" }
+                        span { class: if joint { "{number_class} joint" } else { "{number_class}" }, "{number}" }
                         span { class: "result-detail",
                             strong { "{label}" }
                             span { class: "result-direction", "{direction}" }
@@ -4206,19 +4207,23 @@ fn SearchScreen(
                                             }
                                         }
                                     };
+                                    let route_colour = match route.company {
+                                        BusCompany::Kmb => "#EE171F",
+                                        BusCompany::Ctb => "#0053B9",
+                                    };
                                         rsx! {
                                             button {
                                                 key: "{key}",
-                                                class: "route-result",
+                                                class: if route.joint { "route-result joint" } else { "route-result" },
                                                 "data-morph-src": "route",
                                                 "data-morph-key": "search-{key}",
-                                                style: "background: {background};",
+                                                style: "--result-bg: {background}; --route-color: {route_colour};",
                                                 onclick: move |_| {
                                                     haptic(Haptic::Light);
                                                     record_route_view(viewed.clone());
                                                     on_open.call(selection.clone());
                                                 },
-                                            span { class: "result-number", "{route.route}" }
+                                            span { class: if route.joint { "result-number joint" } else { "result-number" }, "{route.route}" }
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
@@ -4243,13 +4248,14 @@ fn SearchScreen(
                                     let destination = route.destination.clone();
                                     let code = route.code.clone();
                                     let light_rail = route.light_rail;
+                                    let route_colour = if light_rail { "#CDA410" } else { mtr::line_colour(&route.code) };
                                     rsx! {
                                         button {
                                             key: "{key}",
                                             class: "route-result",
                                             "data-morph-src": "route",
                                             "data-morph-key": "search-{key}",
-                                            style: "background: {background};",
+                                            style: "--result-bg: {background}; --route-color: {route_colour};",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
                                                 record_route_view(viewed.clone());
@@ -4286,7 +4292,7 @@ fn SearchScreen(
                                             class: "route-result",
                                             "data-morph-src": "route",
                                             "data-morph-key": "search-tram-{key}-{direction.as_str()}",
-                                            style: "background: linear-gradient(180deg, #00693E, #005E37);",
+                                            style: "--result-bg: linear-gradient(180deg, #00693E, #005E37); --route-color: #00693E;",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
                                                 record_route_view(viewed.clone());
@@ -4629,7 +4635,7 @@ fn GmbSearchRow(
             "data-gmb-key": "{summary.region}|{summary.route_code}",
             "data-morph-src": "route",
             "data-morph-key": "search-gmb-{summary.region}-{summary.route_code}",
-            style: "background: linear-gradient(180deg, #34C759, #2EB350);",
+            style: "--result-bg: linear-gradient(180deg, #34C759, #2EB350); --route-color: #34C759;",
             onclick: move |_| {
                 haptic(Haptic::Light);
                 if let Some(choice) = selection.clone() {
@@ -6161,7 +6167,7 @@ fn RouteDetail(
             class: "route-detail",
             "data-draggable-sheet": "route",
             div {
-                class: "route-map-label",
+                class: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) { "route-map-label joint" } else { "route-map-label" },
                 style: "--route-color: {route.colour()};",
                 div { class: "route-operator-logos",
                     if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
@@ -6323,7 +6329,25 @@ fn RouteDetail(
                                                     class: "wrc-eta",
                                                     span {
                                                         class: "{eta_num_class(&eta.label, eta.live)}",
-                                                        "{eta.label}"
+                                                        {
+                                                            let label = eta.label.as_str();
+                                                            let len = label.chars().count();
+                                                            let digits = label
+                                                                .chars()
+                                                                .enumerate()
+                                                                .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
+                                                                .collect::<Vec<_>>();
+                                                            rsx! {
+                                                                for (i, ch, delay) in digits {
+                                                                    span {
+                                                                        key: "{i}-{ch}",
+                                                                        class: "eta-digit",
+                                                                        style: "animation-delay: {delay}ms;",
+                                                                        "{ch}"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                     if !eta.clock.is_empty() {
                                                         span { class: "wrc-eta-clock", "{eta.clock}" }
@@ -10113,16 +10137,12 @@ fn SearchWord(#[props(default = false)] live: bool, lang: Lang) -> Element {
     let words = i18n::search_words(lang);
     // Whole-word layers rather than per-letter absolute positioning: Latin
     // letters are not 1em wide, so character slots overlap/clip English text.
-    let sizer = if words[0].chars().count() >= words[1].chars().count() {
-        words[0]
-    } else {
-        words[1]
-    };
+    // Both layers share one grid cell, so the animated word is as wide as the
+    // wider phrase even when same-length phrases render at different widths.
     rsx! {
         span { class: "search-word",
             span { class: if active { "search-word-layer off" } else { "search-word-layer" }, "{words[0]}" }
             span { class: if active { "search-word-layer" } else { "search-word-layer off" }, "{words[1]}" }
-            span { class: "search-word-sizer", "{sizer}" }
         }
     }
 }

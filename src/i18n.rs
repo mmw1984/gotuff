@@ -179,7 +179,6 @@ translations! {
     CloudRoutingHint => "會將起點同終點傳送畀 Transitous；關閉後改用內置交通網絡", "Sends your origin and destination to Transitous; off uses the bundled transport network";
     UnifiedRouteDesignSetting => "統一路線新設計", "Unified route design";
     UnifiedRouteDesignHint => "主頁、搜尋同路線詳情使用同一套字體同埋卡片", "Uses one route typeface and card language across Home, Search and details";
-    ScheduledEtaLabel => "時間表", "Timetable";
     ThermalOptimizationSetting => "發熱時優化效能", "Optimize when hot";
     ThermalOptimizationHint => "按熱壓分級減少動畫同埋地圖更新", "Steps down motion and map updates as heat rises";
     PerformanceStatusSetting => "實機效能狀態", "Device performance status";

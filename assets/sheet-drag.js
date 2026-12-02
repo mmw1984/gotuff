@@ -247,7 +247,7 @@
     };
     const moveParts = (f, off) => {
         for (const el of liveParts(f)) {
-            el.style.visibility = "";
+            el.style.visibility = "visible";
             el.style.transform = `translateY(${off}px)`;
         }
     };
@@ -283,6 +283,7 @@
                 f || (window.__hkMorphFlip = { sheet: null, offset: 0 });
             rec.holding = true;
             const t0 = performance.now();
+            let parkedFrame = false;
             const park = (now) => {
                 if (!rec.holding) return;
                 const sheet = liveSheet(rec);
@@ -291,8 +292,18 @@
                         rec.offset = sheetExitDistance(sheet);
                     }
                     moveParts(rec, rec.offset);
+                    // Home often remounts after the back handler starts. Keep
+                    // watching until the sheet has painted one parked frame,
+                    // then release immediately — a fixed 60ms hold either
+                    // missed that remount (visible pop) or sat parked as a
+                    // dead beat under the closing page.
+                    if (parkedFrame) {
+                        window.__hkMorphFlipCancel();
+                        return;
+                    }
+                    parkedFrame = true;
                 }
-                if (now - t0 < 60) {
+                if (now - t0 < 280) {
                     requestAnimationFrame(park);
                 } else {
                     window.__hkMorphFlipCancel();
@@ -378,6 +389,7 @@
             // back instead of leaving it missing under the home page.
             setTimeout(() => {
                 if (
+                    rec &&
                     window.__hkMorphFlip === f &&
                     window.__hkMorphPending === rec
                 ) {
@@ -492,11 +504,17 @@
                 const expand = scroller.scrollTop > Math.min(120, max * 0.5);
                 const isExpanded = panel.classList.contains("timeline-expanded");
                 const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
-                const labelScroll = wide || scroller.scrollTop < 24 ? 0 : -scroller.scrollTop;
-                scroller.querySelector(".route-map-label")?.style.setProperty(
-                    "--route-label-scroll",
-                    `${labelScroll}px`,
-                );
+                const label = scroller.querySelector(".route-map-label");
+                if (label) {
+                    // Glue the floating route identity to the live sheet edge
+                    // instead of extrapolating from scrollTop: once the sheet
+                    // reaches its travel limit additional scroll is timeline
+                    // scroll, and font scaling must never reopen a gap.
+                    const panelTop = panel.getBoundingClientRect().top;
+                    label.style.bottom = "auto";
+                    label.style.top = `${Math.max(8, panelTop - label.offsetHeight - 8)}px`;
+                    label.style.transform = "";
+                }
                 window.hkMap?.syncRoutePadding?.();
                 if (expand !== isExpanded) action.click();
                 return;
@@ -626,15 +644,13 @@
             640,
         );
     };
-    root.addEventListener(
-        "click",
-        (event) => {
-            if (event.target.closest?.(".map-tool.close")) springBack();
-        },
-        true,
-    );
     window.addEventListener("hk-back", () => {
-        if (!root.querySelector(":scope > .search-screen:not(.search-under)")) springBack();
+        if (
+            !root.querySelector(":scope > .search-screen:not(.search-under)") &&
+            !root.querySelector(":scope > .route-detail")
+        ) {
+            springBack();
+        }
     });
     // Rust-driven back flips (button/Android Back) fire this once the page
     // below remounts — same reveal bounce as a pull-dismiss.
@@ -695,7 +711,7 @@
             return;
         }
         if (scroller.hasAttribute("data-dismissed")) return;
-        springBack();
+        if (!scroller.classList.contains("route-detail")) springBack();
         clearPullFx();
         scroller.setAttribute("data-dismissed", "");
         window.setTimeout(() => {
