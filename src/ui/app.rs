@@ -1218,6 +1218,14 @@ pub fn App() -> Element {
 
     use_future(move || async move {
         Delay::new(Duration::from_millis(750)).await;
+        // Settings load asynchronously. If the fixed splash timer wins that
+        // race on a first launch, Home paints for a few frames before the
+        // onboarding overlay mounts. Keep the splash up until the persisted
+        // onboarding state is known; the effect below completes the same
+        // handoff when CSS readiness arrives first.
+        while onboarded.peek().is_none() {
+            Delay::new(Duration::from_millis(50)).await;
+        }
         dismiss_splash(show_splash, splash_fading);
     });
 
@@ -1879,7 +1887,7 @@ pub fn App() -> Element {
     });
 
     use_effect(move || {
-        if main_css_ready() {
+        if main_css_ready() && onboarded().is_some() {
             dismiss_splash(show_splash, splash_fading);
         }
     });

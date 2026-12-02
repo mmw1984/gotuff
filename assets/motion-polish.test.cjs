@@ -62,6 +62,11 @@ test('element morphs stay single-motion in Safari layouts', () => {
   assert.ok(css.includes('body.morph-closing .route-detail[data-dismissed],\nbody.morph-closing .journey-screen[data-dismissed] {\n  transform: none !important;\n  transition: none !important;'));
 });
 
+test('splash stays up until the persisted onboarding state is known', () => {
+  assert.match(app, /Delay::new\(Duration::from_millis\(750\)\)\.await;[\s\S]*?while onboarded\.peek\(\)\.is_none\(\)[\s\S]*?dismiss_splash/);
+  assert.match(app, /if main_css_ready\(\) && onboarded\(\)\.is_some\(\) \{\s*dismiss_splash/);
+});
+
 test('exit unmount timers outlast their visible animations', () => {
   const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
   assert.match(onboarding, /FINISH_DELAY: Duration = Duration::from_millis\(1_200\)/);
