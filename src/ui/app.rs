@@ -2794,21 +2794,27 @@ if (window.__hkMeasurePill !== measurePill) {
                         selected_stop.set(None);
                         stop_history.set(Vec::new());
                         initial_stop.set(None);
-                        push_navigation(screen, navigation_stack, Screen::Route(route));
+                        let target = Screen::Route(route);
+                        if matches!(screen(), Screen::Route(_)) {
+                            replace_navigation(screen, navigation_stack, target);
+                        } else {
+                            push_navigation(screen, navigation_stack, target);
+                        }
                     },
                     on_rail_open: move |(code, light_rail)| {
                         selected_stop.set(None);
                         stop_history.set(Vec::new());
                         initial_stop.set(None);
-                        push_navigation(
-                            screen,
-                            navigation_stack,
-                            Screen::Route(RouteSelection::Rail {
-                                code,
-                                light_rail,
-                                direction: 1,
-                            }),
-                        );
+                        let target = Screen::Route(RouteSelection::Rail {
+                            code,
+                            light_rail,
+                            direction: 1,
+                        });
+                        if matches!(screen(), Screen::Route(_)) {
+                            replace_navigation(screen, navigation_stack, target);
+                        } else {
+                            push_navigation(screen, navigation_stack, target);
+                        }
                     },
                     on_map_pick: move |_| {
                         map_center.set(None);

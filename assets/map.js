@@ -160,6 +160,7 @@
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     let top = Math.min(48, height * 0.15);
     let bottom = 0;
+    let left = 0;
     let right = 0;
     const searchHeader = ".search-screen .search-header";
     for (const selector of [searchHeader, ".mode-chips", ".nearby-sheet"]) {
@@ -172,17 +173,32 @@
       if (selector === searchHeader) {
         top = Math.max(top, Math.min(bounds.bottom, rect.bottom) - bounds.top);
       } else if (wide) {
-        // Regular width: the chips/sheet form a trailing side column — pad
-        // the right edge so the camera centres in the remaining map area.
-        right = Math.max(right, bounds.right - Math.max(bounds.left, rect.left));
+        // Regular width panels can live on either edge (tablet: trailing,
+        // desktop navigation: leading). Pad whichever edge the measured
+        // panel actually occupies instead of assuming every wide layout is
+        // the old trailing column.
+        const rectLeft = Number.isFinite(rect.left) ? rect.left : bounds.left;
+        const rectRight = Number.isFinite(rect.right)
+          ? rect.right
+          : Number.isFinite(rect.width)
+            ? rectLeft + rect.width
+            : bounds.right;
+        if (rectRight <= bounds.left || rectLeft >= bounds.right) continue;
+        const panelCenter = (rectLeft + rectRight) / 2;
+        const mapCenter = (bounds.left + bounds.right) / 2;
+        if (panelCenter < mapCenter) {
+          left = Math.max(left, Math.min(bounds.right, rectRight) - bounds.left);
+        } else {
+          right = Math.max(right, bounds.right - Math.max(bounds.left, rectLeft));
+        }
       } else {
         bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
       }
     }
-    if (height - top - bottom < 120 || bounds.width - right < 160) {
+    if (height - top - bottom < 120 || bounds.width - left - right < 160) {
       return { padding: { top: 0, bottom: 0, left: 0, right: 0 }, retainPadding: false };
     }
-    return { padding: { top, bottom, left: 0, right }, retainPadding: false };
+    return { padding: { top, bottom, left, right }, retainPadding: false };
   }
 
   let backTarget = null;
@@ -1747,13 +1763,25 @@
     const mapRect = map.getContainer().getBoundingClientRect();
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     if (wide) {
-      // Regular width: the sheet is a trailing column — pad the right edge.
-      // Measure from the sheet's left edge to the map's right edge so the
-      // --rw-panel-inset gap (safe-area + margin) is covered too.
-      const covered =
-        rect && rect.height > 0
-          ? Math.max(0, mapRect.right - Math.max(rect.left, mapRect.left))
-          : 0;
+      // Regular width: detail panels can sit on either edge. Measure the
+      // panel's real side so desktop leading/trailing columns and foldable
+      // hinge-safe layouts all frame the unobstructed part of the map.
+      if (!rect || rect.height <= 0) {
+        return { top: 90, right: 36, bottom: 48, left: 48 };
+      }
+      const rectLeft = Number.isFinite(rect.left) ? rect.left : mapRect.left;
+      const rectRight = Number.isFinite(rect.right)
+        ? rect.right
+        : Number.isFinite(rect.width)
+          ? rectLeft + rect.width
+          : mapRect.right;
+      const panelCenter = (rectLeft + rectRight) / 2;
+      const mapCenter = (mapRect.left + mapRect.right) / 2;
+      if (panelCenter < mapCenter) {
+        const covered = Math.max(0, Math.min(rectRight, mapRect.right) - mapRect.left);
+        return { top: 90, right: 48, bottom: 48, left: Math.min(covered + 36, mapRect.width * 0.6) };
+      }
+      const covered = Math.max(0, mapRect.right - Math.max(rectLeft, mapRect.left));
       return { top: 90, right: Math.min(covered + 36, mapRect.width * 0.6), bottom: 48, left: 48 };
     }
     if (!rect || rect.height <= 0) {
