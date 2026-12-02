@@ -1769,20 +1769,36 @@
       if (!rect || rect.height <= 0) {
         return { top: 90, right: 36, bottom: 48, left: 48 };
       }
-      const rectLeft = Number.isFinite(rect.left) ? rect.left : mapRect.left;
-      const rectRight = Number.isFinite(rect.right)
-        ? rect.right
-        : Number.isFinite(rect.width)
-          ? rectLeft + rect.width
-          : mapRect.right;
-      const panelCenter = (rectLeft + rectRight) / 2;
-      const mapCenter = (mapRect.left + mapRect.right) / 2;
-      if (panelCenter < mapCenter) {
-        const covered = Math.max(0, Math.min(rectRight, mapRect.right) - mapRect.left);
-        return { top: 90, right: 48, bottom: 48, left: Math.min(covered + 36, mapRect.width * 0.6) };
-      }
-      const covered = Math.max(0, mapRect.right - Math.max(rectLeft, mapRect.left));
-      return { top: 90, right: Math.min(covered + 36, mapRect.width * 0.6), bottom: 48, left: 48 };
+      const sideInset = (panelRect) => {
+        const panelLeft = Number.isFinite(panelRect.left) ? panelRect.left : mapRect.left;
+        const panelRight = Number.isFinite(panelRect.right)
+          ? panelRect.right
+          : Number.isFinite(panelRect.width)
+            ? panelLeft + panelRect.width
+            : mapRect.right;
+        const panelCenter = (panelLeft + panelRight) / 2;
+        const mapCenter = (mapRect.left + mapRect.right) / 2;
+        if (panelCenter < mapCenter) {
+          const covered = Math.max(0, Math.min(panelRight, mapRect.right) - mapRect.left);
+          return { left: Math.min(covered + 36, mapRect.width * 0.6), right: 0 };
+        }
+        const covered = Math.max(0, mapRect.right - Math.max(panelLeft, mapRect.left));
+        return { left: 0, right: Math.min(covered + 36, mapRect.width * 0.6) };
+      };
+      const detailInset = sideInset(rect);
+      const search = document.querySelector(".search-screen.search-under");
+      const searchRect = search?.getBoundingClientRect();
+      const searchVisible =
+        searchRect &&
+        searchRect.width > 0 &&
+        (!window.getComputedStyle || window.getComputedStyle(search).visibility === "visible");
+      const searchInset = searchVisible ? sideInset(searchRect) : { left: 0, right: 0 };
+      return {
+        top: 90,
+        right: Math.max(48, detailInset.right, searchInset.right),
+        bottom: 48,
+        left: Math.max(48, detailInset.left, searchInset.left),
+      };
     }
     if (!rect || rect.height <= 0) {
       return { top: 90, right: 48, bottom: 180, left: 48 };

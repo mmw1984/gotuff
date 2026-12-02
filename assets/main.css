@@ -7374,7 +7374,7 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   /* Desktop master-detail: a route opened from Search keeps the result
      column alive and clickable at the leading edge instead of hiding it
      until Back. The detail column owns the trailing edge. */
-  .search-screen.search-under {
+  .app-shell:has(> .route-detail) > .search-screen.search-under {
     z-index: 5;
     visibility: visible;
     pointer-events: auto;

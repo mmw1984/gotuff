@@ -171,6 +171,7 @@ test('regular width navigation uses wrapped compact chips and denser nearby rows
 test('desktop search stays interactive as master-detail navigation', () => {
   const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
   const desktop = css.slice(css.indexOf('@media (min-width: 1180px) and (min-height: 640px)'));
-  assert.match(desktop, /\.search-screen\.search-under \{\s*z-index: 5;\s*visibility: visible;\s*pointer-events: auto;/);
+  assert.match(desktop, /\.app-shell:has\(> \.route-detail\) > \.search-screen\.search-under \{\s*z-index: 5;\s*visibility: visible;\s*pointer-events: auto;/);
   assert.match(app, /if matches!\(screen\(\), Screen::Route\(_\)\) \{\s*replace_navigation\(screen, navigation_stack, target\);/);
+  assert.match(app, /let same_route = matches!\(screen\(\), Screen::Route\(current\) if current == route\);/);
 });

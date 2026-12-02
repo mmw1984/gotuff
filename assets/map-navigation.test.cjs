@@ -206,3 +206,17 @@ test('regular width home and route padding follow leading panels as well as trai
   assert.equal(route.left, 428);
   assert.equal(route.right, 48);
 });
+
+test('desktop route padding reserves both the search and detail columns', () => {
+  const { window, elements } = harness();
+  window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  elements['.search-screen.search-under'] = {
+    getBoundingClientRect: () => ({ left: 12, right: 392, top: 0, bottom: 600, height: 600, width: 380 }),
+  };
+  elements['.route-sheet'] = {
+    getBoundingClientRect: () => ({ left: 500, right: 788, top: 0, bottom: 600, height: 600 }),
+  };
+  const route = window.routePadding();
+  assert.equal(route.left, 428);
+  assert.equal(route.right, 336);
+});
