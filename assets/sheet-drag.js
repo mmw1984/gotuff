@@ -147,7 +147,7 @@
         // cleared instead by promote_morph on an unanchored push and by the
         // back-flip cleanup.
         document.documentElement.dataset.morphActive = target || "";
-        document.documentElement.dataset.morphKey = key || "";
+        document.documentElement.dataset.morphOriginKey = key || "";
     };
     // When an open morph lands, lock the page's animations: morphActive
     // lingering (or a remount/recompute) must not replay morph-open or let
