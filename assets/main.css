@@ -476,7 +476,7 @@ button:disabled {
   position: absolute;
   inset: 0;
   display: block;
-  overflow: hidden;
+  overflow: visible;
   transform-style: preserve-3d;
   transition:
     transform 420ms cubic-bezier(0.3, 1.2, 0.45, 1),
