@@ -3315,6 +3315,11 @@ body.nav-exiting .amenity-screen.under-spot {
   opacity: 1;
 }
 
+.wrc-eta-num .eta-digits {
+  display: inline-flex;
+  align-items: center;
+}
+
 .wrc-eta-num .live-eta-icon {
   position: static;
   width: 16px;
@@ -7138,7 +7143,6 @@ html[data-route-design="unified"] .result-number.joint {
 }
 
 html[data-route-design="unified"] .result-number.rail {
-  font-size: 21px;
   letter-spacing: -0.025em;
 }
 
@@ -7383,9 +7387,9 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   /* Keep the mobile floating-label position on the free map area, but
      use the compact route badge there instead of the large display type. */
   .route-map-label {
-    right: var(--rw-free-r);
+    right: auto;
     bottom: var(--rw-inset-b);
-    left: auto;
+    left: var(--rw-free-l);
     max-width: calc(100vw - var(--rw-free-r) - var(--rw-free-l));
   }
 

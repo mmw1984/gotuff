@@ -1198,11 +1198,14 @@ pub fn App() -> Element {
                             return;
                         }
                         batches[operator] = rows;
-                        nearby_live.set((lat, lon, batches.clone()));
-                        nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
                     },
                 )
                 .await;
+                // Publish operator batches in one commit. Updating per operator
+                // made cards appear and reorder several times in a row; the
+                // sheet should settle once with the complete live picture.
+                nearby_live.set((lat, lon, batches.clone()));
+                nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
                 if let Ok(recent) = store::STORE.recent_routes().await {
                     nearby_boost.set(recent.into_iter().collect());
                 }
@@ -2912,16 +2915,13 @@ fn is_home_family(screen: &Screen) -> bool {
     )
 }
 
-/// Leaving a Home-family screen for an element-anchored push keeps the
-/// overlay mounted under the morphing page for ~450ms so the morph-open
-/// clip visibly grows out of the tapped element over the same backdrop.
+/// Leaving a Home-family screen keeps the overlay mounted for the whole
+/// drill-in, not just the opening morph. Back then reveals the same rows and
+/// ETA state instead of remounting Home after the return animation has already
+/// finished; the exit path still clears the keep-alive shortly after landing.
 fn keep_home_under(previous: Option<Screen>, next: &Screen) {
     if previous.as_ref().is_some_and(is_home_family) && !is_home_family(next) {
         *MORPH_HOME_UNDER.write() = true;
-        spawn(async move {
-            Delay::new(Duration::from_millis(450)).await;
-            *MORPH_HOME_UNDER.write() = false;
-        });
     }
 }
 
@@ -6329,6 +6329,7 @@ fn RouteDetail(
                                                     class: "wrc-eta",
                                                     span {
                                                         class: "{eta_num_class(&eta.label, eta.live)}",
+                                                        span { class: "eta-digits",
                                                         {
                                                             let label = eta.label.as_str();
                                                             let len = label.chars().count();
@@ -6347,6 +6348,7 @@ fn RouteDetail(
                                                                     }
                                                                 }
                                                             }
+                                                        }
                                                         }
                                                     }
                                                     if !eta.clock.is_empty() {

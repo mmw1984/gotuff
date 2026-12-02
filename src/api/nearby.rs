@@ -215,10 +215,19 @@ pub fn group_departures(rows: Vec<NearbyDeparture>) -> Vec<NearbyDeparture> {
         };
         match grouped.get_mut(&key) {
             Some(previous) => {
-                let row_has_eta = row.minutes.is_some();
-                let previous_has_eta = previous.minutes.is_some();
-                if (row_has_eta && !previous_has_eta)
-                    || (row_has_eta == previous_has_eta
+                let eta_rank = |row: &NearbyDeparture| {
+                    if row.minutes.is_some() && !row.scheduled {
+                        2
+                    } else if row.minutes.is_some() {
+                        1
+                    } else {
+                        0
+                    }
+                };
+                let row_rank = eta_rank(&row);
+                let previous_rank = eta_rank(previous);
+                if (row_rank > previous_rank)
+                    || (row_rank == previous_rank
                         && (row.distance_m < previous.distance_m
                             || (row.distance_m == previous.distance_m
                                 && minute_key(row.minutes) < minute_key(previous.minutes))))
@@ -1262,7 +1271,12 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
         if !page.kinds.contains(&row.kind) {
             page.kinds.insert(insert_at, row.kind.clone());
         }
-        if minute_key(row.minutes) < minute_key(page.minutes) {
+        let replace_minutes = match (row.scheduled, page.scheduled) {
+            (false, true) => true,
+            (true, false) => false,
+            _ => minute_key(row.minutes) < minute_key(page.minutes),
+        };
+        if replace_minutes {
             page.minutes = row.minutes;
             page.scheduled = row.scheduled;
         }

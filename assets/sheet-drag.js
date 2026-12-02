@@ -506,14 +506,18 @@
                 const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
                 const label = scroller.querySelector(".route-map-label");
                 if (label) {
-                    // Glue the floating route identity to the live sheet edge
-                    // instead of extrapolating from scrollTop: once the sheet
-                    // reaches its travel limit additional scroll is timeline
-                    // scroll, and font scaling must never reopen a gap.
-                    const panelTop = panel.getBoundingClientRect().top;
-                    label.style.bottom = "auto";
-                    label.style.top = `${Math.max(8, panelTop - label.offsetHeight - 8)}px`;
-                    label.style.transform = "";
+                    // Follow the sheet only through its own travel. Once the
+                    // sheet is fully raised, extra scroll is timeline scrolling;
+                    // continuing to subtract it here is what made the label fly
+                    // far above (or off) the sheet on long routes/font sizes.
+                    const cs = getComputedStyle(scroller);
+                    const compact = parseFloat(cs.getPropertyValue("--route-sheet-compact")) || 43;
+                    const expanded = parseFloat(cs.getPropertyValue("--route-sheet-expanded")) || 92;
+                    const travel = Math.max(0, (expanded - compact) / 100) * window.innerHeight;
+                    const shift = wide ? 0 : -Math.min(scroller.scrollTop, travel);
+                    label.style.top = "";
+                    label.style.bottom = "";
+                    label.style.setProperty("--route-label-scroll", `${shift}px`);
                 }
                 window.hkMap?.syncRoutePadding?.();
                 if (expand !== isExpanded) action.click();
