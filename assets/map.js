@@ -1817,12 +1817,39 @@
   // pad pushes the far end of the line (and any live markers on it) under
   // the sheet. Pad by the sheet's real extent so the whole route stays
   // visible: below the sheet on compact widths, beside it on regular.
+  // During the container's own push-in/out transform, a sheet rect measured
+  // with getBoundingClientRect is hundreds of pixels below its final layout
+  // position. Fit padding must describe where the sheet is travelling to,
+  // not the transient whole-screen transform; pull/overscroll transforms are
+  // inline and still count as real user movement.
+  function sheetLayoutRect(sheet) {
+    const rect = sheet?.getBoundingClientRect();
+    if (!sheet || !rect) return rect;
+    const container = sheet.closest(".route-detail, .journey-screen");
+    if (!container || container.style.transform) return rect;
+    const transform = getComputedStyle(container).transform;
+    if (!transform || transform === "none") return rect;
+    try {
+      const matrix = new DOMMatrixReadOnly(transform);
+      return {
+        top: rect.top - matrix.m42,
+        bottom: rect.bottom - matrix.m42,
+        left: rect.left - matrix.m41,
+        right: rect.right - matrix.m41,
+        height: rect.height,
+        width: rect.width,
+      };
+    } catch {
+      return rect;
+    }
+  }
+
   function routePadding() {
     const sheet =
       document.querySelector(".journey-sheet") ||
       document.querySelector(".route-sheet") ||
       document.querySelector(".amenity-sheet");
-    const rect = sheet?.getBoundingClientRect();
+    const rect = sheetLayoutRect(sheet);
     const mapRect = map.getContainer().getBoundingClientRect();
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     if (wide) {
