@@ -2670,6 +2670,21 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   transition: transform 220ms cubic-bezier(0.4, 0, 0.7, 0.3) !important;
 }
 
+/* The route close/map controls live outside the scrolling sheet container,
+   so the sheet's dismiss transform cannot carry them. Fade them out with a
+   short downward settle instead of leaving frozen chrome on the map until
+   the navigation flip removes it. */
+.app-shell:has(.route-detail[data-dismissed]) > .map-tool.close,
+.app-shell:has(.route-detail[data-dismissed]) > .route-map-tools {
+  animation: none;
+  opacity: 0;
+  transform: translateY(18px) scale(0.96);
+  transition:
+    opacity 150ms ease-in,
+    transform 180ms cubic-bezier(0.4, 0, 0.7, 0.3);
+  pointer-events: none;
+}
+
 /* When a route sheet is pulled down to dismiss, the home content underneath
    springs back up into place — iOS-style overshoot, matching Wheels'
    SheetBase onOvershootBack reveal. The list area and the bottom nav bar
@@ -6909,6 +6924,208 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
      floating cards) — regular width re-anchors them, it does not
      re-skin them.
    ===================================================================== */
+/* ---------------------------------------------------------------------------
+ * Unified route design (Settings → 統一路線新設計)
+ *
+ * The classic interface stays untouched under data-route-design="classic".
+ * The unified pass keeps each operator's colour identity, but gives Home,
+ * Search and Route Detail one shared visual grammar: Geist/Glow Sans route
+ * numerals, compact card radii, soft shadows and consistent ETA typography.
+ * ------------------------------------------------------------------------- */
+html[data-route-design="unified"] {
+  --route-typeface: "Geist", "Glow Sans TC", "PingFang HK", "PingFang TC", sans-serif;
+  --route-card-radius: 16px;
+  --route-card-shadow: 0 1px 10px rgba(0, 0, 0, 0.13);
+  --route-card-shadow-lifted: 0 8px 24px rgba(18, 32, 34, 0.14);
+}
+
+html[data-route-design="unified"] .nearby-route-number,
+html[data-route-design="unified"] .result-number,
+html[data-route-design="unified"] .wrc-route-number,
+html[data-route-design="unified"] .wrc-eta-num,
+html[data-route-design="unified"] .nearby-eta strong {
+  font-family: var(--route-typeface);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Home: nearby departures become compact route-accented cards inside the
+   sheet instead of a flat list of full-width separators. */
+html[data-route-design="unified"] .nearby-list {
+  gap: 3px;
+  padding-right: 12px;
+  padding-left: 12px;
+}
+
+html[data-route-design="unified"] .nearby-row,
+html[data-route-design="unified"] .nearby-list > .nearby-row:first-child {
+  min-height: 116px;
+  margin: 3px 0;
+  padding: 8px 22px 12px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--route-color, #778789) 13%, transparent);
+  border-radius: 18px;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--route-color, #778789) 8%, white), rgba(255, 255, 255, 0) 58%),
+    rgba(255, 255, 255, 0.94);
+  box-shadow: 0 3px 14px rgba(18, 32, 34, 0.07);
+}
+
+html[data-route-design="unified"] .nearby-row::after {
+  display: none;
+}
+
+html[data-route-design="unified"] .nearby-row:active {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--route-color, #778789) 12%, white), rgba(255, 255, 255, 0) 62%),
+    #f7f9f9;
+  transform: scale(0.985);
+}
+
+html[data-route-design="unified"] .nearby-route-number {
+  font-size: 42px;
+  line-height: 0.98;
+}
+
+html[data-route-design="unified"] .nearby-line-pill {
+  height: 36px;
+  border-radius: 10px;
+  font-family: var(--route-typeface);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 36px;
+}
+
+html[data-route-design="unified"] .nearby-description strong {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+html[data-route-design="unified"] .nearby-destination {
+  color: #5c696b;
+  font-weight: 600;
+}
+
+html[data-route-design="unified"] .nearby-eta strong {
+  font-size: 31px;
+}
+
+/* Search: keep each operator colour, but present results as the same
+   squircle card object used by the route detail direction card. */
+html[data-route-design="unified"] .search-results {
+  padding: 8px 0 16px;
+  background: #f3f6f6;
+}
+
+html[data-route-design="unified"][data-search-anim="b"] .search-screen .search-results {
+  padding-bottom: calc(var(--search-kbd-h) + var(--search-bubble-bottom));
+}
+
+html[data-route-design="unified"] .route-result {
+  width: calc(100% - 28px);
+  height: auto;
+  min-height: 84px;
+  margin: 8px 14px;
+  padding: 0 18px;
+  gap: 16px;
+  border-radius: var(--route-card-radius);
+  box-shadow: var(--route-card-shadow);
+  overflow: hidden;
+  transition:
+    transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 150ms ease-out;
+}
+
+html[data-route-design="unified"] .route-result:active {
+  transform: scale(0.96);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+}
+
+html[data-route-design="unified"] .result-number {
+  min-width: 74px;
+  font-size: 32px;
+  text-align: left;
+}
+
+html[data-route-design="unified"] .result-number.rail {
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+
+html[data-route-design="unified"] .result-detail {
+  gap: 4px;
+}
+
+html[data-route-design="unified"] .result-detail strong,
+html[data-route-design="unified"] .result-operator {
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+
+html[data-route-design="unified"] .result-direction {
+  font-size: 14px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+html[data-route-design="unified"] .result-region {
+  border-radius: 6px;
+  font-weight: 700;
+}
+
+html[data-route-design="unified"] .search-show-more {
+  margin: 10px 14px 18px;
+  border: 1px solid rgba(35, 134, 60, 0.12);
+  border-radius: var(--route-card-radius);
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(18, 32, 34, 0.06);
+}
+
+/* Route detail: the floating route identity and the direction/ETA card use
+   the same numeral voice as the rows that opened them. */
+html[data-route-design="unified"] .route-map-label {
+  border-color: color-mix(in srgb, var(--route-color, #66787a) 20%, rgba(255, 255, 255, 0.68));
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: var(--route-card-shadow-lifted);
+}
+
+html[data-route-design="unified"] .route-wordmark,
+html[data-route-design="unified"] .wrc-head,
+html[data-route-design="unified"] .timeline-name {
+  font-family: var(--route-typeface);
+}
+
+html[data-route-design="unified"] .wrc-card {
+  border-radius: 18px;
+  box-shadow: var(--route-card-shadow);
+}
+
+html[data-route-design="unified"] .wrc-head {
+  font-weight: 750;
+  letter-spacing: -0.015em;
+}
+
+html[data-route-design="unified"] .wrc-station {
+  font-weight: 500;
+  opacity: 0.88;
+}
+
+html[data-route-design="unified"] .wrc-eta-num {
+  font-weight: 750;
+}
+
+html[data-route-design="unified"] .wrc-eta-agency {
+  font-weight: 700;
+}
+
+html[data-route-design="unified"] .timeline-toggle,
+html[data-route-design="unified"] .timeline-earlier-toggle {
+  font-weight: 650;
+}
+
 @media (min-width: 600px) and (min-height: 480px) {
   :root {
     /* Column geometry: width, then per-edge insets (safe area + margin). */

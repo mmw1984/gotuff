@@ -48,6 +48,20 @@ test('route back into search reveals through the inverse morph instead of a full
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*html\[data-perf\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-no-motion 1ms !important/);
 });
 
+test('home route exits reverse the sheet swap instead of clip-morphing', () => {
+  assert.match(app, /let morph_close = morph_target != "route" \|\| !home_landing;/);
+  assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
+});
+
+test('unified route design is persisted and switchable', () => {
+  const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'utf8');
+  assert.match(preferences, /pub unified_route_design: bool,/);
+  assert.match(preferences, /unified_route_design: true,/);
+  assert.match(app, /document\.documentElement\.dataset\.routeDesign/);
+  assert.match(css, /html\[data-route-design="unified"\] \.nearby-route-number,[\s\S]*font-family: var\(--route-typeface\)/);
+  assert.match(css, /html\[data-route-design="unified"\] \.route-result \{/);
+});
+
 
 test('element morphs stay single-motion in Safari layouts', () => {
   // The compact column uses its horizontal panel entrance even while

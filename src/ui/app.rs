@@ -954,6 +954,7 @@ pub fn App() -> Element {
     let mut performance_mode = use_signal(store::PerformanceMode::default);
     let mut thermal_optimization = use_signal(|| true);
     let mut cloud_routing = use_signal(|| true);
+    let mut unified_route_design = use_signal(|| true);
     let mut onboarded = use_signal(|| None::<bool>);
     let mut quick_places = use_signal(|| (None::<store::QuickPlace>, None::<store::QuickPlace>));
     let mut quick_places_open = use_signal(|| false);
@@ -1084,6 +1085,7 @@ pub fn App() -> Element {
         performance_mode.set(settings.performance_mode);
         thermal_optimization.set(settings.thermal_optimization);
         cloud_routing.set(settings.cloud_routing);
+        unified_route_design.set(settings.unified_route_design);
         language.set(match settings.language {
             store::Language::ZhHk => Lang::ZhHk,
             store::Language::En => Lang::En,
@@ -1599,6 +1601,14 @@ pub fn App() -> Element {
         } else {
             "false"
         };
+        document::eval(&format!(
+            "document.documentElement.dataset.routeDesign = '{}';",
+            if unified_route_design() {
+                "unified"
+            } else {
+                "classic"
+            }
+        ));
         let script = r#"
                 window.__hkPerfConfig = {
                     searchAnim: '__ANIMATION__',
@@ -2528,6 +2538,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 performance_mode,
                                 thermal_optimization,
                                 cloud_routing,
+                                unified_route_design,
                                 on_close: move |_| request_navigation_back(),
                             }
                         }
@@ -3161,6 +3172,11 @@ fn handle_navigation_back(
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
             let home_landing = is_home_family(&peek_next);
+            // Home rows open as a continuous sheet swap, not as a clipped
+            // card morph. Keep clip-morph off only when the exit lands back
+            // on Home; routes opened from Search still shrink into their
+            // search result row.
+            let morph_close = morph_target != "route" || !home_landing;
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
 document.documentElement.dataset.morphDone = "";
@@ -3171,7 +3187,7 @@ if (m) delete window.__hkMorphStack[{leaving_depth}];
 // releases the slide-up. Holds for every home landing (route, station,
 // journey and friends), with or without a parked record.
 window.__hkMorphFlipCancel && window.__hkMorphFlipCancel({home_landing} ? "hold" : undefined);
-if (m && m.target === "{morph_target}") {{
+if ({morph_close} && m && m.target === "{morph_target}") {{
     const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
     const rect = src ? src.getBoundingClientRect() : m;
     window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, m.height <= 44 ? m.height / 2 : 14);
@@ -3179,7 +3195,7 @@ if (m && m.target === "{morph_target}") {{
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     el.setAttribute("{attr}", "");
-    if (m && m.target === "{morph_target}") {{
+    if ({morph_close} && m && m.target === "{morph_target}") {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
         window.__hkMorphCloseMainThread?.(morphEl);
     }}
@@ -3642,6 +3658,7 @@ fn NearbyRows(
                     div {
                         key: "{row_key}",
                         class: "nearby-row",
+                        style: "--route-color: {row_colour};",
                         "data-morph-src": "route",
                         "data-morph-key": "{morph_ns}-{row_key}",
                         role: "button",
@@ -7939,6 +7956,7 @@ fn SettingsSheet(
     mut performance_mode: Signal<store::PerformanceMode>,
     mut thermal_optimization: Signal<bool>,
     mut cloud_routing: Signal<bool>,
+    mut unified_route_design: Signal<bool>,
     on_close: EventHandler<()>,
 ) -> Element {
     let lang = language();
@@ -8036,6 +8054,27 @@ fn SettingsSheet(
                                 cloud_routing.set(next);
                                 persist_settings_update(move |settings| {
                                     settings.cloud_routing = next;
+                                });
+                            },
+                            span { class: "settings-toggle-thumb" }
+                        }
+                    }
+                    section { class: "settings-row",
+                        div { class: "settings-copy",
+                            strong { "{text(lang, Text::UnifiedRouteDesignSetting)}" }
+                            p { "{text(lang, Text::UnifiedRouteDesignHint)}" }
+                        }
+                        button {
+                            class: if unified_route_design() { "settings-toggle selected" } else { "settings-toggle" },
+                            role: "switch",
+                            aria_label: text(lang, Text::UnifiedRouteDesignSetting),
+                            aria_checked: unified_route_design(),
+                            onclick: move |_| {
+                                haptic(Haptic::Light);
+                                let next = !unified_route_design();
+                                unified_route_design.set(next);
+                                persist_settings_update(move |settings| {
+                                    settings.unified_route_design = next;
                                 });
                             },
                             span { class: "settings-toggle-thumb" }

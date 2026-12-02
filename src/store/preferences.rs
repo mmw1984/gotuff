@@ -82,6 +82,10 @@ pub struct Settings {
     /// origin and destination to the hosted service; disabling it keeps
     /// planning entirely on the bundled offline network.
     pub cloud_routing: bool,
+    /// Apply the unified route typography/card design across Home, Search
+    /// and Route Detail. Kept as a preference so the classic design remains
+    /// available while the new visual language is validated on devices.
+    pub unified_route_design: bool,
     /// Saved 屋企 quick-jump location.
     pub home: Option<QuickPlace>,
     /// Saved 公司 quick-jump location.
@@ -100,6 +104,7 @@ impl Default for Settings {
             performance_mode: PerformanceMode::Auto,
             thermal_optimization: true,
             cloud_routing: true,
+            unified_route_design: true,
             home: None,
             work: None,
         }
