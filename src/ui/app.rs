@@ -1266,6 +1266,10 @@ pub fn App() -> Element {
                 );
                 window.addEventListener("popstate", (event) => {
                     document.querySelector(".amenity-photo-viewer")?.remove();
+                    if (window.__hkSuppressPopstate) {
+                        window.__hkSuppressPopstate = false;
+                        return;
+                    }
                     if (event.state && event.state.hkTransit) {
                         dioxus.send({ id: "", kind: "back" });
                     }
@@ -2611,7 +2615,12 @@ if (window.__hkMeasurePill !== measurePill) {
                             // Close means leave the route, not step back through
                             // the stops the rider inspected inside it.
                             stop_history.set(Vec::new());
-                            request_navigation_back();
+                            close_navigation_back(
+                                screen,
+                                navigation_stack,
+                                stop_history,
+                                selected_stop,
+                            );
                         },
                         on_swap: move |route| {
                             // Keep the station the user was looking at as the
@@ -3009,6 +3018,23 @@ fn push_browser_history() {
 
 fn request_navigation_back() {
     document::eval("window.history.back();");
+}
+
+/// Close buttons already know the rider wants to leave the top page. Handle
+/// that navigation in the same Rust event turn and consume the matching
+/// browser entry silently, instead of paying a second WebView round trip
+/// through `history.back()` → `popstate` before the exit animation can start.
+fn close_navigation_back(
+    screen: Signal<Screen>,
+    stack: Signal<Vec<Screen>>,
+    stop_history: Signal<Vec<String>>,
+    selected_stop: Signal<Option<String>>,
+) {
+    handle_navigation_back(screen, stack, stop_history, selected_stop);
+    document::eval(
+        r#"window.__hkSuppressPopstate = true;
+window.history.back();"#,
+    );
 }
 
 fn request_device_location() {

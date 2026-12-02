@@ -63,6 +63,8 @@ test('home route returns restore the pre-route camera during the exit', () => {
   assert.match(sheet, /src\.closest\("\.nearby-sheet"\)[\s\S]*window\.hkMap\?\.captureHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.restoreHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
+  assert.match(app, /fn close_navigation_back[\s\S]*handle_navigation_back[\s\S]*__hkSuppressPopstate[\s\S]*history\.back/);
+  assert.match(app, /window\.addEventListener\("popstate"[\s\S]*__hkSuppressPopstate[\s\S]*return/);
   assert.match(map, /homeCameraRestoreUntil = Date\.now\(\) \+ 900/);
   assert.match(map, /Date\.now\(\) > homeCameraRestoreUntil[\s\S]*recenter\(true\)/);
 });
@@ -122,7 +124,7 @@ test('exit unmount timers outlast their visible animations', () => {
 test('route close keeps its rendered state through the exit animation', () => {
   const detail = app.split('Screen::Route(route) => rsx! {')[1]?.split('on_swap: move |route|')[0];
   assert.ok(detail, 'missing route detail close handler');
-  assert.match(detail, /on_close: move \|_\| \{\s*\/\/ Close means leave the route, not step back through[\s\S]*?stop_history\.set\(Vec::new\(\)\);\s*request_navigation_back\(\);/);
+  assert.match(detail, /on_close: move \|_\| \{\s*\/\/ Close means leave the route, not step back through[\s\S]*?stop_history\.set\(Vec::new\(\)\);\s*close_navigation_back\(/);
   assert.doesNotMatch(detail, /selected_stop\.set\(None\)|map::clear\(\)/);
 
   const closeButton = app.split('class: "map-tool close"')[1]?.split('CloseIcon')[0];
