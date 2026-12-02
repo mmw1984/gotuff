@@ -3756,6 +3756,9 @@ fn NearbyRows(
                                     }
                                     div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
                                         if let Some(minutes) = page.minutes {
+                                            if page.scheduled {
+                                                span { class: "nearby-eta-source", "{text(lang, Text::ScheduledEtaLabel)}" }
+                                            }
                                             div { class: "nearby-eta-wrap",
                                                 if !page.scheduled {
                                                     span {
