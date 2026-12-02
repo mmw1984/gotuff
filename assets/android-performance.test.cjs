@@ -126,6 +126,7 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(map, /popstate[\s\S]*!nativeDetailBack[\s\S]*commitBack/);
   assert.match(map, /if \(progress <= 0\) return;/);
   assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(liveSheet\(f\)\)/);
+  assert.equal((sheet.match(/const t = Math\.max\(0, Math\.min\(1, \(now - t0\) \/ DUR\)\)/g) || []).length, 2);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);
 });

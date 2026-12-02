@@ -381,7 +381,7 @@
                 return;
             }
             f.sheet = sheet;
-            const t = Math.min(1, (now - t0) / DUR);
+            const t = Math.max(0, Math.min(1, (now - t0) / DUR));
             const off = from * (1 - ease(t));
             moveParts(f, off);
             fadeParts(f, ease(t));
@@ -407,7 +407,7 @@
         const ease = (t) => 1 - Math.pow(1 - t, 3);
         const step = (now) => {
             if (f.dead) return;
-            const t = Math.min(1, (now - t0) / DUR);
+            const t = Math.max(0, Math.min(1, (now - t0) / DUR));
             f.offset = distance * ease(t);
             moveParts(f, f.offset);
             fadeParts(f, Math.max(0, 1 - t * 1.35));
