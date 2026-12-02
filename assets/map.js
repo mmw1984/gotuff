@@ -23,6 +23,9 @@
   let selectedStop = null;
   let pendingFit = null;
   let pendingFocus = null;
+  let lastFitCoordinates = null;
+  let lastFitFocus = null;
+  let resizeFitTimer = 0;
   let focusGuardUntil = 0;
   // A fresh fix that beat the map load: consumed by the load handler, which
   // jumps the camera onto it before the splash lifts.
@@ -2253,6 +2256,23 @@
               const pad = homePadding();
               if (pad.padding) map.setPadding(pad.padding);
             }
+            // Size-class changes alter both side panels. Padding alone does
+            // not move an already-fitted route out from under them, so replay
+            // the last route fit once the resize settles.
+            if (
+              loaded &&
+              !navActive &&
+              !userCameraGesture &&
+              lastFitCoordinates &&
+              document.querySelector(".route-detail, .journey-screen, .amenity-sheet")
+            ) {
+              window.clearTimeout(resizeFitTimer);
+              resizeFitTimer = window.setTimeout(() => {
+                resizeFitTimer = 0;
+                if (!loaded || navActive || userCameraGesture) return;
+                fitCoordinates(lastFitCoordinates, lastFitFocus);
+              }, 180);
+            }
           }).observe(container);
         }
         if (maplibregl.AttributionControl) {
@@ -2596,6 +2616,8 @@
       syncRoutePadding();
     },
     fit(coordinates, focus = null) {
+      lastFitCoordinates = coordinates;
+      lastFitFocus = focus;
       pendingFit = coordinates;
       pendingFocus = focus;
       const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
@@ -2604,6 +2626,8 @@
     },
     fitWide(coordinates) {
       if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
+      lastFitCoordinates = coordinates;
+      lastFitFocus = null;
       pendingFit = coordinates;
       pendingFocus = null;
       focusGuardUntil = Date.now() + 1500;

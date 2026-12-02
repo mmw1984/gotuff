@@ -220,3 +220,9 @@ test('desktop route padding reserves both the search and detail columns', () => 
   assert.equal(route.left, 428);
   assert.equal(route.right, 336);
 });
+
+test('resizing across wide layout classes replays the last route fit', () => {
+  const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+  assert.match(map, /lastFitCoordinates = coordinates;/);
+  assert.match(map, /resizeFitTimer = window\.setTimeout\(\(\) => \{[\s\S]*?fitCoordinates\(lastFitCoordinates, lastFitFocus\);[\s\S]*?\}, 180\);/);
+});
