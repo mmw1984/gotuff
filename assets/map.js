@@ -336,7 +336,7 @@
     backPanel = panel;
     backSearchShell = shell;
     if (!shell.classList.contains("route-search-return")) {
-      shell.classList.add("route-search-return");
+      shell.classList.add("route-search-return", "route-search-scrubbing");
       setRouteSearchProgress(shell, 0);
     }
     void panel.offsetWidth;

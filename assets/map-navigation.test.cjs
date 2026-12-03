@@ -360,6 +360,12 @@ test('compact Route to Search shares scrub, commit and cancel progress', () => {
   };
   const route = {
     parentElement: shell,
+    get offsetWidth() {
+      if (properties.get('--route-search-progress') === 0) {
+        assert.ok(classes.has('route-search-scrubbing'), 'seed the initial pose without transitioning from visible Search');
+      }
+      return 400;
+    },
     hasAttribute: (name) => name === 'data-return-to-search',
     classList: { contains: (name) => name === 'route-detail', remove() {} },
     style: {},
