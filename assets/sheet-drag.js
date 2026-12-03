@@ -956,18 +956,19 @@
         photoSession.requestClose();
         return true;
     };
-    window.addEventListener("popstate", (event) => {
-        if (event.state?.hkAmenityPhoto) {
-            event.stopImmediatePropagation();
+    window.__hkPhotoPopstate = (state) => {
+        if (state?.hkAmenityPhoto) {
             const photo = [...root.querySelectorAll("[data-photo-src]")]
-                .find((node) => node.getAttribute("data-photo-src") === event.state.hkAmenityPhoto);
+                .find((node) => node.getAttribute("data-photo-src") === state.hkAmenityPhoto);
             if (photo && !photoSession) showAmenityPhoto(photo, true);
+            return true;
         } else if (photoSession?.inHistory) {
-            event.stopImmediatePropagation();
             photoSession.inHistory = false;
             photoSession.requestClose();
+            return true;
         }
-    }, true);
+        return false;
+    };
 
     function openAmenityPhoto(event) {
         const photo = event.target.closest?.("[data-photo-src]");

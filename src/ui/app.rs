@@ -1321,6 +1321,7 @@ pub fn App() -> Element {
                     window.location.href
                 );
                 window.addEventListener("popstate", (event) => {
+                    if (window.__hkPhotoPopstate?.(event.state)) return;
                     if (window.__hkSuppressPopstate) {
                         window.__hkSuppressPopstate = false;
                         window.__hkNativeBackPending = false;
