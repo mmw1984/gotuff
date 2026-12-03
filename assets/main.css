@@ -1,6 +1,8 @@
 /* Font faces are injected by the app shell with fingerprinted asset URLs. */
 
 :root {
+  --motion-popover-enter: 160ms;
+  --motion-popover-exit: 120ms;
   --sat: 0px;
   --sab: 0px;
   --sal: 0px;
@@ -2680,7 +2682,25 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail) > .route-
   -webkit-backdrop-filter: blur(18px);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
   transform-origin: bottom right;
-  animation: live-source-pop 160ms ease-out both;
+  animation: live-source-pop var(--motion-popover-enter) ease-out both;
+}
+
+.live-source-menu[data-presence-exit],
+.route-detail[data-dismissed] .live-source-menu {
+  animation: live-source-exit var(--motion-popover-exit) ease-in both;
+}
+
+@keyframes live-source-exit {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.94); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-source-menu,
+  .live-source-menu[data-presence-exit],
+  .route-detail[data-dismissed] .live-source-menu {
+    animation: none;
+  }
 }
 
 @keyframes live-source-pop {

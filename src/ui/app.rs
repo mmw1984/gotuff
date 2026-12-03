@@ -901,6 +901,38 @@ struct EtaDisplay {
     agency: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MotionPresence {
+    Closed,
+    Open,
+    Closing,
+}
+
+fn close_presence(mut presence: Signal<MotionPresence>, selector: &'static str, focus: &'static str) {
+    if *presence.peek() != MotionPresence::Open {
+        return;
+    }
+    presence.set(MotionPresence::Closing);
+    let evaluation = document::eval(&format!(
+        r#"const node = document.querySelector("{selector}");
+document.querySelector("{focus}")?.focus();
+if (node) {{
+    node.setAttribute("data-presence-exit", "");
+    node.inert = true;
+    const animations = node.getAnimations?.() || [];
+    if (animations.length) await Promise.race([
+        Promise.allSettled(animations.map(animation => animation.finished)),
+        new Promise(resolve => setTimeout(resolve, 500)),
+    ]);
+}}
+return true;"#
+    ));
+    spawn(async move {
+        let _ = evaluation.join::<bool>().await;
+        presence.set(MotionPresence::Closed);
+    });
+}
+
 #[component]
 pub fn App() -> Element {
     let screen = use_signal(|| Screen::Home);
@@ -1301,6 +1333,11 @@ pub fn App() -> Element {
                     const photoViewer = document.querySelector(".amenity-photo-viewer");
                     if (photoViewer) {
                         photoViewer.querySelector(".amenity-photo-close")?.click();
+                        return;
+                    }
+                    const sourceMenu = document.querySelector(".live-source-toggle[aria-expanded='true']");
+                    if (sourceMenu) {
+                        sourceMenu.click();
                         return;
                     }
                     const state = window.history.state;
@@ -5359,7 +5396,10 @@ fn RouteDetail(
             timeline_limit.set(usize::MAX);
         });
     });
-    let mut source_menu_open = use_signal(|| false);
+    let mut source_menu = use_signal(|| MotionPresence::Closed);
+    let dismiss_source_menu = move || {
+        close_presence(source_menu, ".live-source-menu", ".live-source-toggle");
+    };
     let mut dir_page_target = use_signal(|| None::<RouteSelection>);
     let route_for_target = route.clone();
     let bus_routes_for_target = bus_routes.clone();
@@ -6406,13 +6446,19 @@ fn RouteDetail(
             if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
                 div {
                     class: "live-source-chip",
-                    if source_menu_open() {
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape && source_menu() == MotionPresence::Open {
+                            event.prevent_default();
+                            dismiss_source_menu();
+                        }
+                    },
+                    if source_menu() == MotionPresence::Open {
                         div {
                             class: "live-source-backdrop",
-                            onclick: move |_| source_menu_open.set(false),
+                            onclick: move |_| dismiss_source_menu(),
                         }
                     }
-                    if source_menu_open() {
+                    if source_menu() != MotionPresence::Closed {
                         div { class: "live-source-menu", role: "listbox",
                             for (value, label) in [
                                 (None, text(lang, Text::AutoSource)),
@@ -6430,7 +6476,7 @@ fn RouteDetail(
                                     onclick: move |event| {
                                         event.stop_propagation();
                                         *LIVE_PREF.write() = value;
-                                        source_menu_open.set(false);
+                                        dismiss_source_menu();
                                     },
                                     span { "{label}" }
                                     if value == LIVE_PREF() {
@@ -6443,10 +6489,14 @@ fn RouteDetail(
                     button {
                         class: "live-source-toggle",
                         aria_haspopup: "listbox",
-                        aria_expanded: if source_menu_open() { "true" } else { "false" },
+                        aria_expanded: if source_menu() == MotionPresence::Open { "true" } else { "false" },
                         onclick: move |event| {
                             event.stop_propagation();
-                            source_menu_open.set(!source_menu_open());
+                            match source_menu() {
+                                MotionPresence::Closed => source_menu.set(MotionPresence::Open),
+                                MotionPresence::Open => dismiss_source_menu(),
+                                MotionPresence::Closing => {}
+                            }
                         },
                         span {
                             class: "live-source-value",

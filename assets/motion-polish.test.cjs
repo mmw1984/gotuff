@@ -177,6 +177,13 @@ test('navigation exit waits for matching motion, including a separate frame-driv
   assert.doesNotMatch(app, /node.addEventListener\("transitionend"[^\n]*once/);
 });
 
+test('live-source menu stays mounted through the shared Presence exit', () => {
+  assert.match(app, /presence.set\(MotionPresence::Closing\);[\s\S]*animation.finished[\s\S]*presence.set\(MotionPresence::Closed\);/);
+  assert.match(app, /if source_menu\(\) != MotionPresence::Closed\s*\{\s*div \{ class: "live-source-menu"/);
+  assert.match(css, /\.live-source-menu\[data-presence-exit\],[\s\S]*?animation: live-source-exit var\(--motion-popover-exit\)/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*?\.live-source-menu\[data-presence-exit\],[\s\S]*?animation: none/);
+});
+
 test('journey sheets do not turn drags into text selection', () => {
   const rule = css.split('-webkit-user-select: none;')[0];
   assert.match(rule, /\.journey-screen, \.route-detail, \.settings-list/);
