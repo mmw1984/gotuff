@@ -3373,9 +3373,19 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         if (window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect)) frameDrivenNode = morphEl;
     }}
     document.body.classList.add("{reveal}");
-    if (routeSearchReturn && el.getAnimations &&
-        !el.getAnimations().some((animation) => animation.transitionProperty === "transform")) {{
-        dioxus.send({{ id: "", kind: "now" }});
+    if (routeSearchReturn && el.getAnimations) {{
+        const exit = el.getAnimations().find((animation) => animation.transitionProperty === "transform");
+        dioxus.send({{ id: "", kind: exit ? "wait" : "now" }});
+        if (exit) {{
+            let fallback;
+            try {{
+                await Promise.race([exit.finished.catch(() => {{}}),
+                    new Promise((resolve) => {{ fallback = setTimeout(resolve, 620); }})]);
+            }} finally {{
+                clearTimeout(fallback);
+            }}
+            dioxus.send({{ id: "", kind: "done" }});
+        }}
         return;
     }}
     const exitTargets = [el];

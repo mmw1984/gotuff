@@ -54,7 +54,8 @@ test('route back into Search keeps opaque backing and moves only transform and o
   assert.match(css, /body\.nav-exiting-search \.search-screen\.search-under \{\s*visibility: visible !important;/);
   assert.doesNotMatch(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under/);
   assert.match(app, /const routeSearchReturn = window\.__hkPrepareRouteSearchReturn\?\.\(el\);\s*el.setAttribute\("\{attr\}"/);
-  assert.match(app, /if \(routeSearchReturn && el.getAnimations &&\s*!el.getAnimations\(\).some\(\(animation\) => animation.transitionProperty === "transform"\)\) \{\{\s*dioxus.send\(\{\{ id: "", kind: "now" \}\}\);\s*return;/);
+  assert.match(app, /if \(routeSearchReturn && el.getAnimations\) \{\{\s*const exit = el.getAnimations\(\).find\(\(animation\) => animation.transitionProperty === "transform"\);\s*dioxus.send\(\{\{ id: "", kind: exit \? "wait" : "now" \}\}\);/);
+  assert.match(app, /await Promise.race\(\[exit.finished.catch/);
   assert.match(css, /\.route-search-return > \.search-screen\.search-under \{\s*background: #fff;\s*visibility: visible;/);
   assert.match(css, /opacity: var\(--route-search-progress\);\s*transform: scale\(calc\(0\.97 \+ 0\.03 \* var\(--route-search-progress\)\)\)/);
   assert.match(css, /opacity: calc\(1 - var\(--route-search-progress\)\);\s*transform: translateY\(calc\(var\(--route-sheet-compact\) \* 0\.55 \* var\(--route-search-progress\)\)\)/);
