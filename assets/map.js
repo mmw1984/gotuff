@@ -346,6 +346,7 @@
       if (!panel.isConnected) clearBack();
     });
     backExitObserver.observe(shell, { childList: true });
+    return true;
   };
   function clearBack() {
     clearTimeout(backTimer);

@@ -3365,7 +3365,7 @@ if (clipExit) {{
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     const gestureRect = clipExit && el.classList.contains("back-dragging")
         ? el.getBoundingClientRect() : null;
-    window.__hkPrepareRouteSearchReturn?.(el);
+    const routeSearchReturn = window.__hkPrepareRouteSearchReturn?.(el);
     el.setAttribute("{attr}", "");
     let frameDrivenNode = null;
     if (clipExit) {{
@@ -3373,6 +3373,11 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         if (window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect)) frameDrivenNode = morphEl;
     }}
     document.body.classList.add("{reveal}");
+    if (routeSearchReturn && el.getAnimations &&
+        !el.getAnimations().some((animation) => animation.transitionProperty === "transform")) {{
+        dioxus.send({{ id: "", kind: "now" }});
+        return;
+    }}
     const exitTargets = [el];
     if (frameDrivenNode && frameDrivenNode !== el) exitTargets.push(frameDrivenNode);
     if ({home_landing} && !homeRoute) {{
