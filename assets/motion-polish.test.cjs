@@ -153,6 +153,13 @@ test('Home-family sheets exit without holding or restarting the Home overlay', (
   assert.match(css, /\.favourites-backdrop\[data-closing\] > \.favourites-sheet \{\s*animation-name: regular-panel-out/);
 });
 
+test('walk navigation crossfades its visible chrome with the kept-alive detail', () => {
+  assert.doesNotMatch(app, /"data-morph-src": "walknav"/);
+  assert.doesNotMatch(css, /data-morph-active="walknav"/);
+  assert.match(css, /:has\(> \.walk-nav:not\(\[data-closing\]\)\)[^{]*\.nav-under \{\s*visibility: visible !important;\s*animation: walk-detail-out var\(--walk-nav-handoff\)/);
+  assert.match(css, /animation: walk-nav-in var\(--walk-nav-handoff\)/);
+});
+
 test('exit unmounts wait for the visible animations to finish', () => {
   const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
   assert.match(onboarding, /event\.animation_name\(\) == "onboarding-exit"[\s\S]*?finish_once/);

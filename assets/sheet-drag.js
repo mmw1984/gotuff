@@ -186,13 +186,11 @@
                     ? "journey"
                     : el.matches?.(".destination-picker")
                       ? "picker"
-                      : el.matches?.(".walk-nav")
-                        ? "walknav"
-                        : el.matches?.(".amenity-spot")
-                          ? "amenity"
-                          : el.matches?.(".station-sheet")
-                            ? "station"
-                            : document.documentElement.dataset.morphActive || "";
+                      : el.matches?.(".amenity-spot")
+                        ? "amenity"
+                        : el.matches?.(".station-sheet")
+                          ? "station"
+                          : document.documentElement.dataset.morphActive || "";
             document.documentElement.dataset.morphDone = target;
             document.documentElement.dataset.morphActive = "";
         },

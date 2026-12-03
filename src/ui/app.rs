@@ -3327,7 +3327,6 @@ fn handle_navigation_back(
                 Screen::Route(_) => "route",
                 Screen::Journey { .. } => "journey",
                 Screen::JourneyDetail { .. } => "detail",
-                Screen::WalkNavigation(_) => "walknav",
                 Screen::PickDestination => "picker",
                 Screen::MtrStation { .. } => "station",
                 Screen::AmenitySpot(_) => "amenity",
@@ -9756,7 +9755,8 @@ fn JourneyDetailScreen(
         // Same structure as the results screen: the back button stays
         // outside the scroller so the sheet can scroll under it.
         header {
-            class: if under { "journey-header nav-under" } else { "journey-header" },
+            class: if under { "journey-header detail-header nav-under" } else { "journey-header detail-header" },
+            "inert": under.then_some(""),
             button {
                 class: "map-tool journey-back",
                 aria_label: "{text(lang, Text::Back)}",
@@ -9770,6 +9770,7 @@ fn JourneyDetailScreen(
             } else {
                 "journey-screen detail-screen"
             },
+            "inert": under.then_some(""),
             "data-draggable-sheet": "route",
             section {
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
@@ -9841,8 +9842,6 @@ fn JourneyDetailScreen(
                                             if let Some(request) = request {
                                                 button {
                                                     class: "walk-nav-start",
-                                                    "data-morph-src": "walknav",
-                                                    "data-morph-key": "walk-{leg_index}",
                                                     onclick: move |_| {
                                                         haptic(Haptic::Medium);
                                                         on_start_walk.call(request.clone());
