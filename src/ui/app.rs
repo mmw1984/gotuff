@@ -3281,7 +3281,6 @@ fn handle_navigation_back(
             let morph_close = morph_target != "route" || !home_landing;
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
-document.documentElement.dataset.morphDone = "";
 const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
 if (m) delete window.__hkMorphStack[{leaving_depth}];
 // Landing on home: the sheet region must stay empty while the closing page
