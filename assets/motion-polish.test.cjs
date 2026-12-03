@@ -117,6 +117,19 @@ test('element morphs stay single-motion in Safari layouts', () => {
   assert.ok(css.includes('body.morph-closing .route-detail[data-dismissed],\nbody.morph-closing .journey-screen[data-dismissed] {\n  transform: none !important;\n  transition: none !important;'));
 });
 
+test('wide Search to Route uses local tablet coordinates and a reversible desktop column', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /setProperty\(prefix \+ "-shell-width", sr.right - sr.left \+ "px"\)/);
+  for (const edge of ['top', 'right', 'bottom', 'left']) {
+    assert.ok(css.includes(`var(--morph-local-${edge}, var(--morph-from-${edge},`));
+    assert.ok(css.includes(`--morph-local-${edge}: calc(`));
+  }
+  assert.match(css, /min-width: 1180px[\s\S]*animation: route-column-in 260ms[\s\S]*transform: translateX\(24px\) !important/);
+  assert.match(css, /data-morph-done="route"[^\n]*\.route-detail:not\(\[data-dismissed\]\) \{\s*animation: none;/);
+  assert.match(sheet, /event.animationName !== "route-column-in"/);
+  assert.match(app, /const clipExit = \{morph_close\} && !crossColumn/);
+});
+
 test('splash stays up until the persisted onboarding state is known', () => {
   assert.match(app, /Delay::new\(Duration::from_millis\(750\)\)\.await;[\s\S]*?while onboarded\.peek\(\)\.is_none\(\)[\s\S]*?dismiss_splash/);
   assert.match(app, /if main_css_ready\(\) && onboarded\(\)\.is_some\(\) \{\s*dismiss_splash/);

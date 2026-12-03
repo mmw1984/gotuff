@@ -6056,7 +6056,10 @@ body.morph-sheet-return .home-bottom-glass {
    the replay reads as the card vanishing then popping back. Any replayed
    animation just completes instantly. No !important so morph-close still
    wins on real Back exits. */
-html[data-morph-done="route"] .route-detail,
+html[data-morph-done="route"]:not([data-morph-active="route"]) .route-detail:not([data-dismissed]) {
+  animation: none;
+}
+
 html[data-morph-done="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
 html[data-morph-done="detail"] .journey-screen.detail-screen,
 html[data-morph-done="picker"] .destination-picker,
@@ -6095,8 +6098,10 @@ body.morph-closing .journey-header:not(.nav-under) {
 @keyframes morph-open {
   from {
     clip-path: inset(
-      var(--morph-from-top, 40vh) var(--morph-from-right, 0px)
-      var(--morph-from-bottom, 40vh) var(--morph-from-left, 0px)
+      var(--morph-local-top, var(--morph-from-top, 40vh))
+      var(--morph-local-right, var(--morph-from-right, 0px))
+      var(--morph-local-bottom, var(--morph-from-bottom, 40vh))
+      var(--morph-local-left, var(--morph-from-left, 0px))
       round var(--morph-from-radius, 14px)
     );
   }
@@ -7610,6 +7615,16 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
     animation: regular-panel-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
+  html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {
+    --morph-local-top: calc(var(--morph-from-top) - var(--rw-inset-t));
+    --morph-local-right: calc(var(--morph-from-right) - var(--rw-inset-r));
+    --morph-local-bottom: calc(var(--morph-from-bottom) - var(--rw-inset-b));
+    --morph-local-left: calc(
+      var(--morph-from-left) + var(--rw-panel-w) + var(--rw-inset-r) -
+        var(--morph-from-shell-width)
+    );
+  }
+
   .route-detail::before,
   .route-detail::after {
     opacity: 0;
@@ -7656,6 +7671,21 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
    two columns frame a clear central viewport instead of stretching one
    phone sheet across the screen. */
 @media (min-width: 1180px) and (min-height: 640px) {
+  @keyframes route-column-in {
+    from { opacity: 0; translate: 24px 0; }
+    to { opacity: 1; translate: 0 0; }
+  }
+
+  html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {
+    animation: route-column-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+
+  body.nav-exiting-search .route-detail[data-dismissed] {
+    opacity: 0;
+    transform: translateX(24px) !important;
+    transition: transform 220ms ease-in, opacity 220ms ease-in !important;
+  }
+
   :root {
     --rw-panel-w: clamp(420px, 30vw, 520px);
     --rw-nav-w: clamp(370px, 27vw, 440px);
@@ -7788,7 +7818,12 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
 
 @media (min-width: 600px) and (min-height: 480px) and (prefers-reduced-motion: reduce) {
   .route-detail,
-  html[data-morph-active="route"] .route-detail {
+  html[data-morph-active="route"] .route-detail,
+  html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {
     animation: none;
+  }
+
+  body.nav-exiting-search .route-detail[data-dismissed] {
+    transition: none !important;
   }
 }

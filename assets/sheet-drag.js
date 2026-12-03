@@ -20,6 +20,7 @@
             document.querySelector(".app-shell") || document.documentElement;
         const sr = shell.getBoundingClientRect();
         const s = document.documentElement.style;
+        s.setProperty(prefix + "-shell-width", sr.right - sr.left + "px");
         s.setProperty(prefix + "-top", rect.top - sr.top + "px");
         s.setProperty(
             prefix + "-right",
@@ -162,6 +163,7 @@
             if (
                 event.animationName !== "morph-open" &&
                 event.animationName !== "morph-open-flip" &&
+                event.animationName !== "route-column-in" &&
                 !(
                     event.animationName === "screen-push-in" &&
                     event.target.matches?.(".route-detail")

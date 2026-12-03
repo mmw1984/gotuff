@@ -3284,6 +3284,9 @@ fn handle_navigation_back(
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
 const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
+const crossColumn = "{morph_target}" === "route" &&
+    matchMedia("(min-width: 1180px) and (min-height: 640px)").matches;
+const clipExit = {morph_close} && !crossColumn && m?.target === "{morph_target}";
 if (m) delete window.__hkMorphStack[{leaving_depth}];
 // Landing on home: the sheet region must stay empty while the closing page
 // owns it — park the sheet for the whole exit; the flip's follow-up call
@@ -3297,7 +3300,7 @@ if ("{morph_target}" === "route") {{
         window.hkMap?.clearHomeCamera?.();
     }}
 }}
-if ({morph_close} && m && m.target === "{morph_target}") {{
+if (clipExit) {{
     const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
     const rect = src ? src.getBoundingClientRect() : m;
     window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, m.height <= 44 ? m.height / 2 : 14);
@@ -3306,7 +3309,7 @@ if ({morph_close} && m && m.target === "{morph_target}") {{
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     el.setAttribute("{attr}", "");
     let frameDrivenClose = false;
-    if ({morph_close} && m && m.target === "{morph_target}") {{
+    if (clipExit) {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
         frameDrivenClose = window.__hkMorphCloseMainThread?.(morphEl) === true;
     }}
