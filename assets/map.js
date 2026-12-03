@@ -2712,6 +2712,10 @@
             : [],
       };
       rawStops = featureCollection(features || []);
+      // Snap even before the style finishes loading: addLayers consumes the
+      // `stops` collection directly, so deferring this until `loaded` would
+      // publish the provisional stop coordinates with the final road line.
+      applyStops();
       if (loaded) {
         map.getSource("hk-route").setData(route);
         map.setPaintProperty("hk-route-line", "line-color", routeColour);
@@ -2722,7 +2726,6 @@
           "circle-color",
           mixColorWithWhite(routeColour, 50),
         );
-        applyStops();
         renderSelectedMarker();
       }
       lastFitCoordinates = coordinates;

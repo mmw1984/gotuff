@@ -134,6 +134,7 @@ test('bundled route shapes resolve before the expensive road estimate fallback',
 
 test('road geometry replaces route stops and camera fit in one bridge commit', () => {
   assert.match(map, /setRouteStopsFit\(coordinates, colour, features, focus\)/);
+  assert.match(map, /rawStops = featureCollection\(features \|\| \[\]\);[\s\S]{0,360}applyStops\(\);\s*if \(loaded\)/);
   assert.match(app, /map::set_route_stops_fit\(&coordinates, &colour, &map_stops, focus\);/);
   assert.doesNotMatch(app, /map::set_route\(&coordinates, &colour, false\);\s*map::fit_route_wide\(&coordinates\);/);
   assert.match(app, /map::set_route\(&estimate, &colour, false\);\s*map::fit_route_wide\(&estimate\);/);
