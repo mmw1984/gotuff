@@ -127,7 +127,7 @@ test('home sheet expands by scrolling, same model as the route sheet', () => {
 test('regular-width route identity floats on the free map in compact badge form', () => {
   const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
   assert.match(app, /strong \{ class: "\{floating_route_class\}", style: "color: \{route\.colour\(\)\};", "\{floating_route_label\}" \}/);
-  assert.match(css, /\.route-map-label \{\s*right: var\(--rw-free-r\);\s*bottom: var\(--rw-inset-b\);\s*left: auto;/);
+  assert.match(css, /\.route-map-label \{\s*position: fixed;\s*bottom: calc\(var\(--route-sheet-compact\) \+ 8px\);\s*left: 18px;/);
   assert.match(css, /\.route-map-label-number \{\s*display: none;/);
   assert.match(css, /\.wrc-route-number \{\s*display: inline-flex;/);
   assert.match(css, /font-size: 36px;/);
@@ -142,6 +142,6 @@ test('regular-width route identity floats on the free map in compact badge form'
   assert.match(css, /\.wrc-etas \{\s*display: flex;/);
   assert.match(css, /\.wrc-eta \{\s*display: flex;\s*flex: 1 1 0;/);
   assert.match(css, /\.wrc-eta-num \{[^]*?font-size: 32px;/);
-  assert.match(css, /\.route-map-tools \{\s*z-index: 5;\s*top: calc\(var\(--rw-inset-t\) \+ 56px\);\s*right: var\(--rw-free-r\);/);
-  assert.match(css, /\.map-tool\.close \{\s*top: calc\(var\(--rw-inset-t\) \+ 8px\);\s*left: auto;\s*right: var\(--rw-free-r\);/);
+  assert.match(css, /100dvh - var\(--route-sheet-compact\)/);
+  assert.match(css, /\.map-tool\.close \{/);
 });

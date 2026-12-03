@@ -122,14 +122,17 @@ test('splash stays up until the persisted onboarding state is known', () => {
   assert.match(app, /if main_css_ready\(\) && onboarded\(\)\.is_some\(\) \{\s*dismiss_splash/);
 });
 
-test('exit unmount timers outlast their visible animations', () => {
+test('exit unmounts wait for the visible animations to finish', () => {
   const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
   assert.match(onboarding, /FINISH_DELAY: Duration = Duration::from_millis\(1_200\)/);
   const delays = [...css.matchAll(/\.confetti:nth-child\(\d+\) \{[\s\S]*?animation-delay: (\d+)ms;/g)].map((match) => Number(match[1]));
   assert.ok(Math.max(...delays) + 1000 <= 1200, 'last confetti piece must finish before onboarding unmounts');
   assert.match(app, /transition: opacity 260ms ease-out/);
   assert.match(app, /dismiss_splash[\s\S]*?Delay::new\(Duration::from_millis\(300\)\)/);
-  assert.match(app, /morph-close is 240ms[\s\S]*?Delay::new\(Duration::from_millis\(280\)\)/);
+  assert.match(app, /node\.addEventListener\("transitionend"/);
+  assert.match(app, /node\.addEventListener\("animationend"/);
+  assert.match(app, /kind: "done"/);
+  assert.match(app, /let _ = evaluation\.recv::<MapEvent>\(\)\.await;/);
 });
 
 test('route close keeps its rendered state through the exit animation', () => {

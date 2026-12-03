@@ -125,8 +125,15 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(map, /nativeDetailBack = true/);
   assert.match(map, /popstate[\s\S]*!nativeDetailBack[\s\S]*commitBack/);
   assert.match(map, /if \(progress <= 0\) return;/);
-  assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(liveSheet\(f\)\)/);
-  assert.equal((sheet.match(/const t = Math\.max\(0, Math\.min\(1, \(now - t0\) \/ DUR\)\)/g) || []).length, 2);
+  assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(sheet\)/);
+  assert.match(sheet, /transition[\s\S]*transform \$\{duration\}ms \$\{easeOutCubic\}[\s\S]*important/);
+  assert.match(sheet, /f\.motionActive && sheet[\s\S]*getComputedStyle\(sheet\)\.transform/);
+  const clearParts = sheet.match(/const clearParts = \(f\) => \{([\s\S]*?)\n    \};/)?.[1] || '';
+  assert.ok(clearParts, 'missing clearParts');
+  assert.doesNotMatch(clearParts, /style\.visibility = ""/, 'clearing inline visibility re-hides the returning sheet before Home flips back in');
+  assert.match(css, /\.home-overlay\.home-returning \.nearby-sheet/);
+  assert.match(app, /transitionend[\s\S]*propertyName === "transform"/);
+  assert.match(app, /let _ = evaluation\.recv::<MapEvent>\(\)\.await;/);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);
 });

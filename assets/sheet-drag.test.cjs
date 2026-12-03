@@ -9,6 +9,7 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     const listeners = new Map();
     const frames = [];
     const observers = new Map();
+    const pendingTimeouts = [];
     const style = new Map();
     const rootStyle = new Map();
     const attributes = new Map();
@@ -65,9 +66,17 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     let freshSearch = null;
     let prewarmSearch = null;
     let routeMounted = false;
+    const nearbyStyle = {};
+    nearbyStyle.setProperty = (name, value) => {
+        nearbyStyle[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+    };
+    nearbyStyle.removeProperty = (name) => {
+        delete nearbyStyle[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())];
+    };
     const nearbySheet = {
         isConnected: true,
-        style: {},
+        style: nearbyStyle,
+        addEventListener: () => {},
         getBoundingClientRect: () => ({ top: nearbyTop, height: 4610 }),
     };
     const bodyClassAdds = [];
@@ -80,7 +89,14 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         innerHeight: 1000,
         addEventListener: (type, callback) => listeners.set("window:" + type, callback),
         matchMedia: () => ({ matches: false }),
-        setTimeout: (fn) => { fn(); return 0; },
+        setTimeout: (fn, ms = 0) => {
+            if (ms >= 100) {
+                pendingTimeouts.push(fn);
+                return pendingTimeouts.length;
+            }
+            fn();
+            return 0;
+        },
     };
     vm.runInNewContext(script, {
         document: {
@@ -100,7 +116,14 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
                 : selector.includes("map-tool.close") ? closeButton : null,
         },
         matchMedia: () => ({ matches: false }),
-        setTimeout: (fn) => { fn(); return 0; },
+        setTimeout: (fn, ms = 0) => {
+            if (ms >= 100) {
+                pendingTimeouts.push(fn);
+                return pendingTimeouts.length;
+            }
+            fn();
+            return 0;
+        },
         clearTimeout: () => {},
         requestAnimationFrame: (fn) => frames.push(fn),
         cancelAnimationFrame: () => {},
@@ -119,6 +142,8 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     sheet.panel = panel;
     return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, nearbySheet, emitWindow(type) {
         listeners.get("window:" + type)();
+    }, runTimeouts() {
+        for (const callback of pendingTimeouts.splice(0)) callback();
     }, emit(type, payload) {
         listeners.get(type)({ type, isPrimary: true, button: 0, pointerId: 1, clientX: 0, clientY: 0, target, ...payload });
     }, clickRouteRow() {
@@ -180,7 +205,7 @@ test("the search pill tap anchors the transition to the visible nearby sheet", (
     assert.equal(full.rootStyle.get("--search-home-top"), "0px");
 });
 
-test("route open moves the home sheet by its visible height, not its full content height", () => {
+test("route open targets the home sheet visible height, not its full content height", () => {
     const env = setup("route", { nearbyTop: 553.6 });
     env.clickRouteRow();
     env.mountRoute();
@@ -189,7 +214,7 @@ test("route open moves the home sheet by its visible height, not its full conten
 
     const offset = Number(env.nearbySheet.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1]);
     const visibleDistance = 810 - 553.6 + 32;
-    assert.ok(Math.abs(offset - visibleDistance * 0.875) < 0.01, `offset ${offset} should track the visible sheet height`);
+    assert.ok(Math.abs(offset - visibleDistance) < 0.01, `offset ${offset} should target the visible sheet height`);
     assert.ok(offset < 300, `offset ${offset} must not use the multi-screen content height`);
 });
 
@@ -306,10 +331,11 @@ test("route sheet expands when the container scrolls past the halfway threshold"
 });
 
 test("pulling down past 90px at the top dismisses the sheet", () => {
-    const { sheet, attributes, closeButton, emitTouch } = setup("route", { scrollTop: 0 });
+    const { sheet, attributes, closeButton, emitTouch, runTimeouts } = setup("route", { scrollTop: 0 });
     emitTouch("touchstart", 300);
     emitTouch("touchmove", 395);
     emitTouch("touchend", 395);
+    runTimeouts();
     assert.equal(attributes.get("data-dismissed"), "");
     assert.equal(closeButton.clicks, 1);
 });

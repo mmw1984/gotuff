@@ -249,27 +249,108 @@
     const moveParts = (f, off) => {
         for (const el of liveParts(f)) {
             el.style.visibility = "visible";
+            el.style.willChange = "transform";
             el.style.transform = `translateY(${off}px)`;
         }
     };
-    // rAF coalescing can advance f.offset several frames past the transform
-    // that actually painted. Reversing from that logical value makes the
-    // sheet jump farther down before it returns, so read the painted inline
-    // transform when it exists and treat it as the truth.
+    const cancelMotion = (f) => {
+        f.motionToken = (f.motionToken || 0) + 1;
+        f.motionActive = false;
+    };
+    const transformY = (transform) => {
+        if (!transform || transform === "none") return NaN;
+        const values = transform.match(/matrix3d?\(([^)]+)\)/)?.[1].split(",");
+        if (!values) return NaN;
+        const index = values.length === 16 ? 13 : 5;
+        const y = Number.parseFloat(values[index]);
+        return Number.isFinite(y) ? y : NaN;
+    };
+    // rAF-driven sheet motion is main-thread bound: when Dioxus is busy the
+    // route's compositor transform finishes while the home sheet is still
+    // parked, exposing a bare-map flash. Sheet motion therefore uses a CSS
+    // transform transition committed in the same style pass as the route exit;
+    // while it is active, computed style is the authoritative reversal point.
     const currentSheetOffset = (f) => {
-        // A remounted Home sheet starts with no inline transform. Read the
-        // previous sheet node first — even after it disconnects, its inline
-        // transform is still the last painted parked position. Falling back
-        // to the fresh node here made Back park the remount at a recalculated,
-        // larger distance before returning (a visible downward flicker).
         const inlineOffset = (sheet) => {
             const match = sheet?.style.transform.match(/translateY\((-?[\d.]+)px\)/);
             return match ? Number.parseFloat(match[1]) : NaN;
         };
+        const sheet = f.sheet?.isConnected ? f.sheet : liveSheet(f);
+        if (f.motionActive && sheet) {
+            const computed = transformY(getComputedStyle(sheet).transform);
+            if (Number.isFinite(computed)) return computed;
+        }
         const painted = inlineOffset(f.sheet);
         if (Number.isFinite(painted)) return painted;
-        const remount = inlineOffset(liveSheet(f));
+        const remount = inlineOffset(sheet);
         return Number.isFinite(remount) ? remount : f.offset || 0;
+    };
+    const easeOutCubic = "cubic-bezier(0.215, 0.61, 0.355, 1)";
+    const animateFadeParts = (f, from, to, duration) => {
+        const els = [...(document.querySelectorAll?.(".home-locate, .home-map-watermark") || [])];
+        if (!els.length) return;
+        for (const el of els) {
+            el.style.setProperty("transition", "none", "important");
+            el.style.opacity = String(from);
+        }
+        void els[0].offsetWidth;
+        for (const el of els) {
+            el.style.setProperty("transition", `opacity ${duration}ms ease-out`, "important");
+            el.style.opacity = String(to);
+        }
+    };
+    // `.morph-under` disables ordinary transitions with !important, so the
+    // motion transition must be inline-important to win that cascade. Keeping
+    // it a transition (rather than rAF/WAAPI) makes it start in the same style
+    // commit as `.route-detail[data-dismissed]` instead of waiting for the
+    // blocked main thread to produce another frame.
+    const animateParts = (f, from, to, duration, done) => {
+        cancelMotion(f);
+        const parts = liveParts(f);
+        for (const el of parts) {
+            el.style.visibility = "visible";
+            el.style.willChange = "transform";
+            el.style.setProperty("transition", "none", "important");
+            el.style.transform = `translateY(${from}px)`;
+        }
+        if (!parts.length) {
+            done();
+            return;
+        }
+        void parts[0].offsetWidth;
+        const token = (f.motionToken = (f.motionToken || 0) + 1);
+        f.motionActive = true;
+        let remaining = parts.length;
+        const complete = () => {
+            if (f.motionToken !== token || !f.motionActive) return;
+            f.motionActive = false;
+            for (const el of liveParts(f)) {
+                el.style.transition = "";
+                el.style.transform = `translateY(${to}px)`;
+            }
+            done();
+        };
+        for (const el of parts) {
+            el.addEventListener(
+                "transitionend",
+                (event) => {
+                    if (event.propertyName !== "transform") return;
+                    remaining -= 1;
+                    if (remaining <= 0) complete();
+                },
+                { once: true },
+            );
+            el.style.setProperty(
+                "transition",
+                `transform ${duration}ms ${easeOutCubic}`,
+                "important",
+            );
+            el.style.transform = `translateY(${to}px)`;
+        }
+        // Fallback only: when the main thread is blocked the transition may
+        // not have started by duration+100ms, so premature cleanup would turn
+        // the synchronized motion into a jump. transitionend is the real end.
+        setTimeout(complete, duration + 700);
     };
     // Map chrome that is not anchored to the sheet fades instead of popping
     // away when the temporary keep-alive Home overlay unmounts.
@@ -281,7 +362,12 @@
     };
     const clearParts = (f) => {
         for (const el of liveParts(f)) {
-            el.style.visibility = "";
+            // Keep the inline visibility state. `.home-returning` hides these
+            // elements again if the inline `visible` is removed before Rust
+            // flips Home back in, recreating the bare-map flash after the
+            // return transition has already finished.
+            el.style.willChange = "";
+            el.style.transition = "";
             el.style.transform = "";
         }
         for (const el of document.querySelectorAll?.(".home-locate, .home-map-watermark") || []) {
@@ -369,29 +455,17 @@
                 document.body.classList.remove("morph-sheet-return");
             }
         }, 900);
-        const t0 = performance.now();
-        const DUR = 260;
-        const ease = (t) => 1 - Math.pow(1 - t, 3);
-        const back = (now) => {
-            const sheet = liveSheet(f);
-            if (!sheet) {
-                // The returning Home hasn't remounted yet — keep looking a
-                // beat, then let it land on its own rather than strand it.
-                if (now - t0 < 800) requestAnimationFrame(back);
-                return;
-            }
-            f.sheet = sheet;
-            const t = Math.max(0, Math.min(1, (now - t0) / DUR));
-            const off = from * (1 - ease(t));
-            moveParts(f, off);
-            fadeParts(f, ease(t));
-            if (t < 1) {
-                requestAnimationFrame(back);
-            } else {
-                clearParts(f);
-            }
-        };
-        requestAnimationFrame(back);
+        const sheet = liveSheet(f);
+        if (!sheet) {
+            clearParts(f);
+            return;
+        }
+        f.sheet = sheet;
+        animateFadeParts(f, 0, 1, 260);
+        animateParts(f, from, 0, 260, () => {
+            f.offset = 0;
+            clearParts(f);
+        });
     };
     const slideRouteSheetOut = (src) => {
         window.__hkMorphFlipCancel();
@@ -402,19 +476,11 @@
         const distance = sheetExitDistance(sheet);
         const f = { sheet, dead: false, offset: 0 };
         window.__hkMorphFlip = f;
-        const t0 = performance.now();
-        const DUR = 320;
-        const ease = (t) => 1 - Math.pow(1 - t, 3);
-        const step = (now) => {
+        animateFadeParts(f, 1, 0, 240);
+        animateParts(f, 0, distance, 320, () => {
             if (f.dead) return;
-            const t = Math.max(0, Math.min(1, (now - t0) / DUR));
-            f.offset = distance * ease(t);
-            moveParts(f, f.offset);
-            fadeParts(f, Math.max(0, 1 - t * 1.35));
-            if (t < 1) {
-                requestAnimationFrame(step);
-                return;
-            }
+            f.offset = distance;
+            fadeParts(f, 0);
             // Park it just off-screen under the pushed page; cancel slides it
             // back up from here rather than popping it into view.
             sheet.style.visibility = "hidden";
@@ -429,8 +495,7 @@
                     window.__hkMorphFlipCancel();
                 }
             }, 400);
-        };
-        requestAnimationFrame(step);
+        });
     };
 
     // Optional-call: the JS unit tests mock `document` without listeners.

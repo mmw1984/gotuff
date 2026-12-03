@@ -1862,7 +1862,7 @@
   function sheetLayoutRect(sheet) {
     const rect = sheet?.getBoundingClientRect();
     if (!sheet || !rect) return rect;
-    const container = sheet.closest(".route-detail, .journey-screen");
+    const container = sheet.closest?.(".route-detail, .journey-screen");
     if (!container || container.style.transform) return rect;
     const transform = getComputedStyle(container).transform;
     if (!transform || transform === "none") return rect;

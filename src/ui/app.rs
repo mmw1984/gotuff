@@ -3294,6 +3294,41 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         window.__hkMorphCloseMainThread?.(morphEl);
     }}
     document.body.classList.add("{reveal}");
+    const exitTargets = [el];
+    if ({home_landing}) {{
+        const returningSheet = document.querySelector(".nearby-sheet");
+        if (returningSheet?.style.transition.includes("transform")) {{
+            exitTargets.push(returningSheet);
+        }}
+    }}
+    let pendingExitTargets = 0;
+    for (const node of exitTargets) {{
+        pendingExitTargets += 1;
+        let finished = false;
+        let fallback = 0;
+        const finish = () => {{
+            if (finished) return;
+            finished = true;
+            clearTimeout(fallback);
+            pendingExitTargets -= 1;
+            if (pendingExitTargets <= 0) {{
+                dioxus.send({{ id: "", kind: "done" }});
+            }}
+        }};
+        const restartFallback = () => {{
+            clearTimeout(fallback);
+            fallback = setTimeout(finish, 420);
+        }};
+        node.addEventListener("transitionend", (event) => {{
+            if (event.target === node && event.propertyName === "transform") finish();
+        }}, {{ once: true }});
+        node.addEventListener("animationend", (event) => {{
+            if (event.target === node) finish();
+        }}, {{ once: true }});
+        node.addEventListener("transitionstart", restartFallback, {{ once: true }});
+        node.addEventListener("animationstart", restartFallback, {{ once: true }});
+        fallback = setTimeout(finish, 1000);
+    }}
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
     dioxus.send({{ id: "", kind: "now" }});
@@ -3306,10 +3341,13 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                     .map(|event| event.kind == "wait")
                     .unwrap_or(false);
                 if wait {
-                    // Outlast the longest marked exit — morph-close is 240ms,
-                    // the slide-down transition 220ms — so the page isn't cut
-                    // before its final frame.
-                    Delay::new(Duration::from_millis(280)).await;
+                    // Wait for the real visual exit (`transitionend` /
+                    // `animationend`, with a browser-side fallback) instead of
+                    // cutting the page after a fixed delay. Under WebView
+                    // jank the fixed delay elapsed before the animation had
+                    // even started, exposing Home while its sheet was still
+                    // returning — the bare-map flash.
+                    let _ = evaluation.recv::<MapEvent>().await;
                 }
                 // Pop and flip together — recomputing the landing page so a
                 // second back press during the exit can't strand the stack,
