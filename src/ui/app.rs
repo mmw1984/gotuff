@@ -29,7 +29,7 @@ use super::tram::TramNotice;
 use crate::api::tram;
 
 const TRAM_LINE_COLOUR: &str = "#005a33";
-const JOINT_ROUTE_NUMBER_STYLE: &str = "background-image: linear-gradient(90deg, #0053B9 0%, #0053B9 45%, #EE171F 55%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;";
+const JOINT_ROUTE_NUMBER_STYLE: &str = "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum HomeMode {
@@ -90,9 +90,9 @@ static SEARCH_CLOSING: GlobalSignal<bool> = Signal::global(|| false);
 /// another delayed flip on top of it.
 static NAV_EXITING: GlobalSignal<bool> = Signal::global(|| false);
 
-/// Home-family screens stay mounted underneath while a pushed page's
-/// element-anchored clip morph grows — the "from" half of the seamless
-/// transition. Cleared ~450ms after the push, when morph-open has ended.
+/// Home-family screens stay mounted underneath while a pushed page is open —
+/// first as the visible "from" half of the seamless transition, then as
+/// hidden stateful backing so Back can reveal the same rows without a remount.
 static MORPH_HOME_UNDER: GlobalSignal<bool> = Signal::global(|| false);
 
 static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
@@ -3244,11 +3244,12 @@ fn handle_navigation_back(
             // morph-close shrinks onto the real home content instead of a
             // bare map that pops the sheet back in at the flip.
             if is_home_family(&peek_next) {
+                // Keep Home alive until the navigation flip itself. A fixed
+                // timeout can fire while a janky WebView is still waiting for
+                // the exit completion fallback, removing the revealed sheet
+                // and remounting it a moment later — the visible one-second
+                // disappearance after Back.
                 *MORPH_HOME_UNDER.write() = true;
-                spawn(async move {
-                    Delay::new(Duration::from_millis(650)).await;
-                    *MORPH_HOME_UNDER.write() = false;
-                });
             }
             // Reveal only the page directly underneath while the exit
             // plays — deeper keep-alive pages stay hidden.
@@ -3347,7 +3348,7 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         const hasExitMotion = (node === el && frameDrivenClose) ||
             parseFloat(computed.transitionDuration) > 0 ||
             parseFloat(computed.animationDuration) > 0;
-        fallback = setTimeout(finish, hasExitMotion ? 1000 : 40);
+        fallback = setTimeout(finish, hasExitMotion ? 620 : 40);
     }}
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
@@ -3410,6 +3411,9 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                     map::clear();
                 }
                 screen.set(final_next.clone());
+                if is_home_family(&final_next) {
+                    *MORPH_HOME_UNDER.write() = false;
+                }
                 refit_revealed_page(&final_next, &leaving_screen);
                 *NAV_EXITING.write() = false;
             });
@@ -3436,6 +3440,9 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
         map::clear();
     }
     screen.set(final_next.clone());
+    if is_home_family(&final_next) {
+        *MORPH_HOME_UNDER.write() = false;
+    }
     refit_revealed_page(&final_next, &leaving_screen);
 }
 
@@ -5334,6 +5341,13 @@ fn RouteDetail(
     let mut refresh_task = use_signal(|| None::<Task>);
     let mut expanded = use_signal(|| false);
     let mut earlier_expanded = use_signal(|| false);
+    let mut timeline_limit = use_signal(|| 24_usize);
+    use_effect(move || {
+        spawn(async move {
+            Delay::new(Duration::from_millis(430)).await;
+            timeline_limit.set(usize::MAX);
+        });
+    });
     let mut source_menu_open = use_signal(|| false);
     let mut dir_page_target = use_signal(|| None::<RouteSelection>);
     let route_for_target = route.clone();
@@ -5781,9 +5795,7 @@ fn RouteDetail(
                         (stop.lat, stop.lon) =
                             api::shape::point_at_distance(&shape, &distances, distance);
                     }
-                    map::set_route(&coordinates, &colour, false);
-                    map::fit_route_wide(&coordinates);
-                    map::set_stops(&map_stops);
+                    map::set_route_stops_fit(&coordinates, &colour, &map_stops, focus);
                     projected_map_stops.set(map_stops);
                 });
                 map_task.set(Some(task));
@@ -6681,13 +6693,15 @@ fn RouteDetail(
                                 }
                                 div { class: if earlier_expanded() { "timeline-earlier open" } else { "timeline-earlier" },
                                     div { class: "timeline-earlier-in",
-                                        for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
-                                            {render_stop(index, stop)}
+                                        if earlier_expanded() {
+                                            for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
+                                                {render_stop(index, stop)}
+                                            }
                                         }
                                     }
                                 }
                             }
-                            for (index, stop) in route_stops.iter().enumerate().skip(selected_index.unwrap_or(0)) {
+                            for (index, stop) in route_stops.iter().enumerate().skip(selected_index.unwrap_or(0)).take(timeline_limit()) {
                                 {render_stop(index, stop)}
                             }
                         },

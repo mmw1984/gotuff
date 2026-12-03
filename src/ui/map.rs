@@ -208,6 +208,16 @@ pub fn set_stops(stops: &[MapStop]) {
     invoke(&format!("setStops({stops})"));
 }
 
+pub fn set_route_stops_fit(
+    coordinates: &[[f64; 2]],
+    colour: &str,
+    stops: &[MapStop],
+    focus: Option<[f64; 2]>,
+) {
+    let payload = serde_json::json!([coordinates, colour, stops, focus]);
+    invoke(&format!("setRouteStopsFit(...{payload})"));
+}
+
 /// Home-only track overlay, kept on separate map sources from route detail so
 /// hiding Home cannot erase a detail polyline when bridge evals race.
 pub fn set_home_track(lines: &[Vec<[f64; 2]>], colour: &str) {

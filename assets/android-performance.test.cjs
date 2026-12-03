@@ -22,9 +22,17 @@ test('home tram overlay cannot erase route detail geometry', () => {
   assert.match(map, /setHomeStops\(features\)/);
 });
 
-test('joint bus detail ETA card is half Citybus blue and half KMB red', () => {
+test('joint bus detail surfaces keep the diagonal Citybus blue and KMB red split', () => {
   assert.match(app, /route-arrival-card joint/);
-  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?#0053b9 0%, #0053b9 30%, #ee171f 70%, #ee171f 100%/);
+  assert.match(app, /linear-gradient\(to bottom right, #0053B9 0%, #0053B9 49\.5%, #EE171F 50\.5%, #EE171F 100%\)/);
+  assert.match(css, /\.result-number\.joint \{[\s\S]*?linear-gradient\(to bottom right, #0053b9 0%, #0053b9 49\.5%, #ee171f 50\.5%, #ee171f 100%\)/);
+  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?linear-gradient\(135deg, #0053b9 0%, #0053b9 30%, #ee171f 70%, #ee171f 100%\)/);
+});
+
+test('home keep-alive backing cannot time out before the route exit flips', () => {
+  assert.doesNotMatch(app, /Delay::new\(Duration::from_millis\(650\)\)[\s\S]{0,120}MORPH_HOME_UNDER/);
+  assert.match(css, /html\[data-morph-done="route"\] \.home-overlay\.morph-under \{[\s\S]*?opacity: 0;/);
+  assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 620 : 40\)/);
 });
 
 test('performance degradation is stepped and preserves search animationend state', () => {
@@ -124,9 +132,10 @@ test('bundled route shapes resolve before the expensive road estimate fallback',
   assert.match(app, /if bundled_shape\.is_none\(\)\s*&& matches!\(route, RouteSelection::Bus\(_\) \| RouteSelection::Gmb \{ \.\. \}\)/);
 });
 
-test('road geometry refits wide route cameras after replacing stop-only bounds', () => {
-  assert.match(map, /fitWide\(coordinates\)/);
-  assert.match(app, /map::set_route\(&coordinates, &colour, false\);\s*map::fit_route_wide\(&coordinates\);/);
+test('road geometry replaces route stops and camera fit in one bridge commit', () => {
+  assert.match(map, /setRouteStopsFit\(coordinates, colour, features, focus\)/);
+  assert.match(app, /map::set_route_stops_fit\(&coordinates, &colour, &map_stops, focus\);/);
+  assert.doesNotMatch(app, /map::set_route\(&coordinates, &colour, false\);\s*map::fit_route_wide\(&coordinates\);/);
   assert.match(app, /map::set_route\(&estimate, &colour, false\);\s*map::fit_route_wide\(&estimate\);/);
 });
 
@@ -151,7 +160,6 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(sheet, /dispatchEvent\(new Event\("hk-morph-close-done"\)\)/);
   assert.match(sheet, /__hkMorphCloseFrame = requestAnimationFrame\(writeFrame\);\s*return true;/);
   assert.match(app, /hk-morph-close-done/);
-  assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 1000 : 40\)/);
   assert.match(app, /let _ = evaluation\.recv::<MapEvent>\(\)\.await;/);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);

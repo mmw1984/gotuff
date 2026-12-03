@@ -2692,6 +2692,47 @@
       rawStops = featureCollection(features || []);
       applyStops();
     },
+    // Route detail's real geometry arrives after the first provisional paint.
+    // Replace line, snapped stops and camera request in one bridge call so the
+    // map cannot show a frame where only one of the three has advanced.
+    setRouteStopsFit(coordinates, colour, features, focus) {
+      routeProvisional = false;
+      routeColour = colour || "#0053B9";
+      route = {
+        type: "FeatureCollection",
+        features:
+          coordinates && coordinates.length > 1
+            ? [
+                {
+                  type: "Feature",
+                  geometry: { type: "LineString", coordinates },
+                  properties: {},
+                },
+              ]
+            : [],
+      };
+      rawStops = featureCollection(features || []);
+      if (loaded) {
+        map.getSource("hk-route").setData(route);
+        map.setPaintProperty("hk-route-line", "line-color", routeColour);
+        map.setPaintProperty("hk-route-outline", "line-color", "#ffffff");
+        map.setPaintProperty("hk-stops-future-outer", "circle-color", routeColour);
+        map.setPaintProperty(
+          "hk-stops-past-outer",
+          "circle-color",
+          mixColorWithWhite(routeColour, 50),
+        );
+        applyStops();
+        renderSelectedMarker();
+      }
+      lastFitCoordinates = coordinates;
+      lastFitFocus = focus;
+      pendingFit = coordinates;
+      pendingFocus = focus;
+      const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+      focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
+      applyPendingFit();
+    },
     // Journey planner: segments = [{coordinates: [[lon,lat],…], colour,
     // walk, estimated}]. Rides draw in each leg's operator colour, walks as a
     // dashed pedestrian line — `estimated` marks straight endpoint
