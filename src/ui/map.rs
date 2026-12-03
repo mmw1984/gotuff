@@ -208,6 +208,25 @@ pub fn set_stops(stops: &[MapStop]) {
     invoke(&format!("setStops({stops})"));
 }
 
+/// Home-only track overlay, kept on separate map sources from route detail so
+/// hiding Home cannot erase a detail polyline when bridge evals race.
+pub fn set_home_track(lines: &[Vec<[f64; 2]>], colour: &str) {
+    let Ok(lines) = serde_json::to_string(lines) else {
+        return;
+    };
+    let Ok(colour) = serde_json::to_string(colour) else {
+        return;
+    };
+    invoke(&format!("setHomeTrack({lines}, {colour})"));
+}
+
+pub fn set_home_stops(stops: &[MapStop]) {
+    let Ok(stops) = serde_json::to_string(stops) else {
+        return;
+    };
+    invoke(&format!("setHomeStops({stops})"));
+}
+
 /// One drawable segment of a planned journey: `walk` renders as a dashed
 /// pedestrian line, everything else as a solid line in `colour`.
 #[derive(Debug, Clone, Serialize)]

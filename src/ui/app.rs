@@ -1792,8 +1792,8 @@ pub fn App() -> Element {
                 serde_json::json!({ "type": "FeatureCollection", "features": [] }),
                 false,
             );
-            map::set_track(&[], TRAM_LINE_COLOUR);
-            map::set_stops(&[]);
+            map::set_home_track(&[], TRAM_LINE_COLOUR);
+            map::set_home_stops(&[]);
             return;
         }
         let modes = home_modes();
@@ -1918,9 +1918,9 @@ pub fn App() -> Element {
         // track appears only when the 電車 chip is explicitly selected.
         if matches!(modes, Some(HomeMode::Tram)) {
             spawn(async move {
-                map::set_track(tram::track(), TRAM_LINE_COLOUR);
+                map::set_home_track(tram::track(), TRAM_LINE_COLOUR);
                 if let Ok(stops) = tram::stops().await {
-                    map::set_stops(
+                    map::set_home_stops(
                         &stops
                             .iter()
                             .map(|stop| super::map::MapStop {
@@ -1936,8 +1936,8 @@ pub fn App() -> Element {
                 }
             });
         } else {
-            map::set_track(&[], TRAM_LINE_COLOUR);
-            map::set_stops(&[]);
+            map::set_home_track(&[], TRAM_LINE_COLOUR);
+            map::set_home_stops(&[]);
         }
     });
 
@@ -3302,11 +3302,52 @@ if ({morph_close} && m && m.target === "{morph_target}") {{
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     el.setAttribute("{attr}", "");
+    let frameDrivenClose = false;
     if ({morph_close} && m && m.target === "{morph_target}") {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
-        window.__hkMorphCloseMainThread?.(morphEl);
+        frameDrivenClose = window.__hkMorphCloseMainThread?.(morphEl) === true;
     }}
     document.body.classList.add("{reveal}");
+    const exitTargets = [el];
+    if ({home_landing}) {{
+        const returningSheet = document.querySelector(".nearby-sheet");
+        if (returningSheet?.style.transition.includes("transform")) {{
+            exitTargets.push(returningSheet);
+        }}
+    }}
+    let pendingExitTargets = 0;
+    for (const node of exitTargets) {{
+        pendingExitTargets += 1;
+        let finished = false;
+        let fallback = 0;
+        const finish = () => {{
+            if (finished) return;
+            finished = true;
+            clearTimeout(fallback);
+            pendingExitTargets -= 1;
+            if (pendingExitTargets <= 0) {{
+                dioxus.send({{ id: "", kind: "done" }});
+            }}
+        }};
+        const restartFallback = () => {{
+            clearTimeout(fallback);
+            fallback = setTimeout(finish, 420);
+        }};
+        node.addEventListener("transitionend", (event) => {{
+            if (event.target === node && event.propertyName === "transform") finish();
+        }}, {{ once: true }});
+        node.addEventListener("animationend", (event) => {{
+            if (event.target === node) finish();
+        }}, {{ once: true }});
+        node.addEventListener("hk-morph-close-done", finish, {{ once: true }});
+        node.addEventListener("transitionstart", restartFallback, {{ once: true }});
+        node.addEventListener("animationstart", restartFallback, {{ once: true }});
+        const computed = getComputedStyle(node);
+        const hasExitMotion = (node === el && frameDrivenClose) ||
+            parseFloat(computed.transitionDuration) > 0 ||
+            parseFloat(computed.animationDuration) > 0;
+        fallback = setTimeout(finish, hasExitMotion ? 1000 : 40);
+    }}
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
     dioxus.send({{ id: "", kind: "now" }});
@@ -3319,10 +3360,13 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                     .map(|event| event.kind == "wait")
                     .unwrap_or(false);
                 if wait {
-                    // Outlast the longest marked exit — morph-close is 240ms,
-                    // the slide-down transition 220ms — so the page isn't cut
-                    // before its final frame.
-                    Delay::new(Duration::from_millis(280)).await;
+                    // Wait for the real visual exit (`transitionend` /
+                    // `animationend`, with a browser-side fallback) instead of
+                    // cutting the page after a fixed delay. Under WebView
+                    // jank the fixed delay elapsed before the animation had
+                    // even started, exposing Home while its sheet was still
+                    // returning — the bare-map flash.
+                    let _ = evaluation.recv::<MapEvent>().await;
                 }
                 // Pop and flip together — recomputing the landing page so a
                 // second back press during the exit can't strand the stack,
@@ -6400,7 +6444,7 @@ fn RouteDetail(
                 }
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
                 div {
-                    class: "route-arrival-card",
+                    class: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) { "route-arrival-card joint" } else { "route-arrival-card" },
                     style: "--route-color: {route.colour()};",
                     div {
                         class: "wrc-scroll",

@@ -12,6 +12,21 @@ const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'ut
 const dioxusConfig = readFileSync(`${__dirname}/../Dioxus.toml`, 'utf8');
 const androidOverrides = readFileSync(`${__dirname}/../android/apply-overrides.sh`, 'utf8');
 
+test('home tram overlay cannot erase route detail geometry', () => {
+  assert.match(app, /map::set_home_track\(&\[\], TRAM_LINE_COLOUR\)/);
+  assert.match(app, /map::set_home_stops\(&\[\]\)/);
+  assert.doesNotMatch(app, /map::set_track\(&\[\], TRAM_LINE_COLOUR\)/);
+  assert.match(map, /hk-home-track/);
+  assert.match(map, /hk-home-stops/);
+  assert.match(map, /setHomeTrack\(lines, colour\)/);
+  assert.match(map, /setHomeStops\(features\)/);
+});
+
+test('joint bus detail ETA card is half Citybus blue and half KMB red', () => {
+  assert.match(app, /route-arrival-card joint/);
+  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?#0053b9 0%, #0053b9 50%, #ee171f 50%, #ee171f 100%/);
+});
+
 test('performance degradation is stepped and preserves search animationend state', () => {
   assert.match(css, /html\[data-perf="balanced"\] \.nearby-signal,/);
   assert.match(css, /html\[data-perf="balanced"\] \.live-bus-pulse \{/);
@@ -125,8 +140,19 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(map, /nativeDetailBack = true/);
   assert.match(map, /popstate[\s\S]*!nativeDetailBack[\s\S]*commitBack/);
   assert.match(map, /if \(progress <= 0\) return;/);
-  assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(liveSheet\(f\)\)/);
-  assert.equal((sheet.match(/const t = Math\.max\(0, Math\.min\(1, \(now - t0\) \/ DUR\)\)/g) || []).length, 2);
+  assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(sheet\)/);
+  assert.match(sheet, /transition[\s\S]*transform \$\{duration\}ms \$\{easeOutCubic\}[\s\S]*important/);
+  assert.match(sheet, /f\.motionActive && sheet[\s\S]*getComputedStyle\(sheet\)\.transform/);
+  const clearParts = sheet.match(/const clearParts = \(f\) => \{([\s\S]*?)\n    \};/)?.[1] || '';
+  assert.ok(clearParts, 'missing clearParts');
+  assert.doesNotMatch(clearParts, /style\.visibility = ""/, 'clearing inline visibility re-hides the returning sheet before Home flips back in');
+  assert.match(css, /\.home-overlay\.home-returning \.nearby-sheet/);
+  assert.match(app, /transitionend[\s\S]*propertyName === "transform"/);
+  assert.match(sheet, /dispatchEvent\(new Event\("hk-morph-close-done"\)\)/);
+  assert.match(sheet, /__hkMorphCloseFrame = requestAnimationFrame\(writeFrame\);\s*return true;/);
+  assert.match(app, /hk-morph-close-done/);
+  assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 1000 : 40\)/);
+  assert.match(app, /let _ = evaluation\.recv::<MapEvent>\(\)\.await;/);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);
 });
