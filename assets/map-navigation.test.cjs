@@ -184,3 +184,45 @@ test('reduced motion leaves the surface untouched', () => {
   window.matchMedia = () => ({ matches: true });
   assert.doesNotThrow(() => listeners['hk-back-progress']({ detail: { progress: 1 } }));
 });
+
+test('regular width home and route padding follow leading panels as well as trailing panels', () => {
+  const { window, elements } = harness();
+  window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  elements['.home-page .home-overlay'] = {};
+  elements['.mode-chips'] = {
+    getBoundingClientRect: () => ({ left: 12, right: 392, top: 0, bottom: 90, height: 90 }),
+  };
+  elements['.nearby-sheet'] = {
+    getBoundingClientRect: () => ({ left: 12, right: 392, top: 100, bottom: 600, height: 500 }),
+  };
+  const home = window.padding().padding;
+  assert.equal(home.left, 392);
+  assert.equal(home.right, 0);
+
+  elements['.route-sheet'] = {
+    getBoundingClientRect: () => ({ left: 12, right: 392, top: 0, bottom: 600, height: 600 }),
+  };
+  const route = window.routePadding();
+  assert.equal(route.left, 428);
+  assert.equal(route.right, 48);
+});
+
+test('desktop route padding reserves both the search and detail columns', () => {
+  const { window, elements } = harness();
+  window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  elements['.search-screen.search-under'] = {
+    getBoundingClientRect: () => ({ left: 12, right: 392, top: 0, bottom: 600, height: 600, width: 380 }),
+  };
+  elements['.route-sheet'] = {
+    getBoundingClientRect: () => ({ left: 500, right: 788, top: 0, bottom: 600, height: 600 }),
+  };
+  const route = window.routePadding();
+  assert.equal(route.left, 428);
+  assert.equal(route.right, 336);
+});
+
+test('resizing across wide layout classes replays the last route fit', () => {
+  const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+  assert.match(map, /lastFitCoordinates = coordinates;/);
+  assert.match(map, /resizeFitTimer = window\.setTimeout\(\(\) => \{[\s\S]*?fitCoordinates\(lastFitCoordinates, lastFitFocus\);[\s\S]*?\}, 180\);/);
+});

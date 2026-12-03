@@ -145,3 +145,33 @@ test('regular-width route identity floats on the free map in compact badge form'
   assert.match(css, /\.route-map-tools \{\s*z-index: 5;\s*top: calc\(var\(--rw-inset-t\) \+ 56px\);\s*right: var\(--rw-free-r\);/);
   assert.match(css, /\.map-tool\.close \{\s*top: calc\(var\(--rw-inset-t\) \+ 8px\);\s*left: auto;\s*right: var\(--rw-free-r\);/);
 });
+
+test('wide layouts split tablet trailing panels from desktop leading navigation', () => {
+  assert.match(css, /@media \(min-width: 600px\) and \(min-height: 480px\) \{/);
+  assert.match(css, /--rw-panel-w: clamp\(360px, 36vw, 430px\);/);
+  assert.match(css, /@media \(min-width: 1180px\) and \(min-height: 640px\) \{/);
+  assert.match(css, /--rw-panel-w: clamp\(420px, 30vw, 520px\);/);
+  assert.match(css, /--rw-nav-w: clamp\(370px, 27vw, 440px\);/);
+  const desktop = css.slice(css.indexOf('@media (min-width: 1180px) and (min-height: 640px)'));
+  assert.match(desktop, /\.mode-chips,[\s\S]*?left: var\(--rw-inset-l\);/);
+  assert.match(desktop, /\.route-detail,[\s\S]*?width: var\(--rw-panel-w\);/);
+});
+
+test('regular width navigation uses wrapped compact chips and denser nearby rows', () => {
+  const regular = css.slice(
+    css.indexOf('@media (min-width: 600px) and (min-height: 480px) {'),
+    css.indexOf('@media (min-width: 1180px) and (min-height: 640px)'),
+  );
+  assert.match(regular, /\.mode-chips \{[\s\S]*?flex-wrap: wrap;/);
+  assert.match(regular, /\.nearby-row \{\s*min-height: 116px;/);
+  assert.match(regular, /\.nearby-route-number \{\s*font-size: 40px;/);
+  assert.match(regular, /--keypad-digit-height: clamp\(24px, 5\.5dvh, 42px\);/);
+});
+
+test('desktop search stays interactive as master-detail navigation', () => {
+  const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
+  const desktop = css.slice(css.indexOf('@media (min-width: 1180px) and (min-height: 640px)'));
+  assert.match(desktop, /\.app-shell:has\(> \.route-detail\) > \.search-screen\.search-under \{\s*z-index: 5;\s*visibility: visible;\s*pointer-events: auto;/);
+  assert.match(app, /if matches!\(screen\(\), Screen::Route\(_\)\) \{\s*replace_navigation\(screen, navigation_stack, target\);/);
+  assert.match(app, /let same_route = matches!\(screen\(\), Screen::Route\(current\) if current == route\);/);
+});

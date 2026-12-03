@@ -2852,24 +2852,37 @@ if (window.__hkMeasurePill !== measurePill) {
                     under: under_search_page.is_some() && !SEARCH_CLOSING(),
                     on_close: move |_| request_navigation_back(),
                     on_open: move |route| {
-                        selected_stop.set(None);
-                        stop_history.set(Vec::new());
-                        initial_stop.set(None);
-                        push_navigation(screen, navigation_stack, Screen::Route(route));
+                        let same_route = matches!(screen(), Screen::Route(current) if current == route);
+                        if !same_route {
+                            selected_stop.set(None);
+                            stop_history.set(Vec::new());
+                            initial_stop.set(None);
+                        }
+                        let target = Screen::Route(route);
+                        if matches!(screen(), Screen::Route(_)) {
+                            replace_navigation(screen, navigation_stack, target);
+                        } else {
+                            push_navigation(screen, navigation_stack, target);
+                        }
                     },
                     on_rail_open: move |(code, light_rail)| {
-                        selected_stop.set(None);
-                        stop_history.set(Vec::new());
-                        initial_stop.set(None);
-                        push_navigation(
-                            screen,
-                            navigation_stack,
-                            Screen::Route(RouteSelection::Rail {
-                                code,
-                                light_rail,
-                                direction: 1,
-                            }),
-                        );
+                        let selection = RouteSelection::Rail {
+                            code,
+                            light_rail,
+                            direction: 1,
+                        };
+                        let same_route = matches!(screen(), Screen::Route(current) if current == selection);
+                        let target = Screen::Route(selection);
+                        if !same_route {
+                            selected_stop.set(None);
+                            stop_history.set(Vec::new());
+                            initial_stop.set(None);
+                        }
+                        if matches!(screen(), Screen::Route(_)) {
+                            replace_navigation(screen, navigation_stack, target);
+                        } else {
+                            push_navigation(screen, navigation_stack, target);
+                        }
                     },
                     on_map_pick: move |_| {
                         map_center.set(None);

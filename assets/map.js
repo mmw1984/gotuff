@@ -23,6 +23,9 @@
   let selectedStop = null;
   let pendingFit = null;
   let pendingFocus = null;
+  let lastFitCoordinates = null;
+  let lastFitFocus = null;
+  let resizeFitTimer = 0;
   let focusGuardUntil = 0;
   // Camera the user left behind when a Home row drilled into Route. Route
   // fits replace it temporarily; restoring this exact state at Back start
@@ -234,6 +237,7 @@
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     let top = Math.min(48, height * 0.15);
     let bottom = 0;
+    let left = 0;
     let right = 0;
     const searchHeader = ".search-screen .search-header";
     for (const selector of [searchHeader, ".mode-chips", ".nearby-sheet"]) {
@@ -246,17 +250,32 @@
       if (selector === searchHeader) {
         top = Math.max(top, Math.min(bounds.bottom, rect.bottom) - bounds.top);
       } else if (wide) {
-        // Regular width: the chips/sheet form a trailing side column — pad
-        // the right edge so the camera centres in the remaining map area.
-        right = Math.max(right, bounds.right - Math.max(bounds.left, rect.left));
+        // Regular width panels can live on either edge (tablet: trailing,
+        // desktop navigation: leading). Pad whichever edge the measured
+        // panel actually occupies instead of assuming every wide layout is
+        // the old trailing column.
+        const rectLeft = Number.isFinite(rect.left) ? rect.left : bounds.left;
+        const rectRight = Number.isFinite(rect.right)
+          ? rect.right
+          : Number.isFinite(rect.width)
+            ? rectLeft + rect.width
+            : bounds.right;
+        if (rectRight <= bounds.left || rectLeft >= bounds.right) continue;
+        const panelCenter = (rectLeft + rectRight) / 2;
+        const mapCenter = (bounds.left + bounds.right) / 2;
+        if (panelCenter < mapCenter) {
+          left = Math.max(left, Math.min(bounds.right, rectRight) - bounds.left);
+        } else {
+          right = Math.max(right, bounds.right - Math.max(bounds.left, rectLeft));
+        }
       } else {
         bottom = Math.max(bottom, bounds.bottom - Math.max(bounds.top, rect.top));
       }
     }
-    if (height - top - bottom < 120 || bounds.width - right < 160) {
+    if (height - top - bottom < 120 || bounds.width - left - right < 160) {
       return { padding: { top: 0, bottom: 0, left: 0, right: 0 }, retainPadding: false };
     }
-    return { padding: { top, bottom, left: 0, right }, retainPadding: false };
+    return { padding: { top, bottom, left, right }, retainPadding: false };
   }
 
   let backTarget = null;
@@ -1890,14 +1909,42 @@
     const mapRect = map.getContainer().getBoundingClientRect();
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     if (wide) {
-      // Regular width: the sheet is a trailing column — pad the right edge.
-      // Measure from the sheet's left edge to the map's right edge so the
-      // --rw-panel-inset gap (safe-area + margin) is covered too.
-      const covered =
-        rect && rect.height > 0
-          ? Math.max(0, mapRect.right - Math.max(rect.left, mapRect.left))
-          : 0;
-      return { top: 90, right: Math.min(covered + 36, mapRect.width * 0.6), bottom: 48, left: 48 };
+      // Regular width: detail panels can sit on either edge. Measure the
+      // panel's real side so desktop leading/trailing columns and foldable
+      // hinge-safe layouts all frame the unobstructed part of the map.
+      if (!rect || rect.height <= 0) {
+        return { top: 90, right: 36, bottom: 48, left: 48 };
+      }
+      const sideInset = (panelRect) => {
+        const panelLeft = Number.isFinite(panelRect.left) ? panelRect.left : mapRect.left;
+        const panelRight = Number.isFinite(panelRect.right)
+          ? panelRect.right
+          : Number.isFinite(panelRect.width)
+            ? panelLeft + panelRect.width
+            : mapRect.right;
+        const panelCenter = (panelLeft + panelRight) / 2;
+        const mapCenter = (mapRect.left + mapRect.right) / 2;
+        if (panelCenter < mapCenter) {
+          const covered = Math.max(0, Math.min(panelRight, mapRect.right) - mapRect.left);
+          return { left: Math.min(covered + 36, mapRect.width * 0.6), right: 0 };
+        }
+        const covered = Math.max(0, mapRect.right - Math.max(panelLeft, mapRect.left));
+        return { left: 0, right: Math.min(covered + 36, mapRect.width * 0.6) };
+      };
+      const detailInset = sideInset(rect);
+      const search = document.querySelector(".search-screen.search-under");
+      const searchRect = search?.getBoundingClientRect();
+      const searchVisible =
+        searchRect &&
+        searchRect.width > 0 &&
+        (!window.getComputedStyle || window.getComputedStyle(search).visibility === "visible");
+      const searchInset = searchVisible ? sideInset(searchRect) : { left: 0, right: 0 };
+      return {
+        top: 90,
+        right: Math.max(48, detailInset.right, searchInset.right),
+        bottom: 48,
+        left: Math.max(48, detailInset.left, searchInset.left),
+      };
     }
     if (!rect || rect.height <= 0) {
       return { top: 90, right: 48, bottom: 180, left: 48 };
@@ -2352,6 +2399,23 @@
               const pad = homePadding();
               if (pad.padding) map.setPadding(pad.padding);
             }
+            // Size-class changes alter both side panels. Padding alone does
+            // not move an already-fitted route out from under them, so replay
+            // the last route fit once the resize settles.
+            if (
+              loaded &&
+              !navActive &&
+              !userCameraGesture &&
+              lastFitCoordinates &&
+              document.querySelector(".route-detail, .journey-screen, .amenity-sheet")
+            ) {
+              window.clearTimeout(resizeFitTimer);
+              resizeFitTimer = window.setTimeout(() => {
+                resizeFitTimer = 0;
+                if (!loaded || navActive || userCameraGesture) return;
+                fitCoordinates(lastFitCoordinates, lastFitFocus);
+              }, 180);
+            }
           }).observe(container);
         }
         if (maplibregl.AttributionControl) {
@@ -2695,6 +2759,8 @@
       syncRoutePadding();
     },
     fit(coordinates, focus = null) {
+      lastFitCoordinates = coordinates;
+      lastFitFocus = focus;
       pendingFit = coordinates;
       pendingFocus = focus;
       const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
@@ -2702,6 +2768,9 @@
       applyPendingFit();
     },
     fitWide(coordinates) {
+      // Geometry can finish loading while compact. Remember it for a later
+      // fold/unfold refit without discarding the original boarding-stop focus.
+      lastFitCoordinates = coordinates;
       if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
       pendingFit = coordinates;
       pendingFocus = null;

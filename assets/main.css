@@ -7271,7 +7271,8 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
 @media (min-width: 600px) and (min-height: 480px) {
   :root {
     /* Column geometry: width, then per-edge insets (safe area + margin). */
-    --rw-panel-w: min(400px, 46vw);
+    --rw-panel-w: clamp(360px, 36vw, 430px);
+    --rw-nav-w: var(--rw-panel-w);
     --rw-gap: 14px;
     --rw-inset-r: calc(12px + var(--sar, 0px));
     --rw-inset-t: calc(
@@ -7304,6 +7305,7 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   }
 
   .search-screen {
+    width: var(--rw-nav-w);
     top: var(--rw-inset-t);
     bottom: var(--rw-inset-b);
   }
@@ -7321,6 +7323,7 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   /* ---------- Home: chips on top, one floating card, actions at bottom ---------- */
 
   .home-overlay {
+    --home-chip-height: 36px;
     /* The compact scroll model does not exist here; clip instead. */
     overflow: hidden;
   }
@@ -7330,18 +7333,50 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
     top: var(--rw-inset-t);
     right: var(--rw-inset-r);
     left: auto;
-    width: var(--rw-panel-w);
-    max-width: var(--rw-panel-w);
-    padding-inline: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    width: var(--rw-nav-w);
+    max-width: var(--rw-nav-w);
+    height: auto;
+    max-height: 102px;
+    gap: 8px;
+    overflow: visible;
+    padding: 4px 8px 8px;
+    scroll-snap-type: none;
+  }
+
+  .mode-chip {
+    max-width: none;
+    height: var(--home-chip-height);
+    padding: 0 11px;
+    gap: 4px;
+    font-size: 14px;
+  }
+
+  .mode-icon {
+    width: 19px;
+    height: 19px;
+  }
+
+  .mode-icon .asset-image,
+  .mode-icon .asset-mask-icon {
+    width: 17px;
+    height: 17px;
+  }
+
+  .mode-chip .asset-image {
+    width: 19px;
+    height: 19px;
   }
 
   .nearby-sheet {
     position: fixed;
-    top: calc(var(--rw-inset-t) + var(--home-chip-height) + 22px);
+    top: calc(var(--rw-inset-t) + 108px);
     right: var(--rw-inset-r);
     bottom: var(--rw-inset-b);
     left: auto;
-    width: var(--rw-panel-w);
+    width: var(--rw-nav-w);
     min-height: 0;
     height: auto;
     overflow-y: auto;
@@ -7353,17 +7388,79 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
     display: none;
   }
 
+  /* Regular-width panels are persistent navigation columns, not a phone
+     sheet stretched sideways: tighten the rows so a tablet/desktop scan
+     shows roughly twice as many departures without changing their order. */
+  .nearby-row {
+    min-height: 116px;
+    padding: 7px 24px 10px;
+  }
+
+  .nearby-row::after {
+    right: 24px;
+    left: 24px;
+  }
+
+  .nearby-list > .nearby-row:first-child {
+    min-height: 108px;
+  }
+
+  .nearby-page {
+    padding-right: 50px;
+  }
+
+  .nearby-route-number {
+    font-size: 40px;
+  }
+
+  .nearby-description strong {
+    font-size: 16px;
+  }
+
+  .nearby-destination {
+    font-size: 14px;
+  }
+
+  .nearby-eta {
+    width: 50px;
+  }
+
+  .nearby-eta strong {
+    font-size: 28px;
+  }
+
+  .nearby-eta > span {
+    font-size: 14px;
+  }
+
+  .nearby-skeleton {
+    min-height: 126px;
+    padding-inline: 24px;
+  }
+
+  .search-screen {
+    --keypad-digit-height: clamp(24px, 5.5dvh, 42px);
+  }
+
+  .keypad-digits {
+    margin-inline: 28px;
+  }
+
+  .keypad-digits button {
+    font-size: 20px;
+  }
+
   .home-actions {
     left: auto;
     right: var(--rw-inset-r);
     bottom: var(--rw-inset-b);
-    width: var(--rw-panel-w);
+    width: var(--rw-nav-w);
   }
 
   .home-bottom-glass {
     left: auto;
     right: 0;
-    width: calc(var(--rw-inset-r) + var(--rw-panel-w));
+    width: calc(var(--rw-inset-r) + var(--rw-nav-w));
   }
 
   /* ---------- Chrome in the free map area ---------- */
@@ -7522,6 +7619,143 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
 
   .onboarding-page {
     padding-inline: max(28px, calc(50% - 270px));
+  }
+}
+
+/* Desktop width is a different product shape, not just a wider tablet:
+   navigation/search stays in a leading column while the selected route,
+   journey or amenity detail occupies a separate trailing column. The map's
+   camera padding is measured from the real panel side in map.js, so these
+   two columns frame a clear central viewport instead of stretching one
+   phone sheet across the screen. */
+@media (min-width: 1180px) and (min-height: 640px) {
+  :root {
+    --rw-panel-w: clamp(420px, 30vw, 520px);
+    --rw-nav-w: clamp(370px, 27vw, 440px);
+    --rw-inset-l: calc(16px + var(--sal, 0px));
+    --rw-free-r: calc(
+      var(--rw-inset-r) + var(--rw-panel-w) + var(--rw-gap)
+    );
+    --rw-free-l: calc(
+      var(--rw-inset-l) + var(--rw-nav-w) + var(--rw-gap)
+    );
+  }
+
+  .mode-chips,
+  .nearby-sheet,
+  .home-actions,
+  .search-screen {
+    right: auto;
+    left: var(--rw-inset-l);
+    width: var(--rw-nav-w);
+    max-width: var(--rw-nav-w);
+  }
+
+  .home-bottom-glass {
+    right: auto;
+    left: 0;
+    width: calc(var(--rw-inset-l) + var(--rw-nav-w));
+  }
+
+  .home-map-watermark,
+  .nearby-scroll-top {
+    left: var(--rw-free-l);
+  }
+
+  .nearby-row {
+    min-height: 102px;
+    padding-block: 6px 9px;
+  }
+
+  .nearby-list > .nearby-row:first-child {
+    min-height: 96px;
+  }
+
+  .nearby-route-number {
+    font-size: 34px;
+  }
+
+  .nearby-description strong {
+    font-size: 15px;
+  }
+
+  .nearby-destination {
+    font-size: 13px;
+  }
+
+  .nearby-eta {
+    width: 46px;
+  }
+
+  .nearby-eta strong {
+    font-size: 25px;
+  }
+
+  .nearby-eta > span {
+    font-size: 12px;
+  }
+
+  .route-detail,
+  .journey-screen,
+  .amenity-sheet,
+  .amenity-topbar,
+  .route-detail::after {
+    right: var(--rw-inset-r);
+    left: auto;
+    width: var(--rw-panel-w);
+    max-width: var(--rw-panel-w);
+  }
+
+  .journey-header {
+    right: calc(var(--rw-inset-r) + 4px);
+    width: calc(var(--rw-panel-w) - 8px);
+  }
+
+  .sheet-backdrop {
+    justify-content: flex-end;
+    padding-left: calc(var(--rw-free-l) + 12px);
+  }
+
+  .station-sheet,
+  .favourites-sheet {
+    width: var(--rw-panel-w);
+    max-width: var(--rw-panel-w);
+  }
+
+  .anim-toast {
+    left: calc((100vw + var(--rw-free-l) - var(--rw-free-r)) / 2);
+  }
+
+  .search-screen {
+    --keypad-digit-height: clamp(22px, 4.2dvh, 34px);
+  }
+
+  /* Desktop master-detail: a route opened from Search keeps the result
+     column alive and clickable at the leading edge instead of hiding it
+     until Back. The detail column owns the trailing edge. */
+  .app-shell:has(> .route-detail) > .search-screen.search-under {
+    z-index: 5;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .search-header {
+    height: 96px;
+    min-height: 96px;
+  }
+
+  .route-result {
+    height: 78px;
+    min-height: 78px;
+  }
+
+  .result-number {
+    min-width: 60px;
+    font-size: 32px;
+  }
+
+  .result-number.rail {
+    font-size: 21px;
   }
 }
 
