@@ -2730,11 +2730,16 @@
       }
       lastFitCoordinates = coordinates;
       lastFitFocus = focus;
-      pendingFit = coordinates;
-      pendingFocus = focus;
       const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
-      focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
-      applyPendingFit();
+      // On compact widths a user-selected boarding stop owns the camera when
+      // there was no initial focus. Geometry arriving late must not zoom back
+      // out to the whole route and undo that stop-centered view.
+      if (wide || focus || !selectedStop) {
+        pendingFit = coordinates;
+        pendingFocus = focus;
+        focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
+        applyPendingFit();
+      }
     },
     // Journey planner: segments = [{coordinates: [[lon,lat],…], colour,
     // walk, estimated}]. Rides draw in each leg's operator colour, walks as a
