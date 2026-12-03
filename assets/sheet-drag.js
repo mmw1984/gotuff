@@ -77,7 +77,7 @@
     // corners/frames on iOS. Drive the short close morph with discrete rAF
     // style writes instead: the same geometry, but painted by the main thread.
     window.__hkMorphCloseMainThread = (el, duration = 240) => {
-        if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
         const rootStyles = getComputedStyle(document.documentElement);
         const cssNumber = (name, fallback) => {
             const value = parseFloat(rootStyles.getPropertyValue(name));
@@ -124,9 +124,12 @@
                 : String(1 - 0.8 * morphCloseEase((raw - 0.78) / 0.22));
             if (raw < 1 && el.isConnected) {
                 el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
+            } else {
+                el.dispatchEvent(new Event("hk-morph-close-done"));
             }
         };
         el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
+        return true;
     };
     window.__hkMorphRecord = (rect, key, target) => {
         // A new open morph resets the done-lock so it plays for real.

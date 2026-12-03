@@ -133,6 +133,10 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.doesNotMatch(clearParts, /style\.visibility = ""/, 'clearing inline visibility re-hides the returning sheet before Home flips back in');
   assert.match(css, /\.home-overlay\.home-returning \.nearby-sheet/);
   assert.match(app, /transitionend[\s\S]*propertyName === "transform"/);
+  assert.match(sheet, /dispatchEvent\(new Event\("hk-morph-close-done"\)\)/);
+  assert.match(sheet, /__hkMorphCloseFrame = requestAnimationFrame\(writeFrame\);\s*return true;/);
+  assert.match(app, /hk-morph-close-done/);
+  assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 1000 : 40\)/);
   assert.match(app, /let _ = evaluation\.recv::<MapEvent>\(\)\.await;/);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);

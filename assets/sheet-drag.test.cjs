@@ -39,6 +39,7 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         hasAttribute: (name) => attributes.has(name),
         removeAttribute: (name) => attributes.delete(name),
         style: { setProperty: style.set.bind(style), removeProperty: style.delete.bind(style) },
+        dispatchEvent(event) { this.lastEvent = event.type; },
         get offsetHeight() {
             return 600;
         },
@@ -138,6 +139,9 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
             disconnect() {}
         },
         window: windowMock,
+        Event: class {
+            constructor(type) { this.type = type; }
+        },
     });
     sheet.panel = panel;
     return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, nearbySheet, emitWindow(type) {
@@ -279,6 +283,7 @@ test("close morphs write discrete element-local clip paths", () => {
         assert.ok(Math.abs(Number(actual) - expected) < 0.5, `${actual} != ${expected}`);
     }
     assert.ok(Math.abs(Number(env.sheet.style.opacity) - 0.2) < 0.01);
+    assert.equal(env.sheet.lastEvent, "hk-morph-close-done");
 });
 
 test("the search sheet keeps the drag offset for the closing animation", () => {

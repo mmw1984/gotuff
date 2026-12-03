@@ -3289,9 +3289,10 @@ if ({morph_close} && m && m.target === "{morph_target}") {{
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     el.setAttribute("{attr}", "");
+    let frameDrivenClose = false;
     if ({morph_close} && m && m.target === "{morph_target}") {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
-        window.__hkMorphCloseMainThread?.(morphEl);
+        frameDrivenClose = window.__hkMorphCloseMainThread?.(morphEl) === true;
     }}
     document.body.classList.add("{reveal}");
     const exitTargets = [el];
@@ -3325,9 +3326,14 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         node.addEventListener("animationend", (event) => {{
             if (event.target === node) finish();
         }}, {{ once: true }});
+        node.addEventListener("hk-morph-close-done", finish, {{ once: true }});
         node.addEventListener("transitionstart", restartFallback, {{ once: true }});
         node.addEventListener("animationstart", restartFallback, {{ once: true }});
-        fallback = setTimeout(finish, 1000);
+        const computed = getComputedStyle(node);
+        const hasExitMotion = (node === el && frameDrivenClose) ||
+            parseFloat(computed.transitionDuration) > 0 ||
+            parseFloat(computed.animationDuration) > 0;
+        fallback = setTimeout(finish, hasExitMotion ? 1000 : 40);
     }}
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
