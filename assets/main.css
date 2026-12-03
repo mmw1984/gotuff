@@ -2440,8 +2440,8 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   animation: route-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
-html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail) > .map-tool.close,
-html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail) > .route-map-tools {
+html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .map-tool.close,
+html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .route-map-tools {
   animation: route-tools-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) 120ms both;
 }
 
@@ -2451,8 +2451,8 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail) > .route-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail) > .map-tool.close,
-  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail) > .route-map-tools {
+  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .map-tool.close,
+  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .route-map-tools {
     animation: none;
   }
 }
@@ -7724,6 +7724,7 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
 
   body.nav-exiting-search .route-detail[data-dismissed] {
     opacity: 0;
+    animation: none;
     transform: translateX(24px) !important;
     transition: transform 220ms ease-in, opacity 220ms ease-in !important;
   }

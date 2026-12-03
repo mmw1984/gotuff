@@ -125,6 +125,7 @@ test('wide Search to Route uses local tablet coordinates and a reversible deskto
     assert.ok(css.includes(`--morph-local-${edge}: calc(`));
   }
   assert.match(css, /min-width: 1180px[\s\S]*animation: route-column-in 260ms[\s\S]*transform: translateX\(24px\) !important/);
+  assert.match(css, /body.nav-exiting-search \.route-detail\[data-dismissed\] \{\s*opacity: 0;\s*animation: none;/);
   assert.match(css, /data-morph-done="route"[^\n]*\.route-detail:not\(\[data-dismissed\]\) \{\s*animation: none;/);
   assert.match(sheet, /event.animationName !== "route-column-in"/);
   assert.match(app, /const clipExit = \{morph_close\} && !crossColumn/);
