@@ -29,7 +29,6 @@
   let routeProvisional = false;
   let selectedStop = null;
   let pendingFit = null;
-  let pendingFocus = null;
   let lastFitCoordinates = null;
   let lastFitFocus = null;
   let resizeFitTimer = 0;
@@ -49,6 +48,28 @@
   // in-progress gestures in MapLibre, so they are deferred until the
   // gesture ends instead of fighting it.
   let userCameraGesture = false;
+  const cameraIntent = { view: null, owner: null, revision: 0 };
+
+  function cameraView() {
+    return document.querySelector(".walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen") ||
+      document.querySelector(".search-screen:not(.search-prewarm):not(.search-under)") ||
+      document.querySelector(".home-overlay");
+  }
+
+  function claimCamera(owner) {
+    cameraIntent.view = cameraView();
+    cameraIntent.owner = owner;
+    cameraIntent.revision += 1;
+  }
+
+  function passiveCameraBlocked(view = cameraView()) {
+    return userCameraGesture || (cameraIntent.view === view &&
+      (cameraIntent.owner === "gesture" || cameraIntent.owner === "selection"));
+  }
+
+  function cameraDuration(duration) {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : duration;
+  }
   let pinMarkers = [];
   let pinRenderToken = 0;
   let selectedMarker = null;
@@ -190,7 +211,7 @@
     const camera = homeCameraBeforeRoute;
     homeCameraBeforeRoute = null;
     homeCameraRestoreUntil = Date.now() + 900;
-    userCameraGesture = false;
+    claimCamera("restore");
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     const layoutChanged =
       camera.viewportWidth !== window.innerWidth ||
@@ -210,13 +231,14 @@
       pitch: camera.pitch,
       bearing: camera.bearing,
       padding,
-      duration: 340,
-      essential: true,
+      duration: cameraDuration(340),
     });
     if (layoutChanged) {
       const ticket = ++homeCameraPaddingTicket;
+      const revision = cameraIntent.revision;
       const refreshPadding = (attempt = 0) => {
-        if (ticket !== homeCameraPaddingTicket) return;
+        if (ticket !== homeCameraPaddingTicket || revision !== cameraIntent.revision ||
+            userCameraGesture || navActive) return;
         const sheet = document.querySelector(".nearby-sheet");
         if (sheet?.style.transform && attempt < 10) {
           window.setTimeout(() => refreshPadding(attempt + 1), 80);
@@ -224,7 +246,7 @@
         }
         const current = homePadding().padding;
         if (current) {
-          map.easeTo({ padding: current, duration: 120, essential: true });
+          map.easeTo({ padding: current, duration: cameraDuration(120) });
         }
       };
       window.setTimeout(() => refreshPadding(), 300);
@@ -1907,25 +1929,23 @@
   }
 
   function applyPendingFit() {
-    if (!loaded || !pendingFit || userCameraGesture) return;
-    const coordinates = pendingFit;
-    const focus = pendingFocus;
+    if (!loaded || !pendingFit || navActive) return;
+    const { coordinates, focus, view, owner } = pendingFit;
     pendingFit = null;
-    pendingFocus = null;
+    if (view !== cameraView() || userCameraGesture ||
+        (cameraIntent.view === view && cameraIntent.owner === "gesture") ||
+        (owner === "layout" && passiveCameraBlocked(view))) return;
+    claimCamera(owner);
     fitCoordinates(coordinates, focus);
+  }
+
+  function queueFit(coordinates, focus, owner) {
+    pendingFit = { coordinates, focus, owner, view: cameraView() };
+    applyPendingFit();
   }
 
   function fitCoordinates(coordinates, focus) {
     if (!loaded || !coordinates || coordinates.length === 0) return;
-    // The navigation camera owns the map: a route refit would flatten the
-    // top-down tilt and zoom back out to the whole-route frame. Keep the request
-    // as pending so stopNavigation can replay it once the nav camera yields
-    // (Back can arrive before WalkNavigation unmounts).
-    if (navActive) {
-      pendingFit = coordinates;
-      pendingFocus = focus;
-      return;
-    }
     resetCameraPadding();
     // Leaving walking navigation hands over a tilted camera; framing a route
     // or journey must always come back to a north-up, flat view.
@@ -1937,7 +1957,7 @@
         offset: [0, -80],
         pitch: 0,
         bearing: 0,
-        duration: 500,
+        duration: cameraDuration(500),
       });
       return;
     }
@@ -1947,6 +1967,7 @@
         zoom: Math.max(map.getZoom(), 14),
         pitch: 0,
         bearing: 0,
+        duration: cameraDuration(500),
       });
       return;
     }
@@ -1957,7 +1978,7 @@
       maxZoom: 15,
       pitch: 0,
       bearing: 0,
-      duration: 500,
+      duration: cameraDuration(500),
     });
   }
 
@@ -2053,12 +2074,15 @@
   // sheet instead of remaining pinned to its compact-sheet position.
   let routePaddingFrame = 0;
   function syncRoutePadding() {
-    if (!loaded || navActive || userCameraGesture || routePaddingFrame) return;
+    if (!loaded || navActive || passiveCameraBlocked() || routePaddingFrame) return;
+    const revision = cameraIntent.revision;
+    const view = cameraView();
     routePaddingFrame = window.requestAnimationFrame(() => {
       routePaddingFrame = 0;
-      if (!loaded || navActive || userCameraGesture) return;
+      if (!loaded || navActive || passiveCameraBlocked() ||
+          revision !== cameraIntent.revision || view !== cameraView()) return;
       if (!document.querySelector(".route-detail, .journey-screen, .amenity-sheet")) return;
-      map.easeTo({ padding: routePadding(), duration: 140, essential: true });
+      map.easeTo({ padding: routePadding(), duration: cameraDuration(140) });
     });
   }
 
@@ -2072,10 +2096,6 @@
       left: 0,
       right: 0,
     };
-  }
-
-  function navReducedMotion() {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
   // Bearing of the walk's first real segment — duplicate vertices would
@@ -2117,6 +2137,7 @@
     // Re-entering navigation (a reroute that restarts the camera) must not
     // leave a stale arrow behind.
     stopNavigation();
+    claimCamera("navigation");
     navActive = true;
     navFollow = true;
     navPosition = path[0];
@@ -2166,7 +2187,7 @@
       pitch: 0,
       bearing: navBearing,
       padding: navPadding(),
-      duration: navReducedMotion() ? 0 : 700,
+      duration: cameraDuration(700),
     });
   }
 
@@ -2197,7 +2218,7 @@
         pitch: 0,
         bearing: navBearing,
         padding: navPadding(),
-        duration: navReducedMotion() ? 0 : 150,
+        duration: cameraDuration(150),
         easing: (t) => t,
       });
     }
@@ -2207,13 +2228,14 @@
     if (!navActive) return;
     navFollow = true;
     if (!navPosition || !loaded) return;
+    claimCamera("navigation");
     map.easeTo({
       center: navPosition,
       zoom: 19,
       pitch: 0,
       bearing: navBearing,
       padding: navPadding(),
-      duration: navReducedMotion() ? 0 : 350,
+      duration: cameraDuration(350),
     });
   }
 
@@ -2487,7 +2509,8 @@
             // A fold/unfold or windowed resize flips the size class, but
             // camera padding persists — re-apply the home insets so stale
             // left/bottom padding can't clip the location dot.
-            if (loaded && !navActive && document.querySelector(".home-page .home-overlay")) {
+            if (loaded && !navActive && !passiveCameraBlocked() &&
+                document.querySelector(".home-page .home-overlay")) {
               const pad = homePadding();
               if (pad.padding) map.setPadding(pad.padding);
             }
@@ -2497,15 +2520,18 @@
             if (
               loaded &&
               !navActive &&
-              !userCameraGesture &&
+              !passiveCameraBlocked() &&
               lastFitCoordinates &&
               document.querySelector(".route-detail, .journey-screen, .amenity-sheet")
             ) {
               window.clearTimeout(resizeFitTimer);
+              const view = cameraView();
+              const revision = cameraIntent.revision;
               resizeFitTimer = window.setTimeout(() => {
                 resizeFitTimer = 0;
-                if (!loaded || navActive || userCameraGesture) return;
-                fitCoordinates(lastFitCoordinates, lastFitFocus);
+                if (!loaded || navActive || passiveCameraBlocked() ||
+                    revision !== cameraIntent.revision || view !== cameraView()) return;
+                queueFit(lastFitCoordinates, lastFitFocus, "layout");
               }, 180);
             }
           }).observe(container);
@@ -2545,7 +2571,10 @@
         });
         for (const name of ["movestart", "zoomstart", "rotatestart", "pitchstart"]) {
           map.on(name, (event) => {
-            if (event.originalEvent) userCameraGesture = true;
+            if (event.originalEvent) {
+              userCameraGesture = true;
+              claimCamera("gesture");
+            }
           });
         }
         map.on("idle", () => {
@@ -2757,11 +2786,9 @@
       // On compact widths a user-selected boarding stop owns the camera when
       // there was no initial focus. Geometry arriving late must not zoom back
       // out to the whole route and undo that stop-centered view.
-      if (wide || focus || !selectedStop) {
-        pendingFit = coordinates;
-        pendingFocus = focus;
+      if ((wide || focus || !selectedStop) && !passiveCameraBlocked()) {
         focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
-        applyPendingFit();
+        queueFit(coordinates, focus, "layout");
       }
     },
     // Journey planner: segments = [{coordinates: [[lon,lat],…], colour,
@@ -2839,12 +2866,13 @@
         const selected = stops.features.find(
           (feature) => feature.properties.id === selectedStop,
         );
-        if (selected && center && Date.now() > focusGuardUntil && !userCameraGesture) {
+        if (selected && center && Date.now() > focusGuardUntil && !userCameraGesture && !navActive) {
+          claimCamera("selection");
           if (!document.querySelector(".home-page")) resetCameraPadding();
           map.easeTo({
             center: selected.geometry.coordinates,
             offset: [0, -80],
-            duration: 400,
+            duration: cameraDuration(400),
           });
         }
       }
@@ -2858,14 +2886,13 @@
       userLocationAvailable = true;
       renderUserMarker();
       renderWalkLine();
-      if (center && !userCameraGesture) {
+      if (center && !navActive && !passiveCameraBlocked()) {
         if (!loaded) {
           pendingLaunchFix = userLocation;
           return;
         }
-        userCameraGesture = false;
         if (doveHome) {
-          map.easeTo({ center: userLocation, zoom: 17, duration: 500, ...homePadding() });
+          map.easeTo({ center: userLocation, zoom: 17, duration: cameraDuration(500), ...homePadding() });
         } else {
           doveHome = true;
           map.jumpTo({ center: userLocation, zoom: 17, ...homePadding() });
@@ -2877,14 +2904,13 @@
       userLocationAvailable = false;
       renderUserMarker();
       renderWalkLine();
-      if (center) {
+      if (center && !navActive && !passiveCameraBlocked()) {
         if (!loaded) {
           pendingLaunchFix = userLocation;
           return;
         }
-        userCameraGesture = false;
         if (doveHome) {
-          map.easeTo({ center: userLocation, zoom: 17, duration: 500, ...homePadding() });
+          map.easeTo({ center: userLocation, zoom: 17, duration: cameraDuration(500), ...homePadding() });
         } else {
           doveHome = true;
           map.jumpTo({ center: userLocation, zoom: 17, ...homePadding() });
@@ -2892,6 +2918,10 @@
       }
     },
     clear() {
+      pendingFit = null;
+      lastFitCoordinates = null;
+      lastFitFocus = null;
+      cameraIntent.revision += 1;
       stopNavigation();
       clearLiveBuses();
       pins = EMPTY;
@@ -2933,21 +2963,18 @@
     fit(coordinates, focus = null) {
       lastFitCoordinates = coordinates;
       lastFitFocus = focus;
-      pendingFit = coordinates;
-      pendingFocus = focus;
       const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
       focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
-      applyPendingFit();
+      queueFit(coordinates, focus, "navigation");
     },
     fitWide(coordinates) {
       // Geometry can finish loading while compact. Remember it for a later
       // fold/unfold refit without discarding the original boarding-stop focus.
       lastFitCoordinates = coordinates;
       if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
-      pendingFit = coordinates;
-      pendingFocus = null;
+      if (passiveCameraBlocked()) return;
       focusGuardUntil = Date.now() + 1500;
-      applyPendingFit();
+      queueFit(coordinates, null, "layout");
     },
     reportCenter() {
       if (!map?.isMoving()) emitMapCenter();
@@ -2962,9 +2989,9 @@
       clearHomeCamera();
     },
     recenter(keepZoom = false) {
-      if (loaded) {
-        userCameraGesture = false;
-        const options = { center: userLocation, duration: 450, ...homePadding() };
+      if (loaded && !userCameraGesture && !navActive) {
+        claimCamera("navigation");
+        const options = { center: userLocation, duration: cameraDuration(450), ...homePadding() };
         if (!keepZoom) options.zoom = 15.5;
         map.easeTo(options);
       }

@@ -22,6 +22,7 @@ function harness(timers = {}) {
   let source = readFileSync(`${__dirname}/map.js`, 'utf8');
   source = source.replace('function pointFeature(item)', `window.padding = homePadding;
     window.routePadding = routePadding;
+    window.panCamera = () => claimCamera("gesture");
     loaded = true;
     map = {
       getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }) }),
@@ -101,6 +102,29 @@ test('regular width fits the whole route instead of zooming to the boarding stop
   window.hkMap.fit([[114, 22], [115, 23]], [114.5, 22.5]);
   assert.deepEqual(camera.calls, ['padding', 'fit']);
   assert.equal(camera.easeOptions, undefined);
+});
+
+test('a late route fit does not reclaim a panned view, but can fit a new view', () => {
+  const { window, elements, camera } = harness();
+  const viewSelector = '.walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen';
+  window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  elements[viewSelector] = {};
+  window.panCamera();
+  window.hkMap.fitWide([[114, 22], [115, 23]]);
+  assert.deepEqual(camera.calls, []);
+  elements[viewSelector] = {};
+  window.hkMap.fitWide([[114, 22], [115, 23]]);
+  assert.deepEqual(camera.calls, ['padding', 'fit']);
+});
+
+test('reduced motion zeroes the route and recenter camera durations', () => {
+  const { window, camera } = harness();
+  window.matchMedia = (query) => ({ matches: query.includes('prefers-reduced-motion') });
+  window.hkMap.fit([[114, 22]]);
+  assert.equal(camera.easeOptions.duration, 0);
+  window.hkMap.recenter();
+  assert.equal(camera.easeOptions.duration, 0);
+  assert.notEqual(camera.easeOptions.essential, true);
 });
 
 test('route bottom padding follows the journey sheet when present', () => {
@@ -275,5 +299,5 @@ test('desktop route padding reserves both the search and detail columns', () => 
 test('resizing across wide layout classes replays the last route fit', () => {
   const map = readFileSync(`${__dirname}/map.js`, 'utf8');
   assert.match(map, /lastFitCoordinates = coordinates;/);
-  assert.match(map, /resizeFitTimer = window\.setTimeout\(\(\) => \{[\s\S]*?fitCoordinates\(lastFitCoordinates, lastFitFocus\);[\s\S]*?\}, 180\);/);
+  assert.match(map, /resizeFitTimer = window\.setTimeout\(\(\) => \{[\s\S]*?revision !== cameraIntent\.revision \|\| view !== cameraView\(\)[\s\S]*?queueFit\(lastFitCoordinates, lastFitFocus, "layout"\);[\s\S]*?\}, 180\);/);
 });
