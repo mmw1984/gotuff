@@ -3,15 +3,20 @@ const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
 const { test } = require('node:test');
 
-function harness() {
+function harness(timers = {}) {
   const listeners = {};
   const elements = {};
+  const mutations = [];
   const camera = { padding: {}, calls: [] };
   const context = {
     window: { addEventListener: (name, fn) => { listeners[name] = fn; }, matchMedia: () => ({ matches: false }), requestAnimationFrame: (fn) => { fn(); return 1; } },
     document: { querySelector: (selector) => elements[selector], documentElement: {} },
-    MutationObserver: class { observe() {} },
-    setTimeout, clearTimeout,
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() { mutations.push(this.callback); }
+      disconnect() { mutations.splice(mutations.indexOf(this.callback), 1); }
+    },
+    setTimeout, clearTimeout, ...timers,
     camera,
   };
   let source = readFileSync(`${__dirname}/map.js`, 'utf8');
@@ -29,7 +34,7 @@ function harness() {
     function pointFeature(item)`);
   context.maplibregl = { LngLatBounds: class { extend() {} } };
   runInNewContext(source, context);
-  return { ...context, listeners, elements };
+  return { ...context, listeners, elements, mutations };
 }
 
 test('Home padding measures only overlays intersecting the map', () => {
@@ -175,6 +180,41 @@ test('predictive Back with stop history never previews a page dismissal', () => 
   listeners['hk-back-progress']({ detail: { progress: 0.8 } });
   listeners['hk-back']();
   assert.deepEqual(route.style, {});
+});
+
+test('detail Back keeps its offset until the exiting page unmounts', () => {
+  const timers = [];
+  const { document, elements, listeners, mutations } = harness({
+    setTimeout: (callback, delay) => timers.push({ callback, delay }),
+    clearTimeout: () => {},
+  });
+  document.createElement = () => ({ style: {} });
+  const classes = new Set(['route-detail']);
+  const route = {
+    style: {},
+    hasAttribute: () => false,
+    classList: {
+      contains: (name) => classes.has(name),
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+    },
+    isConnected: true,
+  };
+  elements['.route-detail'] = route;
+  listeners['hk-back-progress']({ detail: { progress: 0.65 } });
+  listeners['hk-back']();
+  listeners.popstate();
+  for (const { callback, delay } of timers.slice()) {
+    if (delay <= 620) callback();
+  }
+  const observeExit = mutations.at(-1);
+  observeExit();
+  assert.equal(route.style.transform, 'translateY(6.5vh)');
+  assert.ok(classes.has('back-dragging'));
+  route.isConnected = false;
+  observeExit();
+  assert.equal(route.style.transform, '');
+  assert.ok(!classes.has('back-dragging'));
 });
 
 test('expanded Home sheet cancels back to its original style', async () => {

@@ -292,9 +292,13 @@
   let backPanel = null;
   let backClose = null;
   let nativeDetailBack = false;
+  let backExitObserver = null;
   let stepStopBack = false;
   function clearBack() {
     clearTimeout(backTimer);
+    backExitObserver?.disconnect();
+    backExitObserver = null;
+    nativeDetailBack = false;
     if (backPanel) {
       backPanel.style.transition = "";
       backPanel.style.transform = "";
@@ -473,10 +477,12 @@
       // the real data-dismissed exit. Cleanup happens after the exit has
       // landed; crucially, the silent popstate that synchronizes browser
       // history must not spring the panel back up in between.
-      backTimer = setTimeout(() => {
-        nativeDetailBack = false;
-        clearBack();
-      }, 260);
+      const exitingPanel = backPanel;
+      backExitObserver?.disconnect();
+      backExitObserver = new MutationObserver(() => {
+        if (!exitingPanel.isConnected) clearBack();
+      });
+      backExitObserver.observe(document.documentElement, { childList: true, subtree: true });
       return;
     }
     commitBack();
