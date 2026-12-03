@@ -139,6 +139,23 @@ test('replacing a panned route fits its new geometry without remounting the pane
   assert.deepEqual(camera.calls, ['padding', 'fit']);
 });
 
+test('Journey results preserve a pan until the rider selects an itinerary', () => {
+  const { window, elements, camera } = harness();
+  elements[viewSelector] = {};
+  window.panCamera();
+  const itinerary = [[114.17, 22.3], [114.18, 22.31]];
+  window.hkMap.fit(itinerary, null, 'layout');
+  assert.deepEqual(camera.calls, []);
+  window.hkMap.fit(itinerary);
+  assert.deepEqual(camera.calls, ['padding', 'fit']);
+
+  const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
+  const journey = app.slice(app.indexOf('fn JourneyScreen('), app.indexOf('fn stop_label('));
+  assert.match(journey, /std::mem::take\(&mut \*itinerary_fit_requested\.write\(\)\) \{\s*map::fit_route\(&points, None\);\s*\} else \{\s*map::fit_results\(&points\);/);
+  assert.match(journey, /select_itinerary\(first\)/);
+  assert.match(journey, /select_itinerary\(member\)/);
+});
+
 test('reduced motion zeroes the route and recenter camera durations', () => {
   const { window, camera } = harness();
   window.matchMedia = (query) => ({ matches: query.includes('prefers-reduced-motion') });

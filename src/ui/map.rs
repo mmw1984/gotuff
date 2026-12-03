@@ -382,7 +382,7 @@ pub fn fit_route(coordinates: &[[f64; 2]], focus: Option<[f64; 2]>) {
     invoke(&format!("fit(...{payload})"));
 }
 
-pub fn fit_amenity_results(coordinates: &[[f64; 2]]) {
+pub fn fit_results(coordinates: &[[f64; 2]]) {
     let payload = serde_json::json!(coordinates);
     invoke(&format!(r#"fit({payload}, null, "layout")"#));
 }

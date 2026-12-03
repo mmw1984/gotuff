@@ -9398,8 +9398,14 @@ fn JourneyScreen(
         api::journey::plan(origin, destination, cloud_routing()).await
     });
     let mut selected = use_signal(|| 0usize);
+    let mut itinerary_fit_requested = use_signal(|| false);
     let mut expanded_family = use_signal(|| None::<usize>);
     let mut sheet_expanded = use_signal(|| false);
+
+    let mut select_itinerary = move |index| {
+        itinerary_fit_requested.set(true);
+        selected.set(index);
+    };
 
     // Redraw the selected itinerary whenever options or selection change.
     use_effect(move || {
@@ -9437,7 +9443,11 @@ fn JourneyScreen(
                 lines: Vec::new(),
             },
         ]);
-        map::fit_route(&points, None);
+        if std::mem::take(&mut *itinerary_fit_requested.write()) {
+            map::fit_route(&points, None);
+        } else {
+            map::fit_results(&points);
+        }
     });
 
     let dest_text = dest_label.unwrap_or_else(|| {
@@ -9524,7 +9534,7 @@ fn JourneyScreen(
                                             class: "journey-card-main",
                                             onclick: move |_| {
                                                 haptic(Haptic::Light);
-                                                selected.set(first);
+                                                select_itinerary(first);
                                             },
                                             div { class: "journey-card-head",
                                                 span { class: "journey-time",
@@ -9626,7 +9636,7 @@ fn JourneyScreen(
                                                             aria_pressed: member_selected,
                                                             onclick: move |_| {
                                                                 haptic(Haptic::Light);
-                                                                selected.set(member);
+                                                                select_itinerary(member);
                                                             },
                                                             span { class: "journey-time small",
                                                                 "{option.adjusted_minutes:.0}"
