@@ -901,6 +901,23 @@ struct EtaDisplay {
     agency: Option<String>,
 }
 
+fn visible_route_etas(rows: &[EtaDisplay]) -> impl Iterator<Item = (String, &EtaDisplay)> {
+    let mut occurrences = HashMap::new();
+    rows.iter()
+        .filter(|eta| eta.minutes.is_some())
+        .take(3)
+        .map(move |eta| {
+            let identity = (
+                eta.agency.as_deref().unwrap_or_default(),
+                eta.departure_epoch_ms,
+            );
+            let occurrence = occurrences.entry(identity).or_insert(0);
+            let key = format!("{}-{:?}-{occurrence}", identity.0, identity.1);
+            *occurrence += 1;
+            (key, eta)
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MotionPresence {
     Closed,
@@ -908,7 +925,11 @@ enum MotionPresence {
     Closing,
 }
 
-fn close_presence(mut presence: Signal<MotionPresence>, selector: &'static str, focus: &'static str) {
+fn close_presence(
+    mut presence: Signal<MotionPresence>,
+    selector: &'static str,
+    focus: &'static str,
+) {
     if *presence.peek() != MotionPresence::Open {
         return;
     }
@@ -6564,9 +6585,9 @@ fn RouteDetail(
                                 match eta_data {
                                     Some(Ok(ref rows)) if rows.iter().any(|eta| eta.minutes.is_some()) => rsx! {
                                         div { class: "wrc-etas",
-                                            for (index, eta) in rows.iter().filter(|eta| eta.minutes.is_some()).take(3).enumerate() {
+                                            for (key, eta) in visible_route_etas(rows) {
                                                 div {
-                                                    key: "{index}-{eta.label}-{eta.clock}-{eta.agency.as_deref().unwrap_or(\"\")}",
+                                                    key: "{key}",
                                                     class: "wrc-eta",
                                                     span {
                                                         class: "{eta_num_class(&eta.label, eta.live)}",
@@ -10566,6 +10587,31 @@ pub(crate) fn LiveEtaIcon() -> Element {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn route_eta_keys_survive_countdown_and_rank_changes() {
+        let row = |label: &str, departure_epoch_ms| super::EtaDisplay {
+            label: label.into(),
+            clock: "12:34".into(),
+            live: true,
+            minutes: Some(1),
+            departure_epoch_ms,
+            agency: Some("KMB".into()),
+        };
+        let first = [row("12", Some(100_000)), row("13", Some(160_000))];
+        let next = [row("Now", Some(160_000)), row("11", Some(100_000))];
+        let keys = |rows: &[super::EtaDisplay]| {
+            super::visible_route_etas(rows)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(&first),
+            keys(&next).into_iter().rev().collect::<Vec<_>>()
+        );
+        let fallback = [row("12", None), row("11", None)];
+        assert_ne!(keys(&fallback)[0], keys(&fallback)[1]);
+    }
+
     use std::collections::HashSet;
 
     use super::{
