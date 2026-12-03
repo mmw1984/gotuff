@@ -1057,20 +1057,13 @@ button:disabled {
   transition: none !important;
 }
 
-/* Once the route entry has landed, the kept-alive Home overlay is stateful
-   backing for Back, not visible content. Keeping it painted underneath lets
-   rows/chips bleed through the route detail's transparent map region. Back
-   marks it home-returning instead of clearing data-morph-done: the same DOM
-   is revealed underneath the exit while the route's entry animation remains
-   locked against a replay. */
-html[data-morph-done="route"] .home-overlay.morph-under {
+/* The transparent map region must not show the scrolled Home backing.
+   Keep its DOM and scroll position for Back without painting it on entry. */
+.app-shell:has(> :is(.route-detail, .destination-picker, .journey-screen))
+  > .home-overlay.morph-under:not(.home-returning),
+.app-shell:has(> .search-screen.search-fresh) > .home-overlay {
   visibility: hidden;
   opacity: 0;
-}
-
-html[data-morph-done="route"] .home-overlay.morph-under.home-returning {
-  visibility: visible;
-  opacity: 1;
 }
 
 /* While a route exit is rebuilding Home underneath, the remounted sheet can
@@ -6109,9 +6102,7 @@ html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
   animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
 }
 
-/* Route open mirrors its exit: the home sheet slides down out (driven by
-   sheet-drag.js) while the detail pushes up from the bottom — same motion
-   pair as the dismiss, reversed. No clip morph on this target. */
+/* Home routes push up over the map instead of clipping from the row. */
 html[data-morph-active="route"]:not([data-morph-origin-key^="search-"]) .route-detail {
   animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
 }

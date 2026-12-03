@@ -204,12 +204,7 @@
         },
         true,
     );
-    // --- Sheet slide-out on route open --------------------------------------
-    // Tapping a route row dismisses the home bottom sheet downward — the same
-    // direction the route sheet exits — while the pushed page slides up over
-    // it, so open and close read as the same swap in reverse. rAF-driven so
-    // `.morph-under`'s `animation/transition: none !important` can't freeze
-    // it.
+    // --- Home sheet return -------------------------------------------------
     //
     // On close the sheet starts returning while the closing page is still
     // sliding away. Holding it parked until the flip left a visible dead
@@ -370,14 +365,6 @@
         // the synchronized motion into a jump. transitionend is the real end.
         setTimeout(complete, duration + 700);
     };
-    // Map chrome that is not anchored to the sheet fades instead of popping
-    // away when the temporary keep-alive Home overlay unmounts.
-    const fadeParts = (f, opacity) => {
-        for (const el of document.querySelectorAll?.(".home-locate, .home-map-watermark") || []) {
-            el.style.transition = "opacity 160ms ease-out";
-            el.style.opacity = String(opacity);
-        }
-    };
     const clearParts = (f) => {
         for (const el of liveParts(f)) {
             // Keep the inline visibility state. `.home-returning` hides these
@@ -485,37 +472,6 @@
             clearParts(f);
         });
     };
-    const slideRouteSheetOut = (src) => {
-        window.__hkMorphFlipCancel();
-        if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        const sheet = src.closest(".nearby-sheet");
-        if (!sheet) return; // non-sheet morph sources: page morph alone
-        const rec = window.__hkMorphPending;
-        const distance = sheetExitDistance(sheet);
-        const f = { sheet, dead: false, offset: 0 };
-        window.__hkMorphFlip = f;
-        animateFadeParts(f, 1, 0, 240);
-        animateParts(f, 0, distance, 320, () => {
-            if (f.dead) return;
-            f.offset = distance;
-            fadeParts(f, 0);
-            // Park it just off-screen under the pushed page; cancel slides it
-            // back up from here rather than popping it into view.
-            sheet.style.visibility = "hidden";
-            // A tap that led nowhere (record never promoted): put the sheet
-            // back instead of leaving it missing under the home page.
-            setTimeout(() => {
-                if (
-                    rec &&
-                    window.__hkMorphFlip === f &&
-                    window.__hkMorphPending === rec
-                ) {
-                    window.__hkMorphFlipCancel();
-                }
-            }, 400);
-        });
-    };
-
     // Optional-call: the JS unit tests mock `document` without listeners.
     document.addEventListener?.(
         "click",
@@ -551,23 +507,6 @@
                 if (src.closest(".nearby-sheet")) {
                     window.hkMap?.captureHomeCamera?.();
                 }
-                // Do not start the home sheet's exit in the click-capture
-                // phase: Dioxus still has to mount the route page, so the
-                // sheet finishes first and exposes a bare-map flash. Arm it
-                // here, then start both slides on the first frame where the
-                // route scroller exists. If the tap led nowhere the home
-                // sheet simply never moves.
-                const ticket = (window.__hkRouteOpenN = (window.__hkRouteOpenN || 0) + 1);
-                const started = performance.now();
-                const startTogether = () => {
-                    if (ticket !== window.__hkRouteOpenN) return;
-                    if (document.querySelector(".route-detail")) {
-                        slideRouteSheetOut(src);
-                    } else if (performance.now() - started < 500) {
-                        requestAnimationFrame(startTogether);
-                    }
-                };
-                requestAnimationFrame(startTogether);
             }
         },
         true,

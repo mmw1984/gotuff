@@ -31,8 +31,7 @@ test('joint bus detail surfaces keep the diagonal Citybus blue and KMB red split
 
 test('home keep-alive backing cannot time out before the route exit flips', () => {
   assert.doesNotMatch(app, /Delay::new\(Duration::from_millis\(650\)\)[\s\S]{0,120}MORPH_HOME_UNDER/);
-  assert.match(css, /html\[data-morph-done="route"\] \.home-overlay\.morph-under \{[\s\S]*?opacity: 0;/);
-  assert.match(css, /html\[data-morph-done="route"\] \.home-overlay\.morph-under\.home-returning \{[\s\S]*?visibility: visible;[\s\S]*?opacity: 1;/);
+  assert.match(css, /\.app-shell:has\(> :is\(\.route-detail, \.destination-picker, \.journey-screen\)\)\s*> \.home-overlay\.morph-under:not\(\.home-returning\),\s*\.app-shell:has\(> \.search-screen\.search-fresh\) > \.home-overlay \{\s*visibility: hidden;\s*opacity: 0;/);
   assert.match(css, /\.home-overlay\.morph-under \*:not\(\.eta-digit\)/);
   assert.match(css, /\.route-detail\[data-dismissed\],[\s\S]*?transition: transform 260ms cubic-bezier\(0\.215, 0\.61, 0\.355, 1\)/);
   assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 620 : 40\)/);

@@ -68,7 +68,7 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     let freshSearch = null;
     let prewarmSearch = null;
     let routeMounted = false;
-    const nearbyStyle = {};
+    const nearbyStyle = { transform: "" };
     nearbyStyle.setProperty = (name, value) => {
         nearbyStyle[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
     };
@@ -219,11 +219,9 @@ test("the search pill tap anchors the transition to the visible nearby sheet", (
     assert.equal(full.rootStyle.get("--search-home-top"), "0px");
 });
 
-test("route open targets the home sheet visible height, not its full content height", () => {
+test("route return targets the home sheet visible height, not its full content height", () => {
     const env = setup("route", { nearbyTop: 553.6 });
-    env.clickRouteRow();
-    env.mountRoute();
-    env.nextFrame();
+    env.window.__hkMorphFlipCancel("hold");
     env.runFrame(160);
 
     const offset = Number(env.nearbySheet.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1]);
