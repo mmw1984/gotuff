@@ -145,7 +145,7 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     });
     sheet.panel = panel;
     return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, nearbySheet, emitWindow(type) {
-        listeners.get("window:" + type)();
+        listeners.get("window:" + type)?.();
     }, runTimeouts() {
         for (const callback of pendingTimeouts.splice(0)) callback();
     }, emit(type, payload) {
@@ -198,6 +198,8 @@ test("native Back leaves the Home animation alone when Search owns the close", (
 
     const under = setup("search", { searchUnder: true });
     under.emitWindow("hk-back");
+    assert.ok(!under.bodyClassAdds.includes("spring-back"));
+    under.emitWindow("hk-spring-back");
     assert.ok(under.bodyClassAdds.includes("spring-back"));
 });
 

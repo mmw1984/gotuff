@@ -160,6 +160,17 @@ test('walk navigation crossfades its visible chrome with the kept-alive detail',
   assert.match(css, /animation: walk-nav-in var\(--walk-nav-handoff\)/);
 });
 
+test('photo viewer owns its history entry and shares one animated close', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /history\.pushState\(\{ hkAmenityPhoto: src \}/);
+  assert.match(sheet, /else if \(photoSession\?\.inHistory\) \{\s*event\.stopImmediatePropagation\(\);\s*photoSession\.inHistory = false;\s*photoSession\.requestClose\(\)/);
+  assert.match(sheet, /if \(session\.inHistory\) window\.history\.back\(\);[\s\S]*?animation\.finished/);
+  assert.match(sheet, /if \(!exitFinished \|\| session\.inHistory\) return;[\s\S]*?photo\.focus/);
+  assert.match(sheet, /if \(key\.key === "Escape"\) \{\s*key\.preventDefault\(\);\s*requestClose\(\)/);
+  assert.match(sheet, /close\.addEventListener\("click", requestClose\)/);
+  assert.match(app, /if \(window\.__hkPhotoClose\?\.\(\)\) return;/);
+});
+
 test('exit unmounts wait for the visible animations to finish', () => {
   const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
   assert.match(onboarding, /event\.animation_name\(\) == "onboarding-exit"[\s\S]*?finish_once/);

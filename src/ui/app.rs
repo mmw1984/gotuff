@@ -1321,7 +1321,6 @@ pub fn App() -> Element {
                     window.location.href
                 );
                 window.addEventListener("popstate", (event) => {
-                    document.querySelector(".amenity-photo-viewer")?.remove();
                     if (window.__hkSuppressPopstate) {
                         window.__hkSuppressPopstate = false;
                         window.__hkNativeBackPending = false;
@@ -1351,11 +1350,7 @@ pub fn App() -> Element {
                     window.__hkNativeBackPending = false;
                 });
                 window.addEventListener("hk-back", () => {
-                    const photoViewer = document.querySelector(".amenity-photo-viewer");
-                    if (photoViewer) {
-                        photoViewer.querySelector(".amenity-photo-close")?.click();
-                        return;
-                    }
+                    if (window.__hkPhotoClose?.()) return;
                     const sourceMenu = document.querySelector(".live-source-toggle[aria-expanded='true']");
                     if (sourceMenu) {
                         sourceMenu.click();

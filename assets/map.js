@@ -330,7 +330,7 @@
     // button. Do not arm drag state for that alone; committing still has to
     // behave like the close button, not like a cancelled drag.
     if (progress <= 0) return;
-    if (document.querySelector(".live-source-menu")) return;
+    if (document.querySelector(".live-source-menu, .amenity-photo-viewer")) return;
     if (stepStopBack) return;
     // Wheels model: the sheet panel slides down translateY(p·10vh), a dim
     // overlay fades in over the map, and the close button arms red — the

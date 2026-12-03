@@ -6987,6 +6987,13 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   pointer-events: none;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .amenity-photo-viewer,
+  .amenity-photo-stage img {
+    transition: none;
+  }
+}
+
 .amenity-photo-close,
 .amenity-photo-zoom {
   position: absolute;

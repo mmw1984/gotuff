@@ -942,18 +942,43 @@
         root.addEventListener(event, finish);
     }
 
-    // --- Amenity photos: tap a thumbnail for a native-style zoom viewer ----
+    let photoSession;
+    window.__hkPhotoClose = () => {
+        if (!photoSession) return false;
+        photoSession.requestClose();
+        return true;
+    };
+    window.addEventListener("popstate", (event) => {
+        if (event.state?.hkAmenityPhoto) {
+            event.stopImmediatePropagation();
+            const photo = [...root.querySelectorAll("[data-photo-src]")]
+                .find((node) => node.getAttribute("data-photo-src") === event.state.hkAmenityPhoto);
+            if (photo && !photoSession) showAmenityPhoto(photo, true);
+        } else if (photoSession?.inHistory) {
+            event.stopImmediatePropagation();
+            photoSession.inHistory = false;
+            photoSession.requestClose();
+        }
+    }, true);
+
     function openAmenityPhoto(event) {
         const photo = event.target.closest?.("[data-photo-src]");
         if (!photo) return false;
         event.preventDefault();
         event.stopPropagation();
+        return showAmenityPhoto(photo);
+    }
+
+    function showAmenityPhoto(photo, fromHistory = false) {
+        if (photoSession) return true;
         const src = photo.getAttribute("data-photo-src") || photo.currentSrc || photo.src;
         if (!src) return false;
 
-        document.querySelector(".amenity-photo-viewer")?.remove();
         const viewer = document.createElement("div");
         viewer.className = "amenity-photo-viewer";
+        viewer.setAttribute("role", "dialog");
+        viewer.setAttribute("aria-modal", "true");
+        viewer.setAttribute("aria-label", photo.alt || "Photo");
         const stage = document.createElement("div");
         stage.className = "amenity-photo-stage";
         const image = document.createElement("img");
@@ -976,11 +1001,16 @@
         zoomIn.setAttribute("aria-label", "Zoom in");
         zoomIn.textContent = "+";
         stage.append(image);
-        const returnFocus = document.activeElement?.closest?.("[data-photo-src]");
         viewer.append(stage, close, zoomOut, zoomIn);
         document.body.append(viewer);
         close.focus();
-        requestAnimationFrame(() => viewer.classList.add("open"));
+        requestAnimationFrame(() => {
+            if (!viewer.classList.contains("closing")) viewer.classList.add("open");
+        });
+
+        const session = { inHistory: true, requestClose };
+        photoSession = session;
+        if (!fromHistory) window.history.pushState({ hkAmenityPhoto: src }, "", window.location.href);
 
         let scale = 1;
         let tx = 0;
@@ -1010,17 +1040,37 @@
             }
             apply();
         };
-        const dismiss = () => {
+        let exitFinished = false;
+        let closing = false;
+        function finish() {
+            if (!exitFinished || session.inHistory) return;
+            viewer.remove();
+            photoSession = undefined;
+            if (photo.isConnected) photo.focus({ preventScroll: true });
+        }
+        function requestClose() {
+            if (closing) {
+                finish();
+                return;
+            }
+            closing = true;
             viewer.classList.add("closing");
             viewer.classList.remove("open");
-            returnFocus?.focus?.();
-            setTimeout(() => viewer.remove(), 180);
-        };
+            if (session.inHistory) window.history.back();
+            const animations = viewer.getAnimations?.() || [];
+            const exit = animations.length
+                ? Promise.allSettled(animations.map((animation) => animation.finished))
+                : Promise.resolve();
+            exit.then(() => {
+                exitFinished = true;
+                finish();
+            });
+        }
         const controls = [close, zoomOut, zoomIn];
         viewer.addEventListener("keydown", (key) => {
             if (key.key === "Escape") {
                 key.preventDefault();
-                dismiss();
+                requestClose();
                 return;
             }
             if (key.key !== "Tab") return;
@@ -1031,9 +1081,12 @@
                 : (current + (key.shiftKey ? -1 : 1) + controls.length) % controls.length;
             controls[next].focus();
         });
-        close.addEventListener("click", dismiss);
+        close.addEventListener("click", requestClose);
         viewer.addEventListener("click", (click) => {
-            if (click.target === viewer) dismiss();
+            if (click.target !== stage) return;
+            const rect = image.getBoundingClientRect();
+            if (click.clientX < rect.left || click.clientX > rect.right ||
+                click.clientY < rect.top || click.clientY > rect.bottom) requestClose();
         });
         zoomIn.addEventListener("click", () => setScale(scale + 0.75));
         zoomOut.addEventListener("click", () => setScale(scale - 0.75));
