@@ -3307,11 +3307,13 @@ if (clipExit) {{
     document.body.classList.add("morph-closing");
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
+    const gestureRect = clipExit && el.classList.contains("back-dragging")
+        ? el.getBoundingClientRect() : null;
     el.setAttribute("{attr}", "");
     let frameDrivenClose = false;
     if (clipExit) {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
-        frameDrivenClose = window.__hkMorphCloseMainThread?.(morphEl) === true;
+        frameDrivenClose = window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect) === true;
     }}
     document.body.classList.add("{reveal}");
     const exitTargets = [el];

@@ -288,6 +288,18 @@ test("close morphs write discrete element-local clip paths", () => {
     assert.equal(env.sheet.lastEvent, "hk-morph-close-done");
 });
 
+test("close morph starts at the committed gesture position", () => {
+    const env = setup("route");
+    env.sheet.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
+
+    env.window.__hkMorphCloseMainThread(env.sheet, 240, { left: 0, top: 69.48 });
+    assert.equal(env.sheet.style.translate, "0px 59.480000000000004px");
+    env.runFrame(120);
+    assert.ok(parseFloat(env.sheet.style.translate.split(" ")[1]) < 59.48);
+    env.runFrame(240);
+    assert.equal(env.sheet.style.translate, "0px 0px");
+});
+
 test("the search sheet keeps the drag offset for the closing animation", () => {
     const { action, emit, style } = setup("search");
     emit("pointerdown", { clientY: 50 });

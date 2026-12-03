@@ -77,7 +77,7 @@
     // WebKit composites CSS clip-path keyframes and drops interpolated
     // corners/frames on iOS. Drive the short close morph with discrete rAF
     // style writes instead: the same geometry, but painted by the main thread.
-    window.__hkMorphCloseMainThread = (el, duration = 240) => {
+    window.__hkMorphCloseMainThread = (el, duration = 240, gestureRect = null) => {
         if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
         const rootStyles = getComputedStyle(document.documentElement);
         const cssNumber = (name, fallback) => {
@@ -113,10 +113,17 @@
         if (el.__hkMorphCloseFrame) cancelAnimationFrame(el.__hkMorphCloseFrame);
         el.style.animation = "none";
         el.style.transition = "none";
+        const startX = gestureRect ? gestureRect.left - box.left : 0;
+        const startY = gestureRect ? gestureRect.top - box.top : 0;
+        const handoff = (t) => {
+            if (gestureRect) el.style.translate = `${startX * (1 - t)}px ${startY * (1 - t)}px`;
+        };
+        handoff(0);
         const started = performance.now();
         const writeFrame = (now) => {
             const raw = Math.min(1, (now - started) / duration);
             const progress = morphCloseEase(raw);
+            handoff(progress);
             const lerp = (target) => target * progress;
             const radius = end.radius * progress;
             el.style.clipPath = `inset(${lerp(end.top)}px ${lerp(end.right)}px ${lerp(end.bottom)}px ${lerp(end.left)}px round ${radius}px)`;
