@@ -145,11 +145,21 @@ test('splash stays up until the persisted onboarding state is known', () => {
   assert.match(app, /if main_css_ready\(\) && onboarded\(\)\.is_some\(\) \{\s*dismiss_splash/);
 });
 
+test('Home-family sheets exit without holding or restarting the Home overlay', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(app, /let home_landing = is_home_family\(&peek_next\) && !is_home_family\(&leaving_screen\)/);
+  assert.match(app, /if !leaving_route\s*&& !is_home_family\(&leaving_screen\)[\s\S]*?hk-spring-back/);
+  assert.doesNotMatch(sheet, /addEventListener\("hk-back"/);
+  assert.match(css, /\.favourites-backdrop\[data-closing\] > \.favourites-sheet \{\s*animation-name: regular-panel-out/);
+});
+
 test('exit unmounts wait for the visible animations to finish', () => {
   const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
-  assert.match(onboarding, /FINISH_DELAY: Duration = Duration::from_millis\(1_200\)/);
+  assert.match(onboarding, /event\.animation_name\(\) == "onboarding-exit"[\s\S]*?finish_once/);
+  assert.match(onboarding, /Delay::new\(FINISH_FALLBACK\)/);
   const delays = [...css.matchAll(/\.confetti:nth-child\(\d+\) \{[\s\S]*?animation-delay: (\d+)ms;/g)].map((match) => Number(match[1]));
-  assert.ok(Math.max(...delays) + 1000 <= 1200, 'last confetti piece must finish before onboarding unmounts');
+  assert.ok(Math.max(...delays) + 1000 <= 1400, 'fallback must allow the full decorative sequence');
+  assert.match(css, /\.onboarding-container\.finishing \{\s*animation: onboarding-exit 1ms linear both;/);
   assert.match(app, /transition: opacity 260ms ease-out/);
   assert.match(app, /dismiss_splash[\s\S]*?Delay::new\(Duration::from_millis\(300\)\)/);
   assert.match(app, /node\.addEventListener\("transitionend"/);

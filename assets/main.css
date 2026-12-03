@@ -7639,6 +7639,14 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
     height: 100%;
   }
 
+  .favourites-backdrop[data-closing] > .favourites-sheet {
+    animation-name: regular-panel-out;
+  }
+
+  @keyframes regular-panel-out {
+    to { opacity: 0; transform: translateX(24px); }
+  }
+
   /* ---------- Full-bleed modes: chrome stays centred ---------- */
 
   .walk-nav-instruction {
@@ -7877,6 +7885,10 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
 }
 
 @media (min-width: 600px) and (min-height: 480px) and (prefers-reduced-motion: reduce) {
+  .favourites-backdrop[data-closing] > .favourites-sheet {
+    animation: none;
+  }
+
   .route-detail,
   html[data-morph-active="route"] .route-detail,
   html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {

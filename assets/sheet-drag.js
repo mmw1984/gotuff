@@ -766,14 +766,6 @@
             640,
         );
     };
-    window.addEventListener("hk-back", () => {
-        if (
-            !root.querySelector(":scope > .search-screen:not(.search-under)") &&
-            !root.querySelector(":scope > .route-detail")
-        ) {
-            springBack();
-        }
-    });
     // Rust-driven back flips (button/Android Back) fire this once the page
     // below remounts — same reveal bounce as a pull-dismiss.
     window.addEventListener("hk-spring-back", springBack);

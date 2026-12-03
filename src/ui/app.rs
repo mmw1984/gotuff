@@ -3299,11 +3299,12 @@ fn handle_navigation_back(
         if let Some((selector, attr)) = exit {
             *NAV_EXITING.write() = true;
             let leaving_screen = screen().clone();
+            let home_landing = is_home_family(&peek_next) && !is_home_family(&leaving_screen);
             // Landing on a Home-family screen: mount the overlay under the
             // leaving page now — the same keep-alive as the open morph, so
             // morph-close shrinks onto the real home content instead of a
             // bare map that pops the sheet back in at the flip.
-            if is_home_family(&peek_next) {
+            if home_landing {
                 // Keep Home alive until the navigation flip itself. A fixed
                 // timeout can fire while a janky WebView is still waiting for
                 // the exit completion fallback, removing the revealed sheet
@@ -3333,7 +3334,6 @@ fn handle_navigation_back(
                 _ => "",
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
-            let home_landing = is_home_family(&peek_next);
             // Home rows open as a continuous sheet swap, not as a clipped
             // card morph. Keep clip-morph off only when the exit lands back
             // on Home; routes opened from Search still shrink into their
@@ -3462,6 +3462,7 @@ document.body.classList.add("nav-return");
 setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 );
                 if !leaving_route
+                    && !is_home_family(&leaving_screen)
                     && matches!(
                         final_next,
                         Screen::Home | Screen::Favourites | Screen::Settings
