@@ -126,7 +126,7 @@ test('home sheet expands by scrolling, same model as the route sheet', () => {
 
 test('regular-width route identity floats on the free map in compact badge form', () => {
   const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
-  assert.match(app, /strong \{ class: "\{floating_route_class\}", style: "color: \{route\.colour\(\)\};", "\{floating_route_label\}" \}/);
+  assert.match(app, /strong \{ class: "\{floating_route_class\}", style: "\{floating_route_style\}", "\{floating_route_label\}" \}/);
   assert.match(css, /\.route-map-label \{\s*position: fixed;\s*bottom: calc\(var\(--route-sheet-compact\) \+ 8px\);\s*left: 18px;/);
   assert.match(css, /\.route-map-label-number \{\s*display: none;/);
   assert.match(css, /\.wrc-route-number \{\s*display: inline-flex;/);

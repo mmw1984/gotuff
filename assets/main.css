@@ -7144,7 +7144,7 @@ html[data-route-design="unified"] .result-number {
 }
 
 html[data-route-design="unified"] .result-number.joint {
-  background-image: linear-gradient(to bottom right, #0053b9 0%, #0053b9 49.5%, #ee171f 50.5%, #ee171f 100%);
+  background-image: linear-gradient(90deg, #0053b9 0%, #0053b9 45%, #ee171f 55%, #ee171f 100%);
   background-size: 100% 100%;
   background-repeat: no-repeat;
   -webkit-background-clip: text;
@@ -7216,7 +7216,7 @@ html[data-route-design="unified"] .route-arrival-card {
 }
 
 .route-arrival-card.joint .wrc-card {
-  background: linear-gradient(90deg, #0053b9 0%, #0053b9 50%, #ee171f 50%, #ee171f 100%);
+  background: linear-gradient(100deg, #0053b9 0%, #0053b9 30%, #ee171f 70%, #ee171f 100%);
 }
 
 .route-arrival-card.joint .wrc-eta-agency {

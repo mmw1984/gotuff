@@ -29,6 +29,7 @@ use super::tram::TramNotice;
 use crate::api::tram;
 
 const TRAM_LINE_COLOUR: &str = "#005a33";
+const JOINT_ROUTE_NUMBER_STYLE: &str = "background-image: linear-gradient(90deg, #0053B9 0%, #0053B9 45%, #EE171F 55%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum HomeMode {
@@ -3832,11 +3833,10 @@ fn NearbyRows(
                             Some(api::nearby::DepartureKind::Kmb { .. })
                             | Some(api::nearby::DepartureKind::Ctb { .. })
                             | Some(api::nearby::DepartureKind::Gmb { .. }) => {
-                                // Wheels paints joint route numbers as a
-                                // diagonal two-agency split (primary 0–49.5%,
-                                // coop 50.5–100%) clipped to the glyphs.
+                                // Wheels paints joint route numbers with the two-agency
+                                // split clipped to the glyphs.
                                 let number_style = if row.joint_colour.is_some() {
-                                    "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent;"
+                                    JOINT_ROUTE_NUMBER_STYLE
                                 } else {
                                     ""
                                 };
@@ -6174,6 +6174,11 @@ fn RouteDetail(
     } else {
         "wrc-route-number"
     };
+    let floating_route_style = if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
+        JOINT_ROUTE_NUMBER_STYLE.to_owned()
+    } else {
+        format!("color: {};", route.colour())
+    };
     let pin_destination = route.destination(lang).to_string();
     let interchange_rows = interchanges();
     let selected_index = selected_id
@@ -6366,13 +6371,13 @@ fn RouteDetail(
                 strong {
                     class: "route-map-label-number",
                     style: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
-                        "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;".to_owned()
+                        JOINT_ROUTE_NUMBER_STYLE.to_owned()
                     } else {
                         format!("color: {};", route.colour())
                     },
                     "{route.route_display(lang)}"
                 }
-                strong { class: "{floating_route_class}", style: "color: {route.colour()};", "{floating_route_label}" }
+                strong { class: "{floating_route_class}", style: "{floating_route_style}", "{floating_route_label}" }
             }
             if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
                 div {

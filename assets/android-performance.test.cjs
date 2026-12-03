@@ -24,7 +24,7 @@ test('home tram overlay cannot erase route detail geometry', () => {
 
 test('joint bus detail ETA card is half Citybus blue and half KMB red', () => {
   assert.match(app, /route-arrival-card joint/);
-  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?#0053b9 0%, #0053b9 50%, #ee171f 50%, #ee171f 100%/);
+  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?#0053b9 0%, #0053b9 30%, #ee171f 70%, #ee171f 100%/);
 });
 
 test('performance degradation is stepped and preserves search animationend state', () => {
