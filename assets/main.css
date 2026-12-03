@@ -285,6 +285,7 @@ button:disabled {
 }
 
 .mode-chip {
+  position: relative;
   display: flex;
   min-width: 0;
   max-width: calc(100vw - 32px);
@@ -310,6 +311,27 @@ button:disabled {
 .mode-chip.selected {
   background: #000;
   color: #fff;
+}
+
+.mode-chip[aria-pressed]::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid currentColor;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 130ms ease-out;
+}
+
+.mode-chip[aria-pressed="true"]::after {
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-chip[aria-pressed]::after {
+    transition: none;
+  }
 }
 
 .mode-chip > span:last-child {

@@ -2419,6 +2419,7 @@ if (window.__hkMeasurePill !== measurePill) {
                             div { class: "mode-chips",
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Bus) { "mode-chip selected bus-filter" } else { "mode-chip bus-filter" },
+                                    aria_pressed: enabled_modes == Some(HomeMode::Bus),
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Bus);
@@ -2428,6 +2429,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Mtr) { "mode-chip selected mtr-filter" } else { "mode-chip mtr-filter" },
+                                    aria_pressed: enabled_modes == Some(HomeMode::Mtr),
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Mtr);
@@ -2437,6 +2439,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Minibus) { "mode-chip selected minibus-filter" } else { "mode-chip minibus-filter" },
+                                    aria_pressed: enabled_modes == Some(HomeMode::Minibus),
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Minibus);
@@ -2446,6 +2449,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Lrt) { "mode-chip selected lrt-filter" } else { "mode-chip lrt-filter" },
+                                    aria_pressed: enabled_modes == Some(HomeMode::Lrt),
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Lrt);
@@ -2455,6 +2459,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                 }
                                 button {
                                     class: if enabled_modes == Some(HomeMode::Tram) { "mode-chip selected tram-filter" } else { "mode-chip tram-filter" },
+                                    aria_pressed: enabled_modes == Some(HomeMode::Tram),
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
                                         toggle_home_mode(home_modes, HomeMode::Tram);
@@ -3520,6 +3525,18 @@ fn toggle_home_mode(mut modes: Signal<Option<HomeMode>>, mode: HomeMode) {
     } else {
         Some(mode)
     });
+    document::eval(
+        r#"if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    requestAnimationFrame(() => {
+        const list = document.querySelector(".home-overlay:not([inert]) .nearby-list");
+        if (!list?.animate) return;
+        list.__hkFilterFade?.cancel();
+        list.__hkFilterFade = list.animate([{ opacity: 0.72 }, { opacity: 1 }], {
+            duration: 130, easing: "ease-out",
+        });
+    });
+}"#,
+    );
 }
 
 fn nearby_for_modes(

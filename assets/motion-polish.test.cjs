@@ -171,6 +171,13 @@ test('photo viewer owns its history entry and shares one animated close', () => 
   assert.match(app, /if \(window\.__hkPhotoClose\?\.\(\)\) return;/);
 });
 
+test('only discrete Home filters animate the still-mounted results viewport', () => {
+  const filter = app.split('fn toggle_home_mode')[1].split('fn nearby_for_modes')[0];
+  assert.match(filter, /prefers-reduced-motion: reduce[\s\S]*\.nearby-list[\s\S]*__hkFilterFade\?\.cancel\(\)[\s\S]*duration: 130/);
+  assert.equal((app.match(/__hkFilterFade =/g) || []).length, 1);
+  assert.match(css, /\.mode-chip\[aria-pressed="true"\]::after \{\s*opacity: 0\.8/);
+});
+
 test('exit unmounts wait for the visible animations to finish', () => {
   const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
   assert.match(onboarding, /event\.animation_name\(\) == "onboarding-exit"[\s\S]*?finish_once/);
