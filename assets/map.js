@@ -51,7 +51,7 @@
   const cameraIntent = { view: null, owner: null, revision: 0 };
 
   function cameraView() {
-    return document.querySelector(".walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen") ||
+    return document.querySelector(".walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen:not(.under-spot)") ||
       document.querySelector(".search-screen:not(.search-prewarm):not(.search-under)") ||
       document.querySelector(".home-overlay");
   }
@@ -1930,17 +1930,19 @@
 
   function applyPendingFit() {
     if (!loaded || !pendingFit || navActive) return;
-    const { coordinates, focus, view, owner } = pendingFit;
+    const { coordinates, focus, view, owner, revision } = pendingFit;
+    if (userCameraGesture && owner === "navigation") return;
     pendingFit = null;
-    if (view !== cameraView() || userCameraGesture ||
-        (cameraIntent.view === view && cameraIntent.owner === "gesture") ||
+    if (view !== cameraView() || revision !== cameraIntent.revision ||
         (owner === "layout" && passiveCameraBlocked(view))) return;
     claimCamera(owner);
     fitCoordinates(coordinates, focus);
   }
 
   function queueFit(coordinates, focus, owner) {
-    pendingFit = { coordinates, focus, owner, view: cameraView() };
+    if (owner === "layout" && pendingFit?.owner === "navigation" &&
+        pendingFit.view === cameraView() && pendingFit.revision === cameraIntent.revision) return;
+    pendingFit = { coordinates, focus, owner, view: cameraView(), revision: cameraIntent.revision };
     applyPendingFit();
   }
 
@@ -2960,12 +2962,13 @@
     syncRoutePadding() {
       syncRoutePadding();
     },
-    fit(coordinates, focus = null) {
+    fit(coordinates, focus = null, owner = "navigation") {
+      if (owner === "layout" && passiveCameraBlocked()) return;
       lastFitCoordinates = coordinates;
       lastFitFocus = focus;
       const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
       focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
-      queueFit(coordinates, focus, "navigation");
+      queueFit(coordinates, focus, owner);
     },
     fitWide(coordinates) {
       // Geometry can finish loading while compact. Remember it for a later

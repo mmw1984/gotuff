@@ -38,6 +38,8 @@ function harness(timers = {}) {
   return { ...context, listeners, elements, mutations };
 }
 
+const viewSelector = '.walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen:not(.under-spot)';
+
 test('Home padding measures only overlays intersecting the map', () => {
   const { window, elements } = harness();
   elements['.home-page .home-overlay'] = {};
@@ -106,7 +108,6 @@ test('regular width fits the whole route instead of zooming to the boarding stop
 
 test('a late route fit does not reclaim a panned view, but can fit a new view', () => {
   const { window, elements, camera } = harness();
-  const viewSelector = '.walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen';
   window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
   elements[viewSelector] = {};
   window.panCamera();
@@ -114,6 +115,26 @@ test('a late route fit does not reclaim a panned view, but can fit a new view', 
   assert.deepEqual(camera.calls, []);
   elements[viewSelector] = {};
   window.hkMap.fitWide([[114, 22], [115, 23]]);
+  assert.deepEqual(camera.calls, ['padding', 'fit']);
+});
+
+test('amenity results respect a pan but opening a spot applies its explicit fit', () => {
+  const { window, elements, camera } = harness();
+  const finder = {};
+  elements[viewSelector] = finder;
+  window.panCamera();
+  window.hkMap.fit([[114, 22], [115, 23]], null, 'layout');
+  assert.deepEqual(camera.calls, []);
+  elements[viewSelector] = {};
+  window.hkMap.fit([[114.17, 22.3], [114.18, 22.31]]);
+  assert.deepEqual(camera.calls, ['padding', 'fit']);
+});
+
+test('replacing a panned route fits its new geometry without remounting the panel', () => {
+  const { window, elements, camera } = harness();
+  elements[viewSelector] = {};
+  window.panCamera();
+  window.hkMap.fit([[114, 22], [115, 23]]);
   assert.deepEqual(camera.calls, ['padding', 'fit']);
 });
 
