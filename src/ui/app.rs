@@ -29,6 +29,7 @@ use super::tram::TramNotice;
 use crate::api::tram;
 
 const TRAM_LINE_COLOUR: &str = "#005a33";
+const JOINT_ROUTE_NUMBER_STYLE: &str = "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum HomeMode {
@@ -89,9 +90,9 @@ static SEARCH_CLOSING: GlobalSignal<bool> = Signal::global(|| false);
 /// another delayed flip on top of it.
 static NAV_EXITING: GlobalSignal<bool> = Signal::global(|| false);
 
-/// Home-family screens stay mounted underneath while a pushed page's
-/// element-anchored clip morph grows — the "from" half of the seamless
-/// transition. Cleared ~450ms after the push, when morph-open has ended.
+/// Home-family screens stay mounted underneath while a pushed page is open —
+/// first as the visible "from" half of the seamless transition, then as
+/// hidden stateful backing so Back can reveal the same rows without a remount.
 static MORPH_HOME_UNDER: GlobalSignal<bool> = Signal::global(|| false);
 
 static SEARCH_WORD_FLIPPED: GlobalSignal<bool> = Signal::global(|| false);
@@ -1170,16 +1171,18 @@ pub fn App() -> Element {
         let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
         // Live batches survive a rebuild at the same spot (sheet toggle,
         // retry) so widening coverage never blanks numbers already shown;
-        // a new location drops them since their stops no longer apply.
+        // a genuinely new neighbourhood drops them since their stops no longer
+        // apply; sub-100m GPS drift must not blank every ETA on Back.
         // peek() — a reactive read would re-run this effect on every set
         // from the spawned task and restart the fetch loop forever.
         let persisted = (*nearby_live.peek()).clone();
-        let batches: [Vec<api::nearby::NearbyDeparture>; 6] =
-            if persisted.0 == lat && persisted.1 == lon {
-                persisted.2
-            } else {
-                Default::default()
-            };
+        let same_neighbourhood =
+            api::nearby::haversine_distance(persisted.0, persisted.1, lat, lon) <= 100.0;
+        let batches: [Vec<api::nearby::NearbyDeparture>; 6] = if same_neighbourhood {
+            persisted.2
+        } else {
+            Default::default()
+        };
         nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
         nearby_refresh_task.set(Some(spawn(async move {
             let mut batches = batches;
@@ -3243,11 +3246,12 @@ fn handle_navigation_back(
             // morph-close shrinks onto the real home content instead of a
             // bare map that pops the sheet back in at the flip.
             if is_home_family(&peek_next) {
+                // Keep Home alive until the navigation flip itself. A fixed
+                // timeout can fire while a janky WebView is still waiting for
+                // the exit completion fallback, removing the revealed sheet
+                // and remounting it a moment later — the visible one-second
+                // disappearance after Back.
                 *MORPH_HOME_UNDER.write() = true;
-                spawn(async move {
-                    Delay::new(Duration::from_millis(650)).await;
-                    *MORPH_HOME_UNDER.write() = false;
-                });
             }
             // Reveal only the page directly underneath while the exit
             // plays — deeper keep-alive pages stay hidden.
@@ -3279,7 +3283,6 @@ fn handle_navigation_back(
             let morph_close = morph_target != "route" || !home_landing;
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
-document.documentElement.dataset.morphDone = "";
 const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
 if (m) delete window.__hkMorphStack[{leaving_depth}];
 // Landing on home: the sheet region must stay empty while the closing page
@@ -3346,7 +3349,7 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         const hasExitMotion = (node === el && frameDrivenClose) ||
             parseFloat(computed.transitionDuration) > 0 ||
             parseFloat(computed.animationDuration) > 0;
-        fallback = setTimeout(finish, hasExitMotion ? 1000 : 40);
+        fallback = setTimeout(finish, hasExitMotion ? 620 : 40);
     }}
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
@@ -3409,6 +3412,9 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                     map::clear();
                 }
                 screen.set(final_next.clone());
+                if is_home_family(&final_next) {
+                    *MORPH_HOME_UNDER.write() = false;
+                }
                 refit_revealed_page(&final_next, &leaving_screen);
                 *NAV_EXITING.write() = false;
             });
@@ -3435,6 +3441,9 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
         map::clear();
     }
     screen.set(final_next.clone());
+    if is_home_family(&final_next) {
+        *MORPH_HOME_UNDER.write() = false;
+    }
     refit_revealed_page(&final_next, &leaving_screen);
 }
 
@@ -3832,11 +3841,10 @@ fn NearbyRows(
                             Some(api::nearby::DepartureKind::Kmb { .. })
                             | Some(api::nearby::DepartureKind::Ctb { .. })
                             | Some(api::nearby::DepartureKind::Gmb { .. }) => {
-                                // Wheels paints joint route numbers as a
-                                // diagonal two-agency split (primary 0–49.5%,
-                                // coop 50.5–100%) clipped to the glyphs.
+                                // Wheels paints joint route numbers with the two-agency
+                                // split clipped to the glyphs.
                                 let number_style = if row.joint_colour.is_some() {
-                                    "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent;"
+                                    JOINT_ROUTE_NUMBER_STYLE
                                 } else {
                                     ""
                                 };
@@ -5334,6 +5342,13 @@ fn RouteDetail(
     let mut refresh_task = use_signal(|| None::<Task>);
     let mut expanded = use_signal(|| false);
     let mut earlier_expanded = use_signal(|| false);
+    let mut timeline_limit = use_signal(|| 24_usize);
+    use_effect(move || {
+        spawn(async move {
+            Delay::new(Duration::from_millis(430)).await;
+            timeline_limit.set(usize::MAX);
+        });
+    });
     let mut source_menu_open = use_signal(|| false);
     let mut dir_page_target = use_signal(|| None::<RouteSelection>);
     let route_for_target = route.clone();
@@ -5781,9 +5796,7 @@ fn RouteDetail(
                         (stop.lat, stop.lon) =
                             api::shape::point_at_distance(&shape, &distances, distance);
                     }
-                    map::set_route(&coordinates, &colour, false);
-                    map::fit_route_wide(&coordinates);
-                    map::set_stops(&map_stops);
+                    map::set_route_stops_fit(&coordinates, &colour, &map_stops, focus);
                     projected_map_stops.set(map_stops);
                 });
                 map_task.set(Some(task));
@@ -6174,6 +6187,11 @@ fn RouteDetail(
     } else {
         "wrc-route-number"
     };
+    let floating_route_style = if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
+        JOINT_ROUTE_NUMBER_STYLE.to_owned()
+    } else {
+        format!("color: {};", route.colour())
+    };
     let pin_destination = route.destination(lang).to_string();
     let interchange_rows = interchanges();
     let selected_index = selected_id
@@ -6366,13 +6384,13 @@ fn RouteDetail(
                 strong {
                     class: "route-map-label-number",
                     style: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) {
-                        "background-image: linear-gradient(to bottom right, #0053B9 0%, #0053B9 49.5%, #EE171F 50.5%, #EE171F 100%); background-size: 100% 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; color: #0053B9; -webkit-text-fill-color: transparent; text-shadow: none;".to_owned()
+                        JOINT_ROUTE_NUMBER_STYLE.to_owned()
                     } else {
                         format!("color: {};", route.colour())
                     },
                     "{route.route_display(lang)}"
                 }
-                strong { class: "{floating_route_class}", style: "color: {route.colour()};", "{floating_route_label}" }
+                strong { class: "{floating_route_class}", style: "{floating_route_style}", "{floating_route_label}" }
             }
             if matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. }) {
                 div {
@@ -6676,13 +6694,15 @@ fn RouteDetail(
                                 }
                                 div { class: if earlier_expanded() { "timeline-earlier open" } else { "timeline-earlier" },
                                     div { class: "timeline-earlier-in",
-                                        for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
-                                            {render_stop(index, stop)}
+                                        if earlier_expanded() {
+                                            for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
+                                                {render_stop(index, stop)}
+                                            }
                                         }
                                     }
                                 }
                             }
-                            for (index, stop) in route_stops.iter().enumerate().skip(selected_index.unwrap_or(0)) {
+                            for (index, stop) in route_stops.iter().enumerate().skip(selected_index.unwrap_or(0)).take(timeline_limit()) {
                                 {render_stop(index, stop)}
                             }
                         },

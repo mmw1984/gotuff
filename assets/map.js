@@ -479,6 +479,10 @@
   function kickRepaint() {
     if (!loaded) return;
     map.resize();
+    // triggerRepaint only asks for a frame; on Android WebView the map can
+    // have no frame scheduled after a page flip, leaving the grey canvas
+    // backing visible. redraw() performs the render immediately.
+    map.redraw?.();
     map.triggerRepaint();
     // Force the WebView compositor to invalidate the canvas layer —
     // resize()+triggerRepaint alone can leave a stale texture strip.
@@ -486,6 +490,7 @@
     canvas.style.opacity = "0.999";
     window.setTimeout(() => {
       canvas.style.opacity = "";
+      map.redraw?.();
       map.triggerRepaint();
     }, 60);
   }
@@ -2691,6 +2696,55 @@
     setStops(features) {
       rawStops = featureCollection(features || []);
       applyStops();
+    },
+    // Route detail's real geometry arrives after the first provisional paint.
+    // Replace line, snapped stops and camera request in one bridge call so the
+    // map cannot show a frame where only one of the three has advanced.
+    setRouteStopsFit(coordinates, colour, features, focus) {
+      routeProvisional = false;
+      routeColour = colour || "#0053B9";
+      route = {
+        type: "FeatureCollection",
+        features:
+          coordinates && coordinates.length > 1
+            ? [
+                {
+                  type: "Feature",
+                  geometry: { type: "LineString", coordinates },
+                  properties: {},
+                },
+              ]
+            : [],
+      };
+      rawStops = featureCollection(features || []);
+      // Snap even before the style finishes loading: addLayers consumes the
+      // `stops` collection directly, so deferring this until `loaded` would
+      // publish the provisional stop coordinates with the final road line.
+      applyStops();
+      if (loaded) {
+        map.getSource("hk-route").setData(route);
+        map.setPaintProperty("hk-route-line", "line-color", routeColour);
+        map.setPaintProperty("hk-route-outline", "line-color", "#ffffff");
+        map.setPaintProperty("hk-stops-future-outer", "circle-color", routeColour);
+        map.setPaintProperty(
+          "hk-stops-past-outer",
+          "circle-color",
+          mixColorWithWhite(routeColour, 50),
+        );
+        renderSelectedMarker();
+      }
+      lastFitCoordinates = coordinates;
+      lastFitFocus = focus;
+      const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
+      // On compact widths a user-selected boarding stop owns the camera when
+      // there was no initial focus. Geometry arriving late must not zoom back
+      // out to the whole route and undo that stop-centered view.
+      if (wide || focus || !selectedStop) {
+        pendingFit = coordinates;
+        pendingFocus = focus;
+        focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
+        applyPendingFit();
+      }
     },
     // Journey planner: segments = [{coordinates: [[lon,lat],…], colour,
     // walk, estimated}]. Rides draw in each leg's operator colour, walks as a
