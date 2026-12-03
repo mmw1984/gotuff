@@ -398,6 +398,7 @@ fn settings_defaults_partial_json_and_round_trip() {
             performance_mode: crate::store::PerformanceMode::On,
             thermal_optimization: false,
             cloud_routing: false,
+            unified_route_design: false,
             home: Some(crate::store::QuickPlace {
                 lat: 22.3,
                 lon: 114.1,
