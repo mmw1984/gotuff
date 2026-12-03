@@ -2384,7 +2384,7 @@ if (window.__hkMeasurePill !== measurePill) {
                     let bus_routes_for_nearby = bus_routes();
                     rsx! {
                         div {
-                            class: if home_under && NAV_EXITING() { "home-overlay morph-under home-returning" } else if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
+                            class: if home_under && NAV_EXITING() && !matches!(displayed, Screen::Route(_)) { "home-overlay morph-under home-returning" } else if home_under { "home-overlay morph-under" } else if nearby_sheet_expanded() { "home-overlay sheet-expanded" } else { "home-overlay" },
                             "inert": (home_under
                                 || favourites_open
                                 || settings_open
@@ -3356,7 +3356,9 @@ if (m) delete window.__hkMorphStack[{leaving_depth}];
 // owns it — park the sheet for the whole exit; the flip's follow-up call
 // releases the slide-up. Holds for every home landing (route, station,
 // journey and friends), with or without a parked record.
-window.__hkMorphFlipCancel && window.__hkMorphFlipCancel({home_landing} ? "hold" : undefined);
+const homeRoute = {home_landing} && "{morph_target}" === "route";
+if (homeRoute) el?.setAttribute("data-return-home", "");
+window.__hkMorphFlipCancel && window.__hkMorphFlipCancel({home_landing} && !homeRoute ? "hold" : undefined);
 if ("{morph_target}" === "route") {{
     if ({home_landing}) {{
         window.hkMap?.restoreHomeCamera?.();
@@ -3383,7 +3385,7 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
     document.body.classList.add("{reveal}");
     const exitTargets = [el];
     if (frameDrivenNode && frameDrivenNode !== el) exitTargets.push(frameDrivenNode);
-    if ({home_landing}) {{
+    if ({home_landing} && !homeRoute) {{
         const returningSheet = document.querySelector(".nearby-sheet");
         if (returningSheet?.style.transition.includes("transform")) {{
             exitTargets.push(returningSheet);

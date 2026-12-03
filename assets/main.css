@@ -1060,7 +1060,7 @@ button:disabled {
 
 /* The transparent map region must not show the scrolled Home backing.
    Keep its DOM and scroll position for Back without painting it on entry. */
-.app-shell:has(> :is(.route-detail, .destination-picker, .journey-screen))
+.app-shell:has(> :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen))
   > .home-overlay.morph-under:not(.home-returning),
 .app-shell:has(> .search-screen.search-fresh) > .home-overlay {
   visibility: hidden;

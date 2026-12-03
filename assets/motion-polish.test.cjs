@@ -59,8 +59,11 @@ test('route back into search reveals through the inverse morph instead of a full
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*body\.nav-exiting-search \.route-detail\[data-dismissed\]\[data-search-return-fallback\] \{\s*animation-duration: 0s;/);
 });
 
-test('home route exits reverse the sheet swap instead of clip-morphing', () => {
+test('home route exits reveal the retained Home before starting the slide', () => {
   assert.match(app, /let morph_close = morph_target != "route" \|\| !home_landing;/);
+  assert.match(app, /home_under && NAV_EXITING\(\) && !matches!\(displayed, Screen::Route\(_\)\)/);
+  assert.match(app, /const homeRoute = \{home_landing\} && "\{morph_target\}" === "route";\s*if \(homeRoute\) el\?\.setAttribute\("data-return-home", ""\);/);
+  assert.match(app, /__hkMorphFlipCancel\(\{home_landing\} && !homeRoute \? "hold" : undefined\)/);
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
   const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
