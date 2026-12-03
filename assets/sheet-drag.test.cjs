@@ -7,7 +7,8 @@ const script = fs.readFileSync(require.resolve("./sheet-drag.js"), "utf8");
 
 function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, nearbyTop = 0, searchAnim = "b", searchUnder = false } = {}) {
     const listeners = new Map();
-    const frames = [];
+    const frames = new Map();
+    let frameId = 0;
     const observers = new Map();
     const pendingTimeouts = [];
     const style = new Map();
@@ -126,8 +127,11 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
             return 0;
         },
         clearTimeout: () => {},
-        requestAnimationFrame: (fn) => frames.push(fn),
-        cancelAnimationFrame: () => {},
+        requestAnimationFrame: (fn) => {
+            frames.set(++frameId, fn);
+            return frameId;
+        },
+        cancelAnimationFrame: (id) => frames.delete(id),
         getComputedStyle: () => ({ getPropertyValue: (name) => rootStyle.get(name) || "" }),
         performance: { now: () => 0 },
         MutationObserver: class {
@@ -179,9 +183,11 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         prewarmSearch = null;
         for (const callback of observers.get(sheet)) callback();
     }, nextFrame() {
-        for (const callback of frames.splice(0)) callback();
+        this.runFrame();
     }, runFrame(time) {
-        for (const callback of frames.splice(0)) callback(time);
+        const pending = [...frames.values()];
+        frames.clear();
+        for (const callback of pending) callback(time);
     }, emitScroll() {
         listeners.get("scroll:capture")({ target: sheet });
     }, emitTouch(type, y) {
@@ -296,10 +302,27 @@ test("close morph starts at the committed gesture position", () => {
 
     env.window.__hkMorphCloseMainThread(env.sheet, 240, { left: 0, top: 69.48 });
     assert.equal(env.sheet.style.translate, "0px 59.480000000000004px");
+    env.runFrame(-16);
+    assert.equal(env.sheet.style.translate, "0px 59.480000000000004px");
+    assert.equal(env.sheet.style.clipPath, "inset(0px 0px 0px 0px round 0px)");
     env.runFrame(120);
     assert.ok(parseFloat(env.sheet.style.translate.split(" ")[1]) < 59.48);
     env.runFrame(240);
     assert.equal(env.sheet.style.translate, "0px 0px");
+});
+
+test("restarting close cancels stale frames and a removed target cannot report done", () => {
+    const env = setup("route");
+    env.sheet.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
+    env.window.__hkMorphCloseMainThread(env.sheet, 60);
+    env.window.__hkMorphCloseMainThread(env.sheet, 240);
+    env.runFrame(120);
+    assert.equal(env.sheet.lastEvent, undefined);
+    const mid = env.sheet.style.clipPath;
+    env.sheet.isConnected = false;
+    env.runFrame(240);
+    assert.equal(env.sheet.style.clipPath, mid);
+    assert.equal(env.sheet.lastEvent, undefined);
 });
 
 test("the search sheet keeps the drag offset for the closing animation", () => {

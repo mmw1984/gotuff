@@ -43,6 +43,7 @@
             rect.top - sr.top + rect.height / 2 + "px",
         );
     };
+    const clampProgress = (value) => Math.max(0, Math.min(1, value));
     const cubicBezier = (x1, y1, x2, y2) => {
         const cx = 3 * x1;
         const bx = 3 * (x2 - x1) - cx;
@@ -53,7 +54,9 @@
         const xAt = (t) => ((ax * t + bx) * t + cx) * t;
         const yAt = (t) => ((ay * t + by) * t + cy) * t;
         const xDerivativeAt = (t) => (3 * ax * t + 2 * bx) * t + cx;
-        return (x) => {
+        return (value) => {
+            const x = clampProgress(value);
+            if (x === 0 || x === 1) return x;
             let t = x;
             for (let iteration = 0; iteration < 7; iteration += 1) {
                 const error = xAt(t) - x;
@@ -121,7 +124,11 @@
         handoff(0);
         const started = performance.now();
         const writeFrame = (now) => {
-            const raw = Math.min(1, (now - started) / duration);
+            if (!el.isConnected) {
+                el.__hkMorphCloseFrame = null;
+                return;
+            }
+            const raw = duration > 0 ? clampProgress((now - started) / duration) : 1;
             const progress = morphCloseEase(raw);
             handoff(progress);
             const lerp = (target) => target * progress;
@@ -130,9 +137,10 @@
             el.style.opacity = raw < 0.78
                 ? "1"
                 : String(1 - 0.8 * morphCloseEase((raw - 0.78) / 0.22));
-            if (raw < 1 && el.isConnected) {
+            if (raw < 1) {
                 el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
             } else {
+                el.__hkMorphCloseFrame = null;
                 el.dispatchEvent(new Event("hk-morph-close-done"));
             }
         };
