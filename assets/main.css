@@ -3,6 +3,7 @@
 :root {
   --motion-popover-enter: 160ms;
   --motion-popover-exit: 120ms;
+  --search-morph-curve: cubic-bezier(0.3, 0.8, 0.3, 1);
   --sat: 0px;
   --sab: 0px;
   --sal: 0px;
@@ -1117,7 +1118,6 @@ body.nav-exiting-search .search-screen.search-under {
 }
 
 .search-screen:is(.search-fresh, .search-closing) {
-  --search-morph-curve: cubic-bezier(0.3, 0.8, 0.3, 1);
   --search-pill-insets:
     var(--search-from-top, 0px) var(--search-from-right, 0px)
     var(--search-from-bottom, 0px) var(--search-from-left, 0px);
@@ -4448,6 +4448,53 @@ button.favourite-card:active {
   background: #fff;
   color: #111c1e;
   box-shadow: 0 1px 5px rgba(20, 34, 37, 0.14);
+}
+
+.settings-search-segments {
+  --segment-gap: 3px;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--segment-gap);
+}
+
+.settings-search-segments .settings-segment {
+  position: relative;
+}
+
+.settings-search-segments .settings-segment.selected {
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings-selection-pill {
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px - var(--segment-gap)) / 2);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(20, 34, 37, 0.14);
+  pointer-events: none;
+  transform: translateX(0);
+  transition: transform 200ms var(--search-morph-curve);
+}
+
+.settings-search-segments[data-selection="b"] .settings-selection-pill {
+  transform: translateX(calc(100% + var(--segment-gap)));
+}
+
+html[data-perf="low"] .settings-selection-pill {
+  transition-duration: 120ms;
+}
+
+html[data-perf="critical"] .settings-selection-pill {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html .settings-selection-pill {
+    transition: none !important;
+  }
 }
 
 .settings-toggle {

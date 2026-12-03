@@ -23,6 +23,15 @@ test('compositing hints never name layout-only inset', () => {
   assert.doesNotMatch(css, /will-change:\s*inset\b/);
 });
 
+test('the search animation setting moves one persistent selection pill', () => {
+  assert.match(app, /class: "settings-segments settings-search-segments",\s*"data-selection":[^\n]+\s*span \{ class: "settings-selection-pill", aria_hidden: "true" \}/);
+  assert.match(css, /\.settings-selection-pill \{[^}]*transition: transform 200ms var\(--search-morph-curve\)/);
+  assert.match(css, /\[data-selection="b"\] \.settings-selection-pill \{\s*transform: translateX\(calc\(100% \+ var\(--segment-gap\)\)\)/);
+  assert.match(css, /html\[data-perf="low"\] \.settings-selection-pill \{\s*transition-duration: 120ms/);
+  assert.match(css, /html\[data-perf="critical"\] \.settings-selection-pill \{\s*transition: none/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*html \.settings-selection-pill \{\s*transition: none !important/);
+});
+
 test('walk navigation progress animates on the compositor', () => {
   const rule = css.split('\n.walk-nav-progress::before {')[1]?.split('}')[0];
   assert.ok(rule, 'missing walk progress rule');

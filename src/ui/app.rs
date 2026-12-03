@@ -8300,9 +8300,13 @@ fn SettingsSheet(
                         div { class: "settings-copy",
                             strong { "{text(lang, Text::SearchAnimationSetting)}" }
                         }
-                        div { class: "settings-segments",
+                        div {
+                            class: "settings-segments settings-search-segments",
+                            "data-selection": if search_animation() == store::SearchAnimation::A { "a" } else { "b" },
+                            span { class: "settings-selection-pill", aria_hidden: "true" }
                             button {
                                 class: if search_animation() == store::SearchAnimation::A { "settings-segment selected" } else { "settings-segment" },
+                                aria_pressed: search_animation() == store::SearchAnimation::A,
                                 onclick: move |_| {
                                     haptic(Haptic::Light);
                                     search_animation.set(store::SearchAnimation::A);
@@ -8314,6 +8318,7 @@ fn SettingsSheet(
                             }
                             button {
                                 class: if search_animation() == store::SearchAnimation::B { "settings-segment selected" } else { "settings-segment" },
+                                aria_pressed: search_animation() == store::SearchAnimation::B,
                                 onclick: move |_| {
                                     haptic(Haptic::Light);
                                     search_animation.set(store::SearchAnimation::B);
