@@ -79,6 +79,7 @@ async function setup() {
     maplibregl, pmtiles, hkMapStyle: (style) => style,
     __hkMainCssReady: true, dispatchEvent() {}, addEventListener() {},
     setTimeout: globalThis.setTimeout,
+    matchMedia: () => ({ matches: false }),
   };
   const context = {
     window, maplibregl, pmtiles,
