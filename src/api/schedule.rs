@@ -419,6 +419,15 @@ pub fn service_window(route: &catalog::Route, stop_id: &str) -> ServiceWindow {
     INDEX.window(pack().calendar(), route, stop_id, Utc::now())
 }
 
+#[cfg(test)]
+pub(super) fn service_window_at(
+    route: &catalog::Route,
+    stop_id: &str,
+    now: DateTime<Utc>,
+) -> ServiceWindow {
+    INDEX.window(pack().calendar(), route, stop_id, now)
+}
+
 /// Build the pack index on a background thread at startup.
 pub fn warm() {
     LazyLock::force(&INDEX);

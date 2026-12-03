@@ -849,11 +849,6 @@ async fn trams(
 
 const TRAM_COLOUR: &str = "#005a33";
 
-#[cfg(test)]
-pub fn bundled_departures(lat: f64, lon: f64, radius: f64) -> Vec<NearbyDeparture> {
-    bundled_departures_within(lat, lon, radius, NEARBY_STOP_LIMIT)
-}
-
 /// Nearby catalog rows within `radius`, covering up to `stop_limit` stops
 /// per operator. Each catalog route-variant first passes the timetable
 /// window check from [`schedule`] — the Wheels rule that keeps night and
@@ -864,6 +859,16 @@ pub fn bundled_departures_within(
     lon: f64,
     radius: f64,
     stop_limit: usize,
+) -> Vec<NearbyDeparture> {
+    bundled_departures_with_schedule(lat, lon, radius, stop_limit, schedule::service_window)
+}
+
+fn bundled_departures_with_schedule(
+    lat: f64,
+    lon: f64,
+    radius: f64,
+    stop_limit: usize,
+    service_window: impl Fn(&catalog::Route, &str) -> schedule::ServiceWindow,
 ) -> Vec<NearbyDeparture> {
     if !valid_location(lat, lon, radius) {
         return Vec::new();
@@ -878,7 +883,7 @@ pub fn bundled_departures_within(
         {
             for &service in services {
                 let route = &catalog::routes()[service];
-                let (minutes, scheduled) = match schedule::service_window(route, &stop.id) {
+                let (minutes, scheduled) = match service_window(route, &stop.id) {
                     schedule::ServiceWindow::Inactive => continue,
                     schedule::ServiceWindow::Active { next_secs } => (
                         next_secs.map(|secs| ((secs.max(0) as f64) / 60.0).round() as i64),
@@ -1459,6 +1464,14 @@ mod tests {
 
     #[test]
     fn bundled_home_shows_nearby_routes_without_etas() {
+        let noon_hkt = "2026-11-21T04:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        let bundled_departures = |lat, lon, radius| {
+            bundled_departures_with_schedule(lat, lon, radius, NEARBY_STOP_LIMIT, |route, stop| {
+                schedule::service_window_at(route, stop, noon_hkt)
+            })
+        };
         let rows = bundled_departures(22.285, 114.157, 500.0);
         assert!(rows
             .iter()
