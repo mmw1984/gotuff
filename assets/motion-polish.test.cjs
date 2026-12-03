@@ -50,17 +50,18 @@ test('route map redraws only stops belonging to the current route selection', ()
   assert.match(app, /if let Some\(stops\) = bundled_route_stops\(&route\) \{[\s\S]*?route_stops\.set\(Some\(Ok\(stops\)\)\);\s*return;/);
 });
 
-test('route back into search reveals through the inverse morph instead of a full-page flash', () => {
+test('route back into Search keeps opaque backing and moves only transform and opacity', () => {
   assert.match(css, /body\.nav-exiting-search \.search-screen\.search-under \{\s*visibility: visible !important;/);
   assert.doesNotMatch(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under/);
-  assert.match(app, /const canMorphSearchRoute = rectInSearch &&[\s\S]*?!\["low", "critical"\]\.includes/);
-  assert.match(app, /if \(searchRoute && !clipExit\) el.setAttribute\("data-search-return-fallback"/);
-  assert.match(css, /\[data-search-return-fallback\] \{\s*transform: none !important;\s*transition: none !important;\s*transform-origin: center 35%;\s*animation: search-route-return 160ms/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*body\.nav-exiting-search \.route-detail\[data-dismissed\]\[data-search-return-fallback\] \{\s*animation-duration: 0s;/);
+  assert.match(app, /window\.__hkPrepareRouteSearchReturn\?\.\(el\);\s*el.setAttribute\("\{attr\}"/);
+  assert.match(css, /\.route-search-return > \.search-screen\.search-under \{\s*background: #fff;\s*visibility: visible;/);
+  assert.match(css, /opacity: var\(--route-search-progress\);\s*transform: scale\(calc\(0\.97 \+ 0\.03 \* var\(--route-search-progress\)\)\)/);
+  assert.match(css, /opacity: calc\(1 - var\(--route-search-progress\)\);\s*transform: translateY\(calc\(var\(--route-sheet-compact\) \* 0\.55 \* var\(--route-search-progress\)\)\)/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.app-shell\.route-search-return \{\s*--route-search-duration: 0ms;/);
 });
 
 test('home route exits reveal the retained Home before starting the slide', () => {
-  assert.match(app, /let morph_close = morph_target != "route" \|\| !home_landing;/);
+  assert.match(app, /let morph_close = morph_target != "route"\s*\|\| \(!home_landing && !matches!\(peek_next, Screen::Search\(_\)\)\);/);
   assert.match(app, /home_under && NAV_EXITING\(\) && !matches!\(displayed, Screen::Route\(_\)\)/);
   assert.match(app, /const homeRoute = \{home_landing\} && "\{morph_target\}" === "route";\s*if \(homeRoute\) el\?\.setAttribute\("data-return-home", ""\);/);
   assert.match(app, /__hkMorphFlipCancel\(\{home_landing\} && !homeRoute \? "hold" : undefined\)/);
@@ -138,7 +139,8 @@ test('wide Search to Route uses local tablet coordinates and a reversible deskto
     assert.ok(css.includes(`var(--morph-local-${edge}, var(--morph-from-${edge},`));
     assert.ok(css.includes(`--morph-local-${edge}: calc(`));
   }
-  assert.match(css, /min-width: 1180px[\s\S]*animation: route-column-in 260ms[\s\S]*transform: translateX\(24px\) !important/);
+  assert.match(css, /min-width: 1180px[\s\S]*animation: route-column-in 260ms/);
+  assert.match(css, /@media \(min-width: 600px\) and \(min-height: 480px\) \{\s*body\.nav-exiting-search \.route-detail\[data-dismissed\][\s\S]*?transform: translateX\(24px\) !important/);
   assert.match(css, /body.nav-exiting-search \.route-detail\[data-dismissed\] \{\s*opacity: 0;\s*animation: none;/);
   assert.match(css, /data-morph-done="route"[^\n]*\.route-detail:not\(\[data-dismissed\]\) \{\s*animation: none;/);
   assert.match(sheet, /event.animationName !== "route-column-in"/);

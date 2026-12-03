@@ -2695,6 +2695,7 @@ if (window.__hkMeasurePill !== measurePill) {
                 Screen::Route(route) => rsx! {
                     RouteDetail {
                         route,
+                        returns_to_search: navigation_stack.read().iter().rev().nth(1).is_some_and(|page| matches!(page, Screen::Search(_))),
                         route_index: search_routes(),
                         bus_routes: bus_routes(),
                         lang: language(),
@@ -3334,28 +3335,17 @@ fn handle_navigation_back(
                 _ => "",
             };
             let leaving_depth = stack.peek().len().saturating_sub(1);
-            // Home rows open as a continuous sheet swap, not as a clipped
-            // card morph. Keep clip-morph off only when the exit lands back
-            // on Home; routes opened from Search still shrink into their
-            // search result row.
-            let morph_close = morph_target != "route" || !home_landing;
+            let morph_close = morph_target != "route"
+                || (!home_landing && !matches!(peek_next, Screen::Search(_)));
             let mut evaluation = document::eval(&format!(
                 r#"const el = document.querySelector("{selector}");
 const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
 const crossColumn = "{morph_target}" === "route" &&
     matchMedia("(min-width: 1180px) and (min-height: 640px)").matches;
-const searchRoute = "{morph_target}" === "route" && "{reveal}" === "nav-exiting-search" && !crossColumn;
-const rectInSearch = searchRoute && m?.target === "route" ? window.__hkSearchRouteAnchor?.(m.key) : null;
-const canMorphSearchRoute = rectInSearch &&
-    !matchMedia("(prefers-reduced-motion: reduce)").matches &&
-    !["low", "critical"].includes(document.documentElement.dataset.perf);
-const clipExit = {morph_close} && !crossColumn && m?.target === "{morph_target}" &&
-    (!searchRoute || canMorphSearchRoute);
+const clipExit = {morph_close} && !crossColumn && m?.target === "{morph_target}";
 if (m) delete window.__hkMorphStack[{leaving_depth}];
-// Landing on home: the sheet region must stay empty while the closing page
-// owns it — park the sheet for the whole exit; the flip's follow-up call
-// releases the slide-up. Holds for every home landing (route, station,
-// journey and friends), with or without a parked record.
+// Reveal the retained Home for a Route exit. Other Home landings may
+// remount the sheet and still use the parked-sheet handoff.
 const homeRoute = {home_landing} && "{morph_target}" === "route";
 if (homeRoute) el?.setAttribute("data-return-home", "");
 window.__hkMorphFlipCancel && window.__hkMorphFlipCancel({home_landing} && !homeRoute ? "hold" : undefined);
@@ -3367,20 +3357,20 @@ if ("{morph_target}" === "route") {{
     }}
 }}
 if (clipExit) {{
-    const src = !searchRoute && m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
-    const rect = rectInSearch || src?.getBoundingClientRect() || m;
+    const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
+    const rect = src?.getBoundingClientRect() || m;
     window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, rect.radius ?? (m.height <= 44 ? m.height / 2 : 14));
     document.body.classList.add("morph-closing");
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     const gestureRect = clipExit && el.classList.contains("back-dragging")
         ? el.getBoundingClientRect() : null;
-    if (searchRoute && !clipExit) el.setAttribute("data-search-return-fallback", "");
+    window.__hkPrepareRouteSearchReturn?.(el);
     el.setAttribute("{attr}", "");
     let frameDrivenNode = null;
     if (clipExit) {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
-        if (window.__hkMorphCloseMainThread?.(morphEl, searchRoute ? 300 : undefined, gestureRect, searchRoute)) frameDrivenNode = morphEl;
+        if (window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect)) frameDrivenNode = morphEl;
     }}
     document.body.classList.add("{reveal}");
     const exitTargets = [el];
@@ -5410,6 +5400,7 @@ fn direction_page_index(route: &RouteSelection) -> usize {
 #[component]
 fn RouteDetail(
     route: RouteSelection,
+    returns_to_search: bool,
     route_index: Arc<[api::search::SearchRoute]>,
     bus_routes: Arc<[BusRoute]>,
     lang: Lang,
@@ -6440,6 +6431,7 @@ fn RouteDetail(
             class: "route-detail",
             "data-draggable-sheet": "route",
             "data-back-step": (!stop_history().is_empty()).then_some(""),
+            "data-return-to-search": returns_to_search.then_some(""),
             div {
                 class: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) { "route-map-label joint" } else { "route-map-label" },
                 style: "--route-color: {route.colour()};",

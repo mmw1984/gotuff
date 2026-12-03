@@ -5,7 +5,7 @@ const vm = require("node:vm");
 
 const script = fs.readFileSync(require.resolve("./sheet-drag.js"), "utf8");
 
-function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, nearbyTop = 0, searchAnim = "b", searchUnder = false, searchResults = null } = {}) {
+function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, nearbyTop = 0, searchAnim = "b", searchUnder = false } = {}) {
     const listeners = new Map();
     const frames = new Map();
     let frameId = 0;
@@ -85,7 +85,6 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         ? nearbySheet
         : selector === ":scope > .search-screen.search-fresh" ? freshSearch
         : selector === ":scope > .search-prewarm" ? prewarmSearch
-        : selector === ".search-screen.search-under .search-results" ? searchResults
         : selector === ":scope > .search-screen:not(.search-under)" && kind === "search" && !searchUnder ? sheet : null;
     const windowMock = {
         innerHeight: 1000,
@@ -116,7 +115,6 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
                 : selector === ".nearby-sheet" ? nearbySheet
                 : selector.includes("map-tool.close") ? closeButton : null,
         },
-        CSS: { escape: (key) => key },
         matchMedia: () => ({ matches: false }),
         setTimeout: (fn, ms = 0) => {
             if (ms >= 100) {
@@ -294,24 +292,6 @@ test("close morph starts at the committed gesture position", () => {
     assert.ok(parseFloat(env.sheet.style.translate.split(" ")[1]) < 59.48);
     env.runFrame(240);
     assert.equal(env.sheet.style.translate, "0px 0px");
-});
-
-test("Search route close measures only the visible part of the original result", () => {
-    let top = 70;
-    const results = {
-        getBoundingClientRect: () => ({ left: 0, top: 100, right: 400, bottom: 500 }),
-        querySelector: (selector) => selector === '[data-morph-key="search-1"]'
-            ? { getBoundingClientRect: () => ({ top, bottom: top + 60, left: 15, right: 385, height: 60 }) }
-            : null,
-    };
-    const env = setup("route", { searchResults: results });
-    const anchor = env.window.__hkSearchRouteAnchor("search-1");
-    assert.equal(anchor.top, 100);
-    assert.equal(anchor.height, 30);
-    assert.equal(anchor.width, 370);
-    top = 510;
-    assert.equal(env.window.__hkSearchRouteAnchor("search-1"), null);
-    assert.equal(env.window.__hkSearchRouteAnchor("search-missing"), null);
 });
 
 test("restarting close cancels stale frames and a removed target cannot report done", () => {

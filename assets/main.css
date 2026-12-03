@@ -6187,19 +6187,44 @@ body.morph-closing .journey-screen[data-dismissed] {
   animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
 }
 
-body.nav-exiting-search .route-detail[data-dismissed][data-search-return-fallback] {
-  transform: none !important;
-  transition: none !important;
-  transform-origin: center 35%;
-  animation: search-route-return 160ms ease-in both;
+.app-shell.route-search-return {
+  --route-search-duration: 260ms;
+  --route-search-ease: cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
-@keyframes search-route-return {
-  to { opacity: 0; scale: 0.96; }
+.route-search-return.route-search-scrubbing,
+html[data-perf="critical"] .app-shell.route-search-return {
+  --route-search-duration: 0ms;
 }
 
-html[data-perf="critical"] body.nav-exiting-search .route-detail[data-search-return-fallback] {
-  animation-duration: 1ms;
+/* Keep the white Search backing opaque; only its content fades in. */
+.route-search-return > .search-screen.search-under {
+  background: #fff;
+  visibility: visible;
+}
+
+.route-search-return > .search-screen .search-morph-clip {
+  opacity: var(--route-search-progress);
+  transform: scale(calc(0.97 + 0.03 * var(--route-search-progress)));
+  transition: transform var(--route-search-duration) var(--route-search-ease),
+    opacity var(--route-search-duration) var(--route-search-ease);
+}
+
+html .route-search-return > .route-detail[data-return-to-search] {
+  opacity: calc(1 - var(--route-search-progress));
+  transform: translateY(calc(var(--route-sheet-compact) * 0.55 * var(--route-search-progress))) !important;
+  transition: transform var(--route-search-duration) var(--route-search-ease),
+    opacity var(--route-search-duration) var(--route-search-ease) !important;
+  animation: none !important;
+}
+
+@media (min-width: 600px) and (min-height: 480px) {
+  body.nav-exiting-search .route-detail[data-dismissed] {
+    opacity: 0;
+    animation: none;
+    transform: translateX(24px) !important;
+    transition: transform 220ms ease-in, opacity 220ms ease-in !important;
+  }
 }
 
 body.morph-closing .destination-picker[data-closing],
@@ -6256,8 +6281,8 @@ body.morph-closing .journey-header:not(.nav-under) {
 /* Page-transition animations added with the seamless-navigation pass: no
    motion under reduced-motion — pages simply appear/dismiss. */
 @media (prefers-reduced-motion: reduce) {
-  body.nav-exiting-search .route-detail[data-dismissed][data-search-return-fallback] {
-    animation-duration: 0s;
+  .app-shell.route-search-return {
+    --route-search-duration: 0ms;
   }
 
   /* The origin-qualified flip selectors outrank .route-detail. */
@@ -7795,13 +7820,6 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
 
   html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {
     animation: route-column-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-  }
-
-  body.nav-exiting-search .route-detail[data-dismissed] {
-    opacity: 0;
-    animation: none;
-    transform: translateX(24px) !important;
-    transition: transform 220ms ease-in, opacity 220ms ease-in !important;
   }
 
   :root {

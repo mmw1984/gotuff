@@ -337,6 +337,71 @@ test('expanded Home sheet cancels back to its original style', async () => {
   assert.equal(restored, true);
 });
 
+test('compact Route to Search shares scrub, commit and cancel progress', () => {
+  const timers = new Map();
+  let timer = 0;
+  const { window, elements, listeners, mutations } = harness({
+    setTimeout: (callback) => { timers.set(++timer, callback); return timer; },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  const classes = new Set();
+  const properties = new Map();
+  const shell = {
+    querySelector: (selector) => selector === '.search-screen.search-under' ? {} : null,
+    classList: {
+      contains: (name) => classes.has(name),
+      add: (...names) => names.forEach((name) => classes.add(name)),
+      remove: (...names) => names.forEach((name) => classes.delete(name)),
+    },
+    style: {
+      setProperty: (name, value) => properties.set(name, value),
+      removeProperty: (name) => properties.delete(name),
+    },
+  };
+  const route = {
+    parentElement: shell,
+    hasAttribute: (name) => name === 'data-return-to-search',
+    classList: { contains: (name) => name === 'route-detail', remove() {} },
+    style: {},
+    isConnected: true,
+  };
+  elements['.route-detail'] = route;
+  const progress = () => properties.get('--route-search-progress');
+  const scrub = (progress) => listeners['hk-back-progress']({ detail: { progress } });
+  scrub(0);
+  assert.equal(progress(), undefined);
+  scrub(0.6);
+  assert.ok(classes.has('route-search-scrubbing'));
+  assert.equal(progress(), 0.6);
+  scrub(0);
+  assert.equal(progress(), 0);
+  scrub(1.5);
+  assert.equal(progress(), 1);
+  listeners['hk-back-cancel']();
+  assert.equal(progress(), 0);
+  assert.ok(!classes.has('route-search-scrubbing'));
+  assert.ok(classes.has('route-search-return'));
+  timers.values().next().value();
+  assert.equal(progress(), undefined);
+  assert.equal(classes.size, 0);
+
+  scrub(0.4);
+  listeners['hk-back']();
+  listeners.popstate();
+  assert.equal(progress(), 0.4);
+  window.__hkPrepareRouteSearchReturn(route);
+  assert.equal(progress(), 1);
+  assert.ok(!classes.has('route-search-scrubbing'));
+  route.isConnected = false;
+  mutations.at(-1)();
+  assert.equal(progress(), undefined);
+  assert.equal(classes.size, 0);
+
+  window.matchMedia = (query) => ({ matches: query.includes('min-width') });
+  window.__hkPrepareRouteSearchReturn(route);
+  assert.equal(progress(), undefined, 'wide column uses its own exit');
+});
+
 test('reduced motion leaves the surface untouched', () => {
   const { window, listeners } = harness();
   window.matchMedia = () => ({ matches: true });

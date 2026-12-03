@@ -158,7 +158,7 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(map, /commitNativeBack[\s\S]*route-detail[\s\S]*journey-screen[\s\S]*return/);
   assert.match(map, /nativeDetailBack = true/);
   assert.match(map, /popstate[\s\S]*!nativeDetailBack[\s\S]*commitBack/);
-  assert.match(map, /if \(progress <= 0\) return;/);
+  assert.match(map, /if \(progress <= 0 && !backSearchShell\) return;/);
   assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(sheet\)/);
   assert.match(sheet, /transition[\s\S]*transform \$\{duration\}ms \$\{easeOutCubic\}[\s\S]*important/);
   assert.match(sheet, /f\.motionActive && sheet[\s\S]*getComputedStyle\(sheet\)\.transform/);

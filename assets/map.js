@@ -319,11 +319,44 @@
   let nativeDetailBack = false;
   let backExitObserver = null;
   let stepStopBack = false;
+  let backSearchShell = null;
+  function routeSearchShell(panel) {
+    if (!panel?.hasAttribute("data-return-to-search") ||
+        window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return null;
+    const shell = panel.parentElement;
+    return shell?.querySelector(".search-screen.search-under") ? shell : null;
+  }
+  function setRouteSearchProgress(shell, progress) {
+    shell.style.setProperty("--route-search-progress", progress);
+  }
+  window.__hkPrepareRouteSearchReturn = (panel) => {
+    const shell = routeSearchShell(panel);
+    if (!shell) return;
+    clearTimeout(backTimer);
+    backSearchShell = shell;
+    if (!shell.classList.contains("route-search-return")) {
+      shell.classList.add("route-search-return");
+      setRouteSearchProgress(shell, 0);
+    }
+    void panel.offsetWidth;
+    shell.classList.remove("route-search-scrubbing");
+    setRouteSearchProgress(shell, 1);
+    backExitObserver?.disconnect();
+    backExitObserver = new MutationObserver(() => {
+      if (!panel.isConnected) clearBack();
+    });
+    backExitObserver.observe(shell, { childList: true });
+  };
   function clearBack() {
     clearTimeout(backTimer);
     backExitObserver?.disconnect();
     backExitObserver = null;
     nativeDetailBack = false;
+    if (backSearchShell) {
+      backSearchShell.classList.remove("route-search-return", "route-search-scrubbing");
+      backSearchShell.style.removeProperty("--route-search-progress");
+      backSearchShell = null;
+    }
     if (backPanel) {
       backPanel.style.transition = "";
       backPanel.style.transform = "";
@@ -354,7 +387,7 @@
     // Android can emit a zero-progress started event even for the back
     // button. Do not arm drag state for that alone; committing still has to
     // behave like the close button, not like a cancelled drag.
-    if (progress <= 0) return;
+    if (progress <= 0 && !backSearchShell) return;
     if (document.querySelector(".live-source-menu, .amenity-photo-viewer")) return;
     if (stepStopBack) return;
     // Wheels model: the sheet panel slides down translateY(p·10vh), a dim
@@ -370,6 +403,17 @@
       return;
     }
     if (detailPage) {
+      const searchShell = routeSearchShell(detailPage);
+      if (searchShell) {
+        if (document.documentElement.dataset?.perf === "critical" ||
+            detailPage.hasAttribute("data-dismissed")) return;
+        clearTimeout(backTimer);
+        backPanel = detailPage;
+        backSearchShell = searchShell;
+        searchShell.classList.add("route-search-return", "route-search-scrubbing");
+        setRouteSearchProgress(searchShell, progress);
+        return;
+      }
       if (!backPanel) {
         backPanel = detailPage;
         backPanel.style.transition = "none";
@@ -436,6 +480,13 @@
   // later regardless.
   const restoreBack = () => {
     stepStopBack = false;
+    if (backSearchShell) {
+      if (backPanel?.hasAttribute("data-dismissed")) return;
+      backSearchShell.classList.remove("route-search-scrubbing");
+      setRouteSearchProgress(backSearchShell, 0);
+      backTimer = setTimeout(clearBack, 260);
+      return;
+    }
     if (backPanel) {
       backPanel.style.transition = "transform 200ms cubic-bezier(.2,1.4,.4,1)";
       backPanel.style.transform = "translateY(0)";
