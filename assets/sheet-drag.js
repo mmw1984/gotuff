@@ -530,6 +530,11 @@
                 target,
             );
             if (target === "route") {
+                src.setAttribute("data-route-opening", "");
+                clearTimeout(src.__hkRouteOpeningTimer);
+                src.__hkRouteOpeningTimer = setTimeout(() => {
+                    src.removeAttribute("data-route-opening");
+                }, 800);
                 if (src.closest(".nearby-sheet")) {
                     window.hkMap?.captureHomeCamera?.();
                 }

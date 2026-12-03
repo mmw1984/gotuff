@@ -130,6 +130,15 @@ test('wide Search to Route uses local tablet coordinates and a reversible deskto
   assert.match(app, /const clipExit = \{morph_close\} && !crossColumn/);
 });
 
+test('Search route tools wait behind the surface and the anchor gives feedback on click', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /if \(target === "route"\) \{\s*src.setAttribute\("data-route-opening", ""\)/);
+  assert.match(sheet, /src.removeAttribute\("data-route-opening"\)/);
+  assert.match(css, /\[data-morph-src="route"\]\[data-route-opening\] \{\s*outline:/);
+  assert.match(css, /data-morph-origin-key\^="search-"[^\n]* > \.route-map-tools \{\s*animation: route-tools-enter [^;]* 120ms both/);
+  assert.match(css, /@keyframes route-tools-enter \{\s*from \{ opacity: 0;/);
+});
+
 test('splash stays up until the persisted onboarding state is known', () => {
   assert.match(app, /Delay::new\(Duration::from_millis\(750\)\)\.await;[\s\S]*?while onboarded\.peek\(\)\.is_none\(\)[\s\S]*?dismiss_splash/);
   assert.match(app, /if main_css_ready\(\) && onboarded\(\)\.is_some\(\) \{\s*dismiss_splash/);

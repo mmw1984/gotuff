@@ -154,6 +154,8 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         const row = {
             getBoundingClientRect: () => ({ left: 0, top: nearbyTop, width: 400, height: 130 }),
             getAttribute: (name) => name === "data-morph-src" ? "route" : name === "data-morph-key" ? "nearby-row" : null,
+            setAttribute: (name, value) => attributes.set(name, value),
+            removeAttribute: (name) => attributes.delete(name),
         };
         row.closest = (selector) => selector === "[data-morph-src]" ? row
             : selector === ".nearby-sheet" ? nearbySheet
