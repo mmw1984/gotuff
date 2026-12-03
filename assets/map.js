@@ -479,6 +479,10 @@
   function kickRepaint() {
     if (!loaded) return;
     map.resize();
+    // triggerRepaint only asks for a frame; on Android WebView the map can
+    // have no frame scheduled after a page flip, leaving the grey canvas
+    // backing visible. redraw() performs the render immediately.
+    map.redraw?.();
     map.triggerRepaint();
     // Force the WebView compositor to invalidate the canvas layer —
     // resize()+triggerRepaint alone can leave a stale texture strip.
@@ -486,6 +490,7 @@
     canvas.style.opacity = "0.999";
     window.setTimeout(() => {
       canvas.style.opacity = "";
+      map.redraw?.();
       map.triggerRepaint();
     }, 60);
   }

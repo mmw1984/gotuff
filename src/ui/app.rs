@@ -1171,16 +1171,18 @@ pub fn App() -> Element {
         let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
         // Live batches survive a rebuild at the same spot (sheet toggle,
         // retry) so widening coverage never blanks numbers already shown;
-        // a new location drops them since their stops no longer apply.
+        // a genuinely new neighbourhood drops them since their stops no longer
+        // apply; sub-100m GPS drift must not blank every ETA on Back.
         // peek() — a reactive read would re-run this effect on every set
         // from the spawned task and restart the fetch loop forever.
         let persisted = (*nearby_live.peek()).clone();
-        let batches: [Vec<api::nearby::NearbyDeparture>; 6] =
-            if persisted.0 == lat && persisted.1 == lon {
-                persisted.2
-            } else {
-                Default::default()
-            };
+        let same_neighbourhood =
+            api::nearby::haversine_distance(persisted.0, persisted.1, lat, lon) <= 100.0;
+        let batches: [Vec<api::nearby::NearbyDeparture>; 6] = if same_neighbourhood {
+            persisted.2
+        } else {
+            Default::default()
+        };
         nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
         nearby_refresh_task.set(Some(spawn(async move {
             let mut batches = batches;

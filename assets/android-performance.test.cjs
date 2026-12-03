@@ -36,6 +36,11 @@ test('home keep-alive backing cannot time out before the route exit flips', () =
   assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 620 : 40\)/);
 });
 
+test('route return keeps nearby ETAs warm across small GPS drift and forces WebGL redraws', () => {
+  assert.match(app, /same_neighbourhood[\s\S]{0,180}haversine_distance\([\s\S]{0,120}\) <= 100\.0/);
+  assert.match(map, /function kickRepaint\(\) \{[\s\S]*?map\.redraw\?\.\(\);[\s\S]*?map\.triggerRepaint\(\);/);
+});
+
 test('performance degradation is stepped and preserves search animationend state', () => {
   assert.match(css, /html\[data-perf="balanced"\] \.nearby-signal,/);
   assert.match(css, /html\[data-perf="balanced"\] \.live-bus-pulse \{/);
