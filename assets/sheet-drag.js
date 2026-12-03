@@ -77,10 +77,26 @@
         };
     };
     const morphCloseEase = cubicBezier(0.4, 0, 0.7, 0.3);
+    const searchRouteCloseEase = cubicBezier(0.7, 0, 0.2, 0.2);
+    window.__hkSearchRouteAnchor = (key) => {
+        const results = root.querySelector(".search-screen.search-under .search-results");
+        const row = key && results?.querySelector('[data-morph-key="' + CSS.escape(key) + '"]');
+        if (!row) return null;
+        const bounds = results.getBoundingClientRect();
+        const shell = root.getBoundingClientRect();
+        const rect = row.getBoundingClientRect();
+        const top = Math.max(bounds.top, shell.top, rect.top);
+        const bottom = Math.min(bounds.bottom, shell.bottom, rect.bottom);
+        const left = Math.max(bounds.left, shell.left, rect.left);
+        const right = Math.min(bounds.right, shell.right, rect.right);
+        return bottom > top && right > left
+            ? { top, left, width: right - left, height: bottom - top, radius: morphRadius(rect) }
+            : null;
+    };
     // WebKit composites CSS clip-path keyframes and drops interpolated
     // corners/frames on iOS. Drive the short close morph with discrete rAF
     // style writes instead: the same geometry, but painted by the main thread.
-    window.__hkMorphCloseMainThread = (el, duration = 240, gestureRect = null) => {
+    window.__hkMorphCloseMainThread = (el, duration = 240, gestureRect = null, searchRoute = false) => {
         if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
         const rootStyles = getComputedStyle(document.documentElement);
         const cssNumber = (name, fallback) => {
@@ -129,14 +145,14 @@
                 return;
             }
             const raw = duration > 0 ? clampProgress((now - started) / duration) : 1;
-            const progress = morphCloseEase(raw);
+            const progress = (searchRoute ? searchRouteCloseEase : morphCloseEase)(raw);
             handoff(progress);
             const lerp = (target) => target * progress;
             const radius = end.radius * progress;
             el.style.clipPath = `inset(${lerp(end.top)}px ${lerp(end.right)}px ${lerp(end.bottom)}px ${lerp(end.left)}px round ${radius}px)`;
-            el.style.opacity = raw < 0.78
-                ? "1"
-                : String(1 - 0.8 * morphCloseEase((raw - 0.78) / 0.22));
+            el.style.opacity = searchRoute
+                ? String(1 - morphCloseEase(raw))
+                : raw < 0.78 ? "1" : String(1 - 0.8 * morphCloseEase((raw - 0.78) / 0.22));
             if (raw < 1) {
                 el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
             } else {

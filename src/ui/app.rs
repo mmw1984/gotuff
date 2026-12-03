@@ -3344,7 +3344,13 @@ fn handle_navigation_back(
 const m = window.__hkMorphStack && window.__hkMorphStack[{leaving_depth}];
 const crossColumn = "{morph_target}" === "route" &&
     matchMedia("(min-width: 1180px) and (min-height: 640px)").matches;
-const clipExit = {morph_close} && !crossColumn && m?.target === "{morph_target}";
+const searchRoute = "{morph_target}" === "route" && "{reveal}" === "nav-exiting-search" && !crossColumn;
+const rectInSearch = searchRoute && m?.target === "route" ? window.__hkSearchRouteAnchor?.(m.key) : null;
+const canMorphSearchRoute = rectInSearch &&
+    !matchMedia("(prefers-reduced-motion: reduce)").matches &&
+    !["low", "critical"].includes(document.documentElement.dataset.perf);
+const clipExit = {morph_close} && !crossColumn && m?.target === "{morph_target}" &&
+    (!searchRoute || canMorphSearchRoute);
 if (m) delete window.__hkMorphStack[{leaving_depth}];
 // Landing on home: the sheet region must stay empty while the closing page
 // owns it — park the sheet for the whole exit; the flip's follow-up call
@@ -3359,19 +3365,20 @@ if ("{morph_target}" === "route") {{
     }}
 }}
 if (clipExit) {{
-    const src = m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
-    const rect = src ? src.getBoundingClientRect() : m;
-    window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, m.height <= 44 ? m.height / 2 : 14);
+    const src = !searchRoute && m.key ? document.querySelector('[data-morph-key="' + CSS.escape(m.key) + '"]') : null;
+    const rect = rectInSearch || src?.getBoundingClientRect() || m;
+    window.__hkMorphVars && window.__hkMorphVars("--morph-to", {{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}, rect.radius ?? (m.height <= 44 ? m.height / 2 : 14));
     document.body.classList.add("morph-closing");
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
     const gestureRect = clipExit && el.classList.contains("back-dragging")
         ? el.getBoundingClientRect() : null;
+    if (searchRoute && !clipExit) el.setAttribute("data-search-return-fallback", "");
     el.setAttribute("{attr}", "");
     let frameDrivenNode = null;
     if (clipExit) {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
-        if (window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect)) frameDrivenNode = morphEl;
+        if (window.__hkMorphCloseMainThread?.(morphEl, searchRoute ? 300 : undefined, gestureRect, searchRoute)) frameDrivenNode = morphEl;
     }}
     document.body.classList.add("{reveal}");
     const exitTargets = [el];

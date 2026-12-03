@@ -42,10 +42,12 @@ test('route map redraws only stops belonging to the current route selection', ()
 });
 
 test('route back into search reveals through the inverse morph instead of a full-page flash', () => {
-  assert.match(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: morph-reveal 240ms/);
-  assert.match(css, /@keyframes morph-reveal \{[\s\S]*var\(--morph-to-top/);
-  assert.match(css, /html\[data-perf="low"\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-reduced 160ms/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*html\[data-perf\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-no-motion 1ms !important/);
+  assert.match(css, /body\.nav-exiting-search \.search-screen\.search-under \{\s*visibility: visible !important;/);
+  assert.doesNotMatch(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under/);
+  assert.match(app, /const canMorphSearchRoute = rectInSearch &&[\s\S]*?!\["low", "critical"\]\.includes/);
+  assert.match(app, /if \(searchRoute && !clipExit\) el.setAttribute\("data-search-return-fallback"/);
+  assert.match(css, /\[data-search-return-fallback\] \{\s*transform: none !important;\s*transition: none !important;\s*transform-origin: center 35%;\s*animation: search-route-return 160ms/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*body\.nav-exiting-search \.route-detail\[data-dismissed\]\[data-search-return-fallback\] \{\s*animation-duration: 0s;/);
 });
 
 test('home route exits reverse the sheet swap instead of clip-morphing', () => {
