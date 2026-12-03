@@ -10,6 +10,13 @@
   let stops = EMPTY;
   let rawStops = EMPTY;
   let route = EMPTY;
+  // Home's tram overlay owns separate sources/layers. It previously reused
+  // the route-detail hk-route/hk-stops sockets, so hiding Home could erase a
+  // route line that detail had already drawn when eval ordering raced.
+  let homeTrack = EMPTY;
+  let homeStops = EMPTY;
+  let rawHomeStops = EMPTY;
+  let homeTrackColour = "#005a33";
   // Journey-planner geometry: rides carry per-leg colours, walks render
   // dashed. Kept in dedicated sources so a journey never fights the
   // single-colour route/track display.
@@ -538,6 +545,14 @@
     return [];
   }
 
+  function homeTrackLines() {
+    const geometry = homeTrack && homeTrack.features[0] && homeTrack.features[0].geometry;
+    if (!geometry) return [];
+    if (geometry.type === "LineString") return [geometry.coordinates];
+    if (geometry.type === "MultiLineString") return geometry.coordinates;
+    return [];
+  }
+
   function snapCoordToLines([px, py], lines, maxMetres = SNAP_MAX_METRES) {
     const metresX = 111320 * Math.cos((py * Math.PI) / 180);
     const metresY = 111320;
@@ -610,31 +625,40 @@
     map.getSource("hk-stops-future")?.setData(split.future);
   }
 
+  function snappedStops(sourceStops, lines) {
+    return lines.length && sourceStops.features.length
+      ? {
+          type: "FeatureCollection",
+          features: sourceStops.features.map((feature) => {
+            const snapped = snapCoordToLines(
+              feature.geometry.coordinates,
+              lines,
+            );
+            return snapped
+              ? {
+                  type: "Feature",
+                  geometry: { type: "Point", coordinates: snapped },
+                  properties: feature.properties,
+                }
+              : feature;
+          }),
+        }
+      : sourceStops;
+  }
+
   function applyStops() {
-    const lines = routeLines();
-    stops =
-      lines.length && rawStops.features.length
-        ? {
-            type: "FeatureCollection",
-            features: rawStops.features.map((feature) => {
-              const snapped = snapCoordToLines(
-                feature.geometry.coordinates,
-                lines,
-              );
-              return snapped
-                ? {
-                    type: "Feature",
-                    geometry: { type: "Point", coordinates: snapped },
-                    properties: feature.properties,
-                  }
-                : feature;
-            }),
-          }
-        : rawStops;
+    stops = snappedStops(rawStops, routeLines());
     if (loaded) {
       map.getSource("hk-stops").setData(stops);
       applyStopSplit();
       renderSelectedMarker();
+    }
+  }
+
+  function applyHomeStops() {
+    homeStops = snappedStops(rawHomeStops, homeTrackLines());
+    if (loaded) {
+      map.getSource("hk-home-stops")?.setData(homeStops);
     }
   }
 
@@ -1377,6 +1401,8 @@
     map.addSource("hk-stops-past", { type: "geojson", data: EMPTY });
     map.addSource("hk-stops-future", { type: "geojson", data: EMPTY });
     map.addSource("hk-route", { type: "geojson", data: route });
+    map.addSource("hk-home-track", { type: "geojson", data: homeTrack });
+    map.addSource("hk-home-stops", { type: "geojson", data: homeStops });
     map.addSource("hk-walk", { type: "geojson", data: walkFeatures() });
     map.addSource("hk-journey-ride", { type: "geojson", data: journeyRide });
     map.addSource("hk-journey-walk", { type: "geojson", data: journeyWalk });
@@ -1442,6 +1468,28 @@
       map.addImage("hk-nav-chevron", ctx.getImageData(0, 0, size, size));
     }
 
+    map.addLayer({
+      id: "hk-home-track-outline",
+      type: "line",
+      source: "hk-home-track",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": "#ffffff",
+        "line-width": 9,
+        "line-opacity": 0.95,
+      },
+    });
+    map.addLayer({
+      id: "hk-home-track-line",
+      type: "line",
+      source: "hk-home-track",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": homeTrackColour,
+        "line-width": 5,
+        "line-opacity": 0.9,
+      },
+    });
     map.addLayer({
       id: "hk-route-outline",
       type: "line",
@@ -1533,6 +1581,26 @@
       8, 1, 10, 1.75, 14, 4, 18, 5.5, 24, 8,
     ];
     map.addLayer({
+      id: "hk-home-stops-outer",
+      type: "circle",
+      source: "hk-home-stops",
+      paint: {
+        "circle-radius": stopOuterRadius,
+        "circle-color": homeTrackColour,
+        "circle-opacity": 1,
+      },
+    });
+    map.addLayer({
+      id: "hk-home-stops-inner",
+      type: "circle",
+      source: "hk-home-stops",
+      paint: {
+        "circle-radius": stopInnerRadius,
+        "circle-color": "#ffffff",
+        "circle-opacity": 1,
+      },
+    });
+    map.addLayer({
       id: "hk-stops-past-outer",
       type: "circle",
       source: "hk-stops-past",
@@ -1579,6 +1647,7 @@
     const tapLayerIds = [
       "hk-stops-past-outer",
       "hk-stops-future-outer",
+      "hk-home-stops-outer",
       "mtr-stations-outer",
       "mtr-interchange-stations-outer",
     ];
@@ -2529,6 +2598,32 @@
         applyStops();
       }
     },
+    setHomeTrack(lines, colour) {
+      homeTrackColour = colour || "#005a33";
+      homeTrack = {
+        type: "FeatureCollection",
+        features:
+          Array.isArray(lines) && lines.length
+            ? [
+                {
+                  type: "Feature",
+                  geometry: { type: "MultiLineString", coordinates: lines },
+                  properties: {},
+                },
+              ]
+            : [],
+      };
+      if (loaded) {
+        map.getSource("hk-home-track")?.setData(homeTrack);
+        map.setPaintProperty("hk-home-track-line", "line-color", homeTrackColour);
+        map.setPaintProperty("hk-home-stops-outer", "circle-color", homeTrackColour);
+      }
+      applyHomeStops();
+    },
+    setHomeStops(features) {
+      rawHomeStops = featureCollection(features || []);
+      applyHomeStops();
+    },
     setStops(features) {
       rawStops = featureCollection(features || []);
       applyStops();
@@ -2667,6 +2762,9 @@
       stops = EMPTY;
       rawStops = EMPTY;
       route = EMPTY;
+      rawHomeStops = EMPTY;
+      homeStops = EMPTY;
+      homeTrack = EMPTY;
       journeyRide = EMPTY;
       journeyWalk = EMPTY;
       // Until a non-provisional setRoute/setTrack lands there is no real
@@ -2686,6 +2784,8 @@
         map.getSource("hk-stops-past")?.setData(EMPTY);
         map.getSource("hk-stops-future")?.setData(EMPTY);
         map.getSource("hk-route").setData(route);
+        map.getSource("hk-home-track")?.setData(EMPTY);
+        map.getSource("hk-home-stops")?.setData(EMPTY);
         map.getSource("hk-journey-ride")?.setData(EMPTY);
         map.getSource("hk-journey-walk")?.setData(EMPTY);
         renderWalkLine();

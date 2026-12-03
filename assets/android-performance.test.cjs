@@ -12,6 +12,21 @@ const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'ut
 const dioxusConfig = readFileSync(`${__dirname}/../Dioxus.toml`, 'utf8');
 const androidOverrides = readFileSync(`${__dirname}/../android/apply-overrides.sh`, 'utf8');
 
+test('home tram overlay cannot erase route detail geometry', () => {
+  assert.match(app, /map::set_home_track\(&\[\], TRAM_LINE_COLOUR\)/);
+  assert.match(app, /map::set_home_stops\(&\[\]\)/);
+  assert.doesNotMatch(app, /map::set_track\(&\[\], TRAM_LINE_COLOUR\)/);
+  assert.match(map, /hk-home-track/);
+  assert.match(map, /hk-home-stops/);
+  assert.match(map, /setHomeTrack\(lines, colour\)/);
+  assert.match(map, /setHomeStops\(features\)/);
+});
+
+test('joint bus detail ETA card is half Citybus blue and half KMB red', () => {
+  assert.match(app, /route-arrival-card joint/);
+  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?#0053b9 0%, #0053b9 50%, #ee171f 50%, #ee171f 100%/);
+});
+
 test('performance degradation is stepped and preserves search animationend state', () => {
   assert.match(css, /html\[data-perf="balanced"\] \.nearby-signal,/);
   assert.match(css, /html\[data-perf="balanced"\] \.live-bus-pulse \{/);

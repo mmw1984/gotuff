@@ -1792,8 +1792,8 @@ pub fn App() -> Element {
                 serde_json::json!({ "type": "FeatureCollection", "features": [] }),
                 false,
             );
-            map::set_track(&[], TRAM_LINE_COLOUR);
-            map::set_stops(&[]);
+            map::set_home_track(&[], TRAM_LINE_COLOUR);
+            map::set_home_stops(&[]);
             return;
         }
         let modes = home_modes();
@@ -1918,9 +1918,9 @@ pub fn App() -> Element {
         // track appears only when the 電車 chip is explicitly selected.
         if matches!(modes, Some(HomeMode::Tram)) {
             spawn(async move {
-                map::set_track(tram::track(), TRAM_LINE_COLOUR);
+                map::set_home_track(tram::track(), TRAM_LINE_COLOUR);
                 if let Ok(stops) = tram::stops().await {
-                    map::set_stops(
+                    map::set_home_stops(
                         &stops
                             .iter()
                             .map(|stop| super::map::MapStop {
@@ -1936,8 +1936,8 @@ pub fn App() -> Element {
                 }
             });
         } else {
-            map::set_track(&[], TRAM_LINE_COLOUR);
-            map::set_stops(&[]);
+            map::set_home_track(&[], TRAM_LINE_COLOUR);
+            map::set_home_stops(&[]);
         }
     });
 
@@ -6431,7 +6431,7 @@ fn RouteDetail(
                 }
                 div { class: "card-grip", "data-sheet-grip": "", aria_hidden: true }
                 div {
-                    class: "route-arrival-card",
+                    class: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) { "route-arrival-card joint" } else { "route-arrival-card" },
                     style: "--route-color: {route.colour()};",
                     div {
                         class: "wrc-scroll",

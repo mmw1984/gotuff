@@ -7215,6 +7215,14 @@ html[data-route-design="unified"] .route-arrival-card {
   padding-bottom: 4px;
 }
 
+.route-arrival-card.joint .wrc-card {
+  background: linear-gradient(90deg, #0053b9 0%, #0053b9 50%, #ee171f 50%, #ee171f 100%);
+}
+
+.route-arrival-card.joint .wrc-eta-agency {
+  color: #24313a;
+}
+
 html[data-route-design="unified"] .route-swap-row {
   gap: 4px;
   padding: 2px 0 0;
