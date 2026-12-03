@@ -62,9 +62,12 @@
     cameraIntent.revision += 1;
   }
 
+  function gestureOwnsCamera(view = cameraView()) {
+    return userCameraGesture || (cameraIntent.view === view && cameraIntent.owner === "gesture");
+  }
+
   function passiveCameraBlocked(view = cameraView()) {
-    return userCameraGesture || (cameraIntent.view === view &&
-      (cameraIntent.owner === "gesture" || cameraIntent.owner === "selection"));
+    return gestureOwnsCamera(view) || (cameraIntent.view === view && cameraIntent.owner === "selection");
   }
 
   function cameraDuration(duration) {
@@ -2076,12 +2079,12 @@
   // sheet instead of remaining pinned to its compact-sheet position.
   let routePaddingFrame = 0;
   function syncRoutePadding() {
-    if (!loaded || navActive || passiveCameraBlocked() || routePaddingFrame) return;
-    const revision = cameraIntent.revision;
     const view = cameraView();
+    if (!loaded || navActive || gestureOwnsCamera(view) || routePaddingFrame) return;
+    const revision = cameraIntent.revision;
     routePaddingFrame = window.requestAnimationFrame(() => {
       routePaddingFrame = 0;
-      if (!loaded || navActive || passiveCameraBlocked() ||
+      if (!loaded || navActive || gestureOwnsCamera(view) ||
           revision !== cameraIntent.revision || view !== cameraView()) return;
       if (!document.querySelector(".route-detail, .journey-screen, .amenity-sheet")) return;
       map.easeTo({ padding: routePadding(), duration: cameraDuration(140) });

@@ -23,6 +23,7 @@ function harness(timers = {}) {
   source = source.replace('function pointFeature(item)', `window.padding = homePadding;
     window.routePadding = routePadding;
     window.panCamera = () => claimCamera("gesture");
+    window.focusStop = () => claimCamera("selection");
     loaded = true;
     map = {
       getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }) }),
@@ -169,6 +170,33 @@ test('route padding sync eases toward the sheet-covering inset', () => {
   assert.deepEqual(camera.calls, ['ease']);
   assert.equal(camera.easeOptions.padding.bottom, 336);
   assert.equal(camera.easeOptions.duration, 140);
+});
+
+test('sheet padding follows a focused stop without reclaiming a rider pan', () => {
+  const { window, elements, camera } = harness();
+  elements[viewSelector] = {};
+  elements['.route-detail, .journey-screen, .amenity-sheet'] = {};
+  let top = 420;
+  elements['.route-sheet'] = { getBoundingClientRect: () => ({ top, bottom: 600, height: 600 - top }) };
+  const frames = [];
+  window.requestAnimationFrame = (fn) => frames.push(fn);
+  window.focusStop();
+  window.hkMap.syncRoutePadding();
+  frames.shift()();
+  assert.equal(camera.easeOptions.padding.bottom, 216);
+
+  top = 300;
+  window.hkMap.syncRoutePadding();
+  frames.shift()();
+  assert.equal(camera.easeOptions.padding.bottom, 336);
+  assert.equal(camera.easeOptions.center, undefined);
+
+  window.hkMap.syncRoutePadding();
+  window.panCamera();
+  frames.shift()();
+  window.hkMap.syncRoutePadding();
+  assert.deepEqual(camera.calls, ['ease', 'ease']);
+  assert.equal(frames.length, 0);
 });
 
 test('regular width pads the right edge by the side column instead', () => {
