@@ -4578,6 +4578,15 @@ button.favourite-card:active {
   }
 }
 
+.onboarding-container.finishing {
+  animation: onboarding-exit 180ms ease-out 880ms both;
+}
+
+@keyframes onboarding-exit {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
 .progress-dots {
   display: flex;
   justify-content: center;
@@ -4613,6 +4622,10 @@ button.favourite-card:active {
   height: 100%;
   touch-action: pan-y;
   transition: transform 280ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+.onboarding-page-wrapper.dragging {
+  transition: none;
 }
 
 .onboarding-page {
@@ -4870,6 +4883,10 @@ button.favourite-card:active {
 
   .confetti {
     display: none;
+  }
+
+  .onboarding-container.finishing {
+    animation: onboarding-exit 1ms linear both;
   }
 
   .onboarding-page-wrapper,
