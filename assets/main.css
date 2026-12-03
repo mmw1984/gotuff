@@ -2741,7 +2741,10 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 .route-detail[data-dismissed],
 .journey-screen[data-dismissed] {
   transform: translateY(105%) !important;
-  transition: transform 220ms cubic-bezier(0.4, 0, 0.7, 0.3) !important;
+  /* Same clock/easing as sheet-drag.js' parked Home return: the outgoing
+     route and incoming Home sheet are two halves of one sheet swap, not a
+     slide-down followed by a separate bounce-in. */
+  transition: transform 260ms cubic-bezier(0.215, 0.61, 0.355, 1) !important;
 }
 
 /* The route close/map controls live outside the scrolling sheet container,
