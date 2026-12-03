@@ -168,6 +168,15 @@ test('route close keeps its rendered state through the exit animation', () => {
   assert.doesNotMatch(closeButton, /map::clear\(\)/);
 });
 
+test('navigation exit waits for matching motion, including a separate frame-driven child', () => {
+  assert.match(app, /frameDrivenNode !== el\) exitTargets.push\(frameDrivenNode\)/);
+  assert.match(app, /pendingExitTargets = exitTargets.length/);
+  assert.match(app, /event.target === node &&\s*exitAnimation === event.animationName/);
+  assert.match(app, /node.addEventListener\("animationcancel", finishAnimation, opts\)/);
+  assert.match(app, /node.addEventListener\("transitioncancel", finishTransition, opts\)/);
+  assert.doesNotMatch(app, /node.addEventListener\("transitionend"[^\n]*once/);
+});
+
 test('journey sheets do not turn drags into text selection', () => {
   const rule = css.split('-webkit-user-select: none;')[0];
   assert.match(rule, /\.journey-screen, \.route-detail, \.settings-list/);

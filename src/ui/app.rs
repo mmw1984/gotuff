@@ -3310,51 +3310,56 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
     const gestureRect = clipExit && el.classList.contains("back-dragging")
         ? el.getBoundingClientRect() : null;
     el.setAttribute("{attr}", "");
-    let frameDrivenClose = false;
+    let frameDrivenNode = null;
     if (clipExit) {{
         const morphEl = el.matches?.(".sheet-backdrop") ? el.firstElementChild : el;
-        frameDrivenClose = window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect) === true;
+        if (window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect)) frameDrivenNode = morphEl;
     }}
     document.body.classList.add("{reveal}");
     const exitTargets = [el];
+    if (frameDrivenNode && frameDrivenNode !== el) exitTargets.push(frameDrivenNode);
     if ({home_landing}) {{
         const returningSheet = document.querySelector(".nearby-sheet");
         if (returningSheet?.style.transition.includes("transform")) {{
             exitTargets.push(returningSheet);
         }}
     }}
-    let pendingExitTargets = 0;
+    let pendingExitTargets = exitTargets.length;
     for (const node of exitTargets) {{
-        pendingExitTargets += 1;
         let finished = false;
-        let fallback = 0;
+        const listeners = new AbortController();
+        const opts = {{ signal: listeners.signal }};
         const finish = () => {{
             if (finished) return;
             finished = true;
             clearTimeout(fallback);
+            listeners.abort();
             pendingExitTargets -= 1;
             if (pendingExitTargets <= 0) {{
                 dioxus.send({{ id: "", kind: "done" }});
             }}
         }};
-        const restartFallback = () => {{
-            clearTimeout(fallback);
-            fallback = setTimeout(finish, 420);
-        }};
-        node.addEventListener("transitionend", (event) => {{
-            if (event.target === node && event.propertyName === "transform") finish();
-        }}, {{ once: true }});
-        node.addEventListener("animationend", (event) => {{
-            if (event.target === node) finish();
-        }}, {{ once: true }});
-        node.addEventListener("hk-morph-close-done", finish, {{ once: true }});
-        node.addEventListener("transitionstart", restartFallback, {{ once: true }});
-        node.addEventListener("animationstart", restartFallback, {{ once: true }});
         const computed = getComputedStyle(node);
-        const hasExitMotion = (node === el && frameDrivenClose) ||
+        const exitAnimation = computed.animationName;
+        const finishAnimation = (event) => {{
+            if (node !== frameDrivenNode && event.target === node &&
+                exitAnimation === event.animationName) finish();
+        }};
+        node.addEventListener("transitionend", finishTransition, opts);
+        node.addEventListener("transitioncancel", finishTransition, opts);
+        node.addEventListener("animationend", finishAnimation, opts);
+        node.addEventListener("animationcancel", finishAnimation, opts);
+        node.addEventListener("hk-morph-close-done", (event) => {{
+            if (event.target === frameDrivenNode) finish();
+        }}, opts);
+        function finishTransition(event) {{
+            if (node !== frameDrivenNode && event.target === node &&
+                event.propertyName === "transform") finish();
+        }}
+        const hasExitMotion = node === frameDrivenNode ||
             parseFloat(computed.transitionDuration) > 0 ||
             parseFloat(computed.animationDuration) > 0;
-        fallback = setTimeout(finish, hasExitMotion ? 620 : 40);
+        const fallback = setTimeout(finish, hasExitMotion ? 620 : 40);
     }}
     dioxus.send({{ id: "", kind: "wait" }});
 }} else {{
