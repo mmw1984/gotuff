@@ -24,6 +24,7 @@ function harness(timers = {}) {
     window.routePadding = routePadding;
     window.panCamera = () => claimCamera("gesture");
     window.focusStop = () => claimCamera("selection");
+    window.setMapLoaded = (ready) => { loaded = ready; if (ready) applyPendingFit(); };
     loaded = true;
     map = {
       getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }) }),
@@ -31,10 +32,10 @@ function harness(timers = {}) {
       setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
       getZoom: () => 15,
       easeTo: (options) => { camera.calls.push('ease'); camera.easeOptions = options; },
-      fitBounds: () => camera.calls.push('fit'),
+      fitBounds: (bounds) => { camera.calls.push('fit'); camera.fitPoints = bounds.points; },
     };
     function pointFeature(item)`);
-  context.maplibregl = { LngLatBounds: class { extend() {} } };
+  context.maplibregl = { LngLatBounds: class { points = []; extend(point) { this.points.push(point); } } };
   runInNewContext(source, context);
   return { ...context, listeners, elements, mutations };
 }
@@ -154,6 +155,22 @@ test('Journey results preserve a pan until the rider selects an itinerary', () =
   assert.match(journey, /std::mem::take\(&mut \*itinerary_fit_requested\.write\(\)\) \{\s*map::fit_route\(&points, None\);\s*\} else \{\s*map::fit_results\(&points\);/);
   assert.match(journey, /select_itinerary\(first\)/);
   assert.match(journey, /select_itinerary\(member\)/);
+});
+
+test('a route that loads before the map fits the stops and full line in one pass', () => {
+  const { window, elements, camera } = harness();
+  elements[viewSelector] = {};
+  window.matchMedia = (query) => ({ matches: query.includes('min-width: 600px') });
+  window.setMapLoaded(false);
+  const stops = [[114.17, 22.3], [114.18, 22.31]];
+  const bend = [114.2, 22.29];
+  window.hkMap.fit(stops, stops[0]);
+  window.hkMap.setRouteStopsFit([stops[0], bend, stops[1]], '#123456', [], stops[0]);
+  assert.deepEqual(camera.calls, []);
+  window.setMapLoaded(true);
+  assert.deepEqual(camera.calls, ['padding', 'fit']);
+  assert.ok(camera.fitPoints.includes(bend));
+  assert.ok(stops.every((stop) => camera.fitPoints.includes(stop)));
 });
 
 test('reduced motion zeroes the route and recenter camera durations', () => {

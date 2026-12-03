@@ -1942,10 +1942,18 @@
     fitCoordinates(coordinates, focus);
   }
 
-  function queueFit(coordinates, focus, owner) {
+  function queueFit(coordinates, focus, owner, routeRefinement = false) {
+    const view = cameraView();
+    const revision = cameraIntent.revision;
     if (owner === "layout" && pendingFit?.owner === "navigation" &&
-        pendingFit.view === cameraView() && pendingFit.revision === cameraIntent.revision) return;
-    pendingFit = { coordinates, focus, owner, view: cameraView(), revision: cameraIntent.revision };
+        pendingFit.view === view && pendingFit.revision === revision) {
+      if (!loaded && routeRefinement) {
+        pendingFit.coordinates = pendingFit.coordinates.concat(coordinates);
+        pendingFit.focus = focus ?? pendingFit.focus;
+      }
+      return;
+    }
+    pendingFit = { coordinates, focus, owner, view, revision };
     applyPendingFit();
   }
 
@@ -2793,7 +2801,7 @@
       // out to the whole route and undo that stop-centered view.
       if ((wide || focus || !selectedStop) && !passiveCameraBlocked()) {
         focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
-        queueFit(coordinates, focus, "layout");
+        queueFit(coordinates, focus, "layout", true);
       }
     },
     // Journey planner: segments = [{coordinates: [[lon,lat],…], colour,
@@ -2980,7 +2988,7 @@
       if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
       if (passiveCameraBlocked()) return;
       focusGuardUntil = Date.now() + 1500;
-      queueFit(coordinates, null, "layout");
+      queueFit(coordinates, null, "layout", true);
     },
     reportCenter() {
       if (!map?.isMoving()) emitMapCenter();
