@@ -6349,6 +6349,7 @@ fn RouteDetail(
         section {
             class: "route-detail",
             "data-draggable-sheet": "route",
+            "data-back-step": (!stop_history().is_empty()).then_some(""),
             div {
                 class: if matches!(&route, RouteSelection::Bus(bus) if bus.joint) { "route-map-label joint" } else { "route-map-label" },
                 style: "--route-color: {route.colour()};",

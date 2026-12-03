@@ -166,6 +166,17 @@ test('predictive back ignores invalid progress and absent surfaces', () => {
   assert.doesNotThrow(() => listeners['hk-back-cancel']());
 });
 
+test('predictive Back with stop history never previews a page dismissal', () => {
+  const { elements, listeners } = harness();
+  const route = { style: {}, hasAttribute: (name) => name === 'data-back-step' };
+  elements['.route-detail'] = route;
+  listeners['hk-back-progress']({ detail: { progress: 0.5 } });
+  route.hasAttribute = () => false;
+  listeners['hk-back-progress']({ detail: { progress: 0.8 } });
+  listeners['hk-back']();
+  assert.deepEqual(route.style, {});
+});
+
 test('expanded Home sheet cancels back to its original style', async () => {
   const { document, listeners } = harness();
   let restored = false;

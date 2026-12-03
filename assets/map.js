@@ -292,6 +292,7 @@
   let backPanel = null;
   let backClose = null;
   let nativeDetailBack = false;
+  let stepStopBack = false;
   function clearBack() {
     clearTimeout(backTimer);
     if (backPanel) {
@@ -325,6 +326,7 @@
     // button. Do not arm drag state for that alone; committing still has to
     // behave like the close button, not like a cancelled drag.
     if (progress <= 0) return;
+    if (stepStopBack) return;
     // Wheels model: the sheet panel slides down translateY(p·10vh), a dim
     // overlay fades in over the map, and the close button arms red — the
     // rest of the page does not move.
@@ -332,7 +334,11 @@
     // must slide them exactly like a route page.
     const detailPage =
       document.querySelector(".route-detail") ||
-      document.querySelector(".journey-screen");
+      document.querySelector(".journey-screen:not(.nav-under)");
+    if (!backPanel && detailPage?.hasAttribute("data-back-step")) {
+      stepStopBack = true;
+      return;
+    }
     if (detailPage) {
       if (!backPanel) {
         backPanel = detailPage;
@@ -399,6 +405,7 @@
   // back always springs the panel home — the leaving case unmounts it a frame
   // later regardless.
   const restoreBack = () => {
+    stepStopBack = false;
     if (backPanel) {
       backPanel.style.transition = "transform 200ms cubic-bezier(.2,1.4,.4,1)";
       backPanel.style.transform = "translateY(0)";
@@ -441,6 +448,10 @@
     restoreBack();
   };
   const commitNativeBack = () => {
+    if (stepStopBack) {
+      stepStopBack = false;
+      return;
+    }
     if (backPanel?.classList?.contains("search-screen")) {
       if (backDim) backDim.style.opacity = "0";
       backTimer = setTimeout(clearBack, 210);
