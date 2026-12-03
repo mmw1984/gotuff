@@ -397,6 +397,14 @@ test('compact Route to Search shares scrub, commit and cancel progress', () => {
   assert.equal(progress(), undefined);
   assert.equal(classes.size, 0);
 
+  route.isConnected = true;
+  window.__hkPrepareRouteSearchReturn(route);
+  route.hasAttribute = (name) => ['data-return-to-search', 'data-dismissed'].includes(name);
+  listeners.popstate();
+  assert.equal(progress(), 1, 'the close button’s companion popstate cannot reverse the exit');
+  route.isConnected = false;
+  mutations.at(-1)();
+
   window.matchMedia = (query) => ({ matches: query.includes('min-width') });
   window.__hkPrepareRouteSearchReturn(route);
   assert.equal(progress(), undefined, 'wide column uses its own exit');

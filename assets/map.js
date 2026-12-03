@@ -333,6 +333,7 @@
     const shell = routeSearchShell(panel);
     if (!shell) return;
     clearTimeout(backTimer);
+    backPanel = panel;
     backSearchShell = shell;
     if (!shell.classList.contains("route-search-return")) {
       shell.classList.add("route-search-return");
