@@ -1028,7 +1028,7 @@ button:disabled {
 }
 
 .home-overlay.morph-under,
-.home-overlay.morph-under * {
+.home-overlay.morph-under *:not(.eta-digit) {
   animation: none !important;
   transition: none !important;
 }
