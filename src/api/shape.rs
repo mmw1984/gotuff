@@ -891,8 +891,25 @@ mod tests {
         assert!(!secs.is_empty() && secs.iter().any(|sec| sec.is_some()));
         // Light Rail routes are now also bundled offline in route-geom.bin.
         let lrt = bundled_route("lrt", "505", "1", "").expect("LRT 505 bundled");
-        assert!(lrt.points.len() > 50);
+        assert_eq!(lrt.points.len(), lrt.projected_stops.len());
         assert!(lrt.projected_stops.len() >= 10);
+    }
+
+    #[test]
+    fn bundled_lrt_507_connects_stations_in_order() {
+        let stations = crate::api::rail_data::light_rail_stops_on_route("507", 2);
+        let bundled = bundled_route("lrt", "507", "2", "").unwrap();
+        assert_eq!(bundled.points.len(), stations.len());
+        assert_eq!(bundled.projected_stops.len(), stations.len());
+        for ((point, &(_, lat, lon)), station) in bundled
+            .points
+            .iter()
+            .zip(&bundled.projected_stops)
+            .zip(stations)
+        {
+            assert_eq!(*point, (lat, lon));
+            assert!(haversine_m(*point, (station.lat, station.lon)) < 150.0);
+        }
     }
 
     #[test]

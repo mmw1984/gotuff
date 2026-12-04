@@ -10,7 +10,7 @@ Combines:
      fills any remaining rare/special routes offline so the app never ships the
      5.8 MB road graph or runs A* on the UI thread.
   4. Light Rail routes (data/light_rail_routes_and_stops.csv +
-     data/lrt_stop_coords.csv) routed along rail geometry or road graph.
+     data/lrt_stop_coords.csv) connected in stop order.
 
 Every route's ordered stops are pre-projected onto its polyline at build time
 (monotonic distance_along + snapped lat/lon), eliminating runtime O(stops*verts)
@@ -677,11 +677,10 @@ def main():
                 entries[key] = (0, pts, projected, seg_secs or [])
                 counts["gtfs_extra"] += 1
 
-    # Priority 4: Light Rail routes (routed on build-time road graph / stop coords)
+    # Light Rail has no bundled track geometry; connect the stations directly.
     for key, coords in lrt_routes.items():
-        rg = get_road_graph()
-        pts = rg.estimate_path(coords) if rg is not None else coords
-        entries[key] = (3, pts, project_stops_onto_shape(pts, cumulative_distances(pts), coords), [])
+        pts, projected = stop_to_stop(coords)
+        entries[key] = (3, pts, projected, [])
         counts["lrt"] += 1
 
     print(f"Prepared {len(entries)} routes: {dict(counts)}")
