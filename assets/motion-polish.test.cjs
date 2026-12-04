@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
 
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
@@ -48,6 +49,41 @@ test('route map redraws only stops belonging to the current route selection', ()
   const mapEffect = app.match(/use_effect\(use_reactive!\(\|\(\s*route_for_map,[\s\S]*?route_stops_selection,[\s\S]*?\)\| \{[\s\S]*?if route_stops_selection\(\)\.as_ref\(\) != Some\(&route_for_map\)/);
   assert.ok(mapEffect, 'map effect must subscribe to route_stops and reject stale selections');
   assert.match(app, /if let Some\(stops\) = bundled_route_stops\(&route\) \{[\s\S]*?route_stops\.set\(Some\(Ok\(stops\)\)\);\s*return;/);
+});
+
+test('Search route loading yields a frame, then precise geometry waits for entrance motion', async () => {
+  const stopLoad = app.match(/let bundled = if returns_to_search \{[\s\S]*?r#"([^]*?)"#,[\s\S]*?\.await;\s*bundled_route_stops\(&route\)/);
+  assert.ok(stopLoad, 'the paint gate must be before the Search stop lookup');
+  const frames = [];
+  let fallback;
+  let ready = false;
+  const afterFrame = runInNewContext(`(async () => { ${stopLoad[1]} })()`, {
+    requestAnimationFrame: (callback) => frames.push(callback),
+    setTimeout: (callback) => (fallback = callback),
+    clearTimeout: () => { fallback = undefined; },
+  }).then(() => { ready = true; });
+  frames.shift()();
+  await Promise.resolve();
+  assert.equal(ready, false);
+  frames.shift()();
+  await afterFrame;
+  assert.equal(fallback, undefined);
+
+  const geometry = app.match(/if returns_to_search && !is_tram \{\s*map::set_route\(&fallback, &colour, true\);\s*\}\s*let task = spawn\(async move \{\s*if returns_to_search \{[\s\S]*?r#"([^]*?)"#,[\s\S]*?let bundled_shape/);
+  assert.ok(geometry, 'only the refined geometry waits; the provisional line can render');
+  const runGeometryGate = (animations) => runInNewContext(`(async () => { ${geometry[1]} })()`, {
+    document: { querySelector: () => ({ getAnimations: () => animations }) },
+  });
+  assert.equal(await runGeometryGate([]), true);
+  let finish;
+  const finished = new Promise((resolve) => { finish = resolve; });
+  let refined = false;
+  const afterEntrance = runGeometryGate([{ animationName: 'morph-open', finished }]).then(() => { refined = true; });
+  await Promise.resolve();
+  assert.equal(refined, false);
+  finish();
+  await afterEntrance;
+  assert.equal(refined, true);
 });
 
 test('route back into Search keeps opaque backing and moves only transform and opacity', () => {

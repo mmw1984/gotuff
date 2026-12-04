@@ -5575,7 +5575,11 @@ fn RouteDetail(
     }));
     let route_for_load = route.clone();
     let initial_stop_for_load = initial_stop.clone();
-    use_effect(use_reactive!(|(route_for_load, initial_stop_for_load)| {
+    use_effect(use_reactive!(|(
+        route_for_load,
+        initial_stop_for_load,
+        returns_to_search,
+    )| {
         let _retry = retry_stops();
         if let Some(previous) = route_load_task.write().take() {
             previous.cancel();
@@ -5593,37 +5597,53 @@ fn RouteDetail(
         let initial_stop = initial_stop_for_load.clone();
         let mut route_stops = route_stops;
         let mut selected_stop = selected_stop;
-        // Bundled stop lists are synchronous: publish them in the same
-        // navigation frame instead of yielding to a spawn first. That is what
-        // lets the map swap directly to the new route rather than clearing
-        // (or worse, keeping the previous line) for several hundred ms.
-        if let Some(stops) = bundled_route_stops(&route) {
+        let mut select_initial_stop = move |stops: &[RouteStop]| {
             selected_stop.set(
                 initial_stop
                     .as_deref()
                     .filter(|id| stops.iter().any(|stop| stop.id == *id))
                     .map(str::to_owned)
-                    .or_else(|| nearest_stop_id(&stops, location).map(str::to_owned))
+                    .or_else(|| nearest_stop_id(stops, location).map(str::to_owned))
                     .or_else(|| stops.first().map(|stop| stop.id.clone())),
             );
-            route_stops_selection.set(Some(route.clone()));
-            route_stops.set(Some(Ok(stops)));
-            return;
+        };
+        // Home swaps directly to the new line. Search can paint the route
+        // shell over its retained list before starting the stop/map work.
+        if !returns_to_search {
+            if let Some(stops) = bundled_route_stops(&route) {
+                select_initial_stop(&stops);
+                route_stops_selection.set(Some(route.clone()));
+                route_stops.set(Some(Ok(stops)));
+                return;
+            }
         }
         let task = spawn(async move {
-            let result = match load_route_stops(&route).await {
-                Ok(stops) if stops.is_empty() => Err(text(lang, Text::NoRouteStops).to_owned()),
-                result => result,
+            let bundled = if returns_to_search {
+                let _ = document::eval(
+                    r#"await new Promise(resolve => {
+                        const fallback = setTimeout(resolve, 100);
+                        requestAnimationFrame(() => requestAnimationFrame(() => {
+                            clearTimeout(fallback);
+                            resolve();
+                        }));
+                    });
+                    return true;"#,
+                )
+                .join::<bool>()
+                .await;
+                bundled_route_stops(&route)
+            } else {
+                None
+            };
+            let result = match bundled {
+                Some(stops) => Ok(stops),
+                None => match load_route_stops(&route).await {
+                    Ok(stops) if stops.is_empty() => Err(text(lang, Text::NoRouteStops).to_owned()),
+                    result => result,
+                },
             };
             if let Ok(stops) = &result {
-                selected_stop.set(
-                    initial_stop
-                        .as_deref()
-                        .filter(|id| stops.iter().any(|stop| stop.id == *id))
-                        .map(str::to_owned)
-                        .or_else(|| nearest_stop_id(stops, location).map(str::to_owned))
-                        .or_else(|| stops.first().map(|stop| stop.id.clone())),
-                );
+                select_initial_stop(stops);
             }
             route_stops_selection.set(Some(route.clone()));
             route_stops.set(Some(result));
@@ -5643,6 +5663,7 @@ fn RouteDetail(
         route_colour,
         lang,
         initial_stop_for_map,
+        returns_to_search,
         route_stops,
         route_stops_selection,
     )| {
@@ -5688,7 +5709,22 @@ fn RouteDetail(
                 let route = route_for_map.clone();
                 let colour = route_colour.clone();
                 let mut projected_map_stops = projected_map_stops;
+                if returns_to_search && !is_tram {
+                    map::set_route(&fallback, &colour, true);
+                }
                 let task = spawn(async move {
+                    if returns_to_search {
+                        let _ = document::eval(
+                            r#"const route = document.querySelector(".route-detail");
+                                const entrance = route?.getAnimations?.().find(animation =>
+                                    ["morph-open", "screen-push-in", "route-column-in"].includes(animation.animationName)
+                                );
+                                if (entrance) await entrance.finished.catch(() => {});
+                                return true;"#,
+                        )
+                        .join::<bool>()
+                        .await;
+                    }
                     let bundled_shape = match &route {
                         RouteSelection::Bus(bus) => {
                             let operator = match bus.company {
