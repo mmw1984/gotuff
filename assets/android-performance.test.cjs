@@ -219,4 +219,6 @@ test('returning from ETA/route to Home never resizes map-root or flashes WebGL c
   assert.doesNotMatch(map, /canvas\.style\.opacity\s*=\s*"0\.999"/);
   assert.match(map, /preserveDrawingBuffer:\s*true/);
   assert.match(map, /canvas\.clientWidth !== container\.clientWidth/);
+  assert.match(map, /hk-journey-walk[^\n]*setData\(EMPTY\);[\s\S]{0,320}kickRepaint\(\);/);
+  assert.match(map, /\[40, 250, 900\]\.forEach/);
 });
