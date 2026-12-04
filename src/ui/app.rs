@@ -3151,6 +3151,21 @@ fn push_browser_history() {
     document::eval(r##"window.history.pushState({ hkTransit: true }, "", "#hk-" + Date.now());"##);
 }
 
+async fn wait_for_navigation_paint() {
+    let _ = document::eval(
+        r#"await new Promise(resolve => {
+            const fallback = setTimeout(resolve, 100);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                clearTimeout(fallback);
+                resolve();
+            }));
+        });
+        return true;"#,
+    )
+    .join::<bool>()
+    .await;
+}
+
 fn request_navigation_back() {
     document::eval("window.history.back();");
 }
@@ -5586,11 +5601,7 @@ fn RouteDetail(
     }));
     let route_for_load = route.clone();
     let initial_stop_for_load = initial_stop.clone();
-    use_effect(use_reactive!(|(
-        route_for_load,
-        initial_stop_for_load,
-        returns_to_search,
-    )| {
+    use_effect(use_reactive!(|(route_for_load, initial_stop_for_load)| {
         let _retry = retry_stops();
         if let Some(previous) = route_load_task.write().take() {
             previous.cancel();
@@ -5618,35 +5629,9 @@ fn RouteDetail(
                     .or_else(|| stops.first().map(|stop| stop.id.clone())),
             );
         };
-        // Home swaps directly to the new line. Search can paint the route
-        // shell over its retained list before starting the stop/map work.
-        if !returns_to_search {
-            if let Some(stops) = bundled_route_stops(&route) {
-                select_initial_stop(&stops);
-                route_stops_selection.set(Some(route.clone()));
-                route_stops.set(Some(Ok(stops)));
-                return;
-            }
-        }
         let task = spawn(async move {
-            let bundled = if returns_to_search {
-                let _ = document::eval(
-                    r#"await new Promise(resolve => {
-                        const fallback = setTimeout(resolve, 100);
-                        requestAnimationFrame(() => requestAnimationFrame(() => {
-                            clearTimeout(fallback);
-                            resolve();
-                        }));
-                    });
-                    return true;"#,
-                )
-                .join::<bool>()
-                .await;
-                bundled_route_stops(&route)
-            } else {
-                None
-            };
-            let result = match bundled {
+            wait_for_navigation_paint().await;
+            let result = match bundled_route_stops(&route) {
                 Some(stops) => Ok(stops),
                 None => match load_route_stops(&route).await {
                     Ok(stops) if stops.is_empty() => Err(text(lang, Text::NoRouteStops).to_owned()),
@@ -9464,7 +9449,9 @@ fn JourneyScreen(
     on_detail: EventHandler<(api::journey::JourneyOption, String)>,
 ) -> Element {
     let options = use_resource(move || async move {
-        api::journey::plan(origin, destination, cloud_routing()).await
+        let use_cloud = cloud_routing();
+        wait_for_navigation_paint().await;
+        api::journey::plan(origin, destination, use_cloud).await
     });
     let mut selected = use_signal(|| 0usize);
     let mut itinerary_fit_requested = use_signal(|| false);

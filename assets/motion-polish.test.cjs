@@ -70,16 +70,18 @@ test('route map redraws only stops belonging to the current route selection', ()
   assert.match(app, /route_stops_selection\.set\(Some\(route\.clone\(\)\)\);\s*\n\s*route_stops\.set\(Some\(result\)\);/);
   const mapEffect = app.match(/use_effect\(use_reactive!\(\|\(\s*route_for_map,[\s\S]*?route_stops_selection,[\s\S]*?\)\| \{[\s\S]*?if route_stops_selection\(\)\.as_ref\(\) != Some\(&route_for_map\)/);
   assert.ok(mapEffect, 'map effect must subscribe to route_stops and reject stale selections');
-  assert.match(app, /if let Some\(stops\) = bundled_route_stops\(&route\) \{[\s\S]*?route_stops\.set\(Some\(Ok\(stops\)\)\);\s*return;/);
+  assert.match(app, /match bundled_route_stops\(&route\) \{\s*Some\(stops\) => Ok\(stops\),\s*None => match load_route_stops\(&route\)/);
 });
 
-test('Search route loading yields a frame, then precise geometry waits for entrance motion', async () => {
-  const stopLoad = app.match(/let bundled = if returns_to_search \{[\s\S]*?r#"([^]*?)"#,[\s\S]*?\.await;\s*bundled_route_stops\(&route\)/);
-  assert.ok(stopLoad, 'the paint gate must be before the Search stop lookup');
+test('Route and Journey loading yield a frame, then precise Search geometry waits for entrance', async () => {
+  const paintGate = app.match(/async fn wait_for_navigation_paint\(\) \{[\s\S]*?r#"([^]*?)"#,/);
+  assert.ok(paintGate, 'the route and journey paint gate must exist');
+  assert.match(app, /wait_for_navigation_paint\(\)\.await;\s*let result = match bundled_route_stops\(&route\)/);
+  assert.match(app, /wait_for_navigation_paint\(\)\.await;\s*api::journey::plan\(origin, destination, use_cloud\)/);
   const frames = [];
   let fallback;
   let ready = false;
-  const afterFrame = runInNewContext(`(async () => { ${stopLoad[1]} })()`, {
+  const afterFrame = runInNewContext(`(async () => { ${paintGate[1]} })()`, {
     requestAnimationFrame: (callback) => frames.push(callback),
     setTimeout: (callback) => (fallback = callback),
     clearTimeout: () => { fallback = undefined; },
