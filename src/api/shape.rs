@@ -898,20 +898,39 @@ mod tests {
     }
 
     #[test]
-    fn bundled_lrt_507_connects_stations_in_order() {
-        let stations = crate::api::rail_data::light_rail_stops_on_route("507", 2);
-        let bundled = bundled_route("lrt", "507", "2", "").unwrap();
-        assert_eq!(bundled.points.len(), stations.len());
-        assert_eq!(bundled.projected_stops.len(), stations.len());
-        for ((point, &(_, lat, lon)), station) in bundled
-            .points
-            .iter()
-            .zip(&bundled.projected_stops)
-            .zip(stations)
-        {
-            assert_eq!(*point, (lat, lon));
-            assert!(haversine_m(*point, (station.lat, station.lon)) < 150.0);
+    fn bundled_light_rail_connects_catalog_stations_in_order() {
+        use crate::api::rail_data::{light_rail_stops_on_route, LIGHT_RAIL_ROUTES};
+
+        for route in LIGHT_RAIL_ROUTES {
+            for direction in route.directions {
+                let stations = light_rail_stops_on_route(route.route, direction.direction);
+                let bound = direction.direction.to_string();
+                let bundled = bundled_route("lrt", route.route, &bound, "").unwrap();
+                assert_eq!(bundled.points.len(), stations.len());
+                assert!(packed_stops_match(
+                    stations.iter().map(|station| (station.lat, station.lon)),
+                    &bundled.projected_stops,
+                ));
+                for ((point, &(_, lat, lon)), station) in bundled
+                    .points
+                    .iter()
+                    .zip(&bundled.projected_stops)
+                    .zip(stations)
+                {
+                    assert_eq!(*point, (lat, lon));
+                    assert!(haversine_m(*point, (station.lat, station.lon)) < 1.0);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn bundled_n796_outbound_ends_at_the_last_boarding_pin() {
+        let bundled = bundled_route("ctb", "N796", "O", "1").unwrap();
+        let &(distance, lat, lon) = bundled.projected_stops.last().unwrap();
+        assert_eq!(bundled.points.last(), Some(&(lat, lon)));
+        let line_length = cumulative_distances(&bundled.points);
+        assert!((line_length.last().unwrap() - distance).abs() < 100.0);
     }
 
     #[test]

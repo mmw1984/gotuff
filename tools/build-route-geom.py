@@ -9,8 +9,7 @@ Combines:
   3. Build-time road-graph shortest path (assets/datasets/road-graph.bin.gz) —
      fills any remaining rare/special routes offline so the app never ships the
      5.8 MB road graph or runs A* on the UI thread.
-  4. Light Rail routes (data/light_rail_routes_and_stops.csv +
-     data/lrt_stop_coords.csv) connected in stop order.
+  4. Light Rail routes from the app's Rust catalog, connected in stop order.
 
 Every route's ordered stops are pre-projected onto its polyline at build time
 (monotonic distance_along + snapped lat/lon), eliminating runtime O(stops*verts)
@@ -42,12 +41,13 @@ Binary format (HKRG2):
 """
 
 import argparse
-import csv
 import gzip
 import heapq
 import json
 import math
 import struct
+import subprocess
+import tempfile
 import urllib.request
 import zlib
 from collections import defaultdict
@@ -464,27 +464,20 @@ def route_stop_coordinates():
 
 
 def light_rail_stop_coordinates():
-    with open(DATA / "lrt_stop_coords.csv", encoding="utf-8-sig") as f:
-        lrt_coords = {
-            row["code"].strip(): (float(row["lat"]), float(row["lon"]))
-            for row in csv.DictReader(f)
-        }
-    lrt_routes = defaultdict(list)
-    with open(DATA / "light_rail_routes_and_stops.csv", encoding="utf-8-sig") as f:
-        for row in csv.DictReader(f):
-            key = f"LRT|{row['Line Code'].strip()}|{row['Direction'].strip()}|"
-            stop = lrt_coords.get(row["Stop ID"].strip())
-            if stop is not None:
-                lrt_routes[key].append((int(row["Sequence"]), stop))
-    routes = {}
-    for key, items in lrt_routes.items():
-        coords = []
-        for _, stop in sorted(items, key=lambda item: item[0]):
-            if not coords or coords[-1] != stop:
-                coords.append(stop)
-        if len(coords) >= 2:
-            routes[key] = coords
-    return routes
+    with tempfile.TemporaryDirectory() as tmp:
+        exporter = Path(tmp) / "export-light-rail-stops"
+        subprocess.run(
+            ["rustc", "--edition=2021", str(REPO / "tools/export-light-rail-stops.rs"),
+             "-o", str(exporter)],
+            cwd=REPO,
+            check=True,
+        )
+        exported = subprocess.check_output([str(exporter)], text=True)
+    routes = defaultdict(list)
+    for line in exported.splitlines():
+        key, lat, lon = line.split("\t")
+        routes[key].append((float(lat), float(lon)))
+    return dict(routes)
 
 
 def packed_geometry(path):
