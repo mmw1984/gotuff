@@ -38,6 +38,11 @@ test('live animation sleeps without buses, resumes on data, and stops after expi
       addLayer() {}
       addControl() {}
       getSource() { return { setData() {} }; }
+      getCanvas() { return { clientWidth: 1, clientHeight: 1 }; }
+      getContainer() { return { clientWidth: 1, clientHeight: 1 }; }
+      resize() {}
+      redraw() {}
+      triggerRepaint() {}
     },
     AttributionControl: class {},
     Marker,

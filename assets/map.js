@@ -652,10 +652,12 @@
         }
       });
     }
-    // Trigger a single non-destructive repaint after the shell flips without
-    // reallocating the WebGL canvas or toggling opacity.
+    // The Rust clear/redraw commands are separate WebView evals and can land
+    // just after the first shell-flip frame. Repaint non-destructively again
+    // after those evals have had time to commit, without resizing the canvas
+    // or toggling opacity.
     if (loaded) {
-      window.setTimeout(kickRepaint, 40);
+      [40, 250, 900].forEach((delay) => window.setTimeout(kickRepaint, delay));
     }
     wasHome = home;
     wasDetail = detail;
@@ -3119,6 +3121,10 @@
         map.getSource("hk-journey-ride")?.setData(EMPTY);
         map.getSource("hk-journey-walk")?.setData(EMPTY);
         renderWalkLine();
+        // clear() itself runs inside a WebView eval that may be queued after
+        // the shell-flip repaint. Render the emptied sources now instead of
+        // leaving the old route texture visible until an unrelated frame.
+        kickRepaint();
       }
     },
     syncRoutePadding() {
