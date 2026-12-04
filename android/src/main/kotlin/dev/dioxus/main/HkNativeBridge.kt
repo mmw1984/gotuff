@@ -90,7 +90,7 @@ class HkNativeBridge private constructor(
     }
 
     var onMapReady: (() -> Unit)? = null
-    internal var nativeRangeHttpEnabled: Boolean = false
+    @Volatile private var nativeRangeHttpEnabled = false
 
     @JavascriptInterface
     fun mapReady() = onMain { onMapReady?.invoke() }
@@ -637,12 +637,15 @@ class HkNativeBridge private constructor(
             if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
             val bridge = HkNativeBridge(activity, webView)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    val delegate = webView.webViewClient
-                    webView.webViewClient = RangeAssetWebViewClient(activity, delegate)
-                    bridge.nativeRangeHttpEnabled = true
-                } catch (_: Throwable) {
-                    bridge.nativeRangeHttpEnabled = false
+                // Wry installs its client after onWebViewCreate returns.
+                webView.post {
+                    try {
+                        val delegate = webView.webViewClient
+                        webView.webViewClient = RangeAssetWebViewClient(activity, delegate)
+                        bridge.nativeRangeHttpEnabled = true
+                    } catch (_: Throwable) {
+                        bridge.nativeRangeHttpEnabled = false
+                    }
                 }
             }
             bridge.registerThermalListener()

@@ -2431,6 +2431,31 @@
     window.addEventListener("hk-main-css-ready", notify, { once: true });
   }
 
+  function createNativeAssetRange(bridge) {
+    let nativeRangeHttp = bridge?.hasNativeRangeHttp?.() === true;
+    const nativeRangeSync = typeof bridge?.readAssetRange === "function";
+    if (!nativeRangeHttp && !nativeRangeSync) return null;
+    return async (url, offset, length) => {
+      const name = String(url).split("?")[0].split("/").pop();
+      if (nativeRangeHttp) {
+        try {
+          const response = await fetch(
+            `https://hk-local.asset/${encodeURIComponent(name)}?o=${offset}&l=${length}`,
+          );
+          if (response.ok) return await response.arrayBuffer();
+        } catch (_) {
+          nativeRangeHttp = false;
+        }
+      }
+      const b64 = nativeRangeSync && bridge.readAssetRange(name, offset, length);
+      if (!b64) throw new Error(`Asset range failed: ${name}`);
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8.buffer;
+    };
+  }
+
   window.hkMap = {
     async init(elementId, icons) {
       const __mark = (n) => {
@@ -2462,37 +2487,7 @@
         // Prefer async HTTP 206 Partial Content via RangeAssetWebViewClient
         // (runs on WebView's IO thread pool, zero Base64, zero UI-thread stall),
         // with the synchronous JNI bridge retained as a safe fallback.
-        const nativeRangeHttp =
-          window.HkAndroid?.hasNativeRangeHttp?.() === true;
-        const nativeRangeSync = (() => {
-          const bridge = window.HkAndroid;
-          if (typeof bridge?.readAssetRange !== "function") return null;
-          return (url, offset, length) => {
-            const name = String(url).split("?")[0].split("/").pop();
-            const b64 = bridge.readAssetRange(name, offset, length);
-            if (!b64) throw new Error(`Asset range failed: ${name}`);
-            const bin = atob(b64);
-            const u8 = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-            return u8.buffer;
-          };
-        })();
-        const nativeRange =
-          nativeRangeHttp || nativeRangeSync
-            ? async (url, offset, length) => {
-                if (nativeRangeHttp) {
-                  const name = String(url).split("?")[0].split("/").pop();
-                  const response = await fetch(
-                    `https://hk-local.asset/${encodeURIComponent(name)}?o=${offset}&l=${length}`,
-                  );
-                  if (response.ok || response.status === 206) {
-                    return response.arrayBuffer();
-                  }
-                }
-                if (nativeRangeSync) return nativeRangeSync(url, offset, length);
-                throw new Error(`Native range unavailable: ${url}`);
-              }
-            : null;
+        const nativeRange = createNativeAssetRange(window.HkAndroid);
         let fontsPakPromise = null;
         const loadFontsPak = () =>
           (fontsPakPromise ??= Promise.all([

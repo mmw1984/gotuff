@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
 
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const map = readFileSync(`${__dirname}/map.js`, 'utf8');
@@ -109,6 +110,40 @@ test('android builds always target Android 17 API 37', () => {
   assert.match(dioxusConfig, /\[android\]\s*compile_sdk = 37\s*target_sdk = 37/);
   assert.match(androidOverrides, /release\(37\)/);
   assert.match(androidOverrides, /targetSdk = 37/);
+});
+
+test('Android installs the range interceptor after Wry initializes its client', () => {
+  assert.match(bridge, /webView\.post\s*\{\s*try\s*\{\s*val delegate = webView\.webViewClient\s*webView\.webViewClient = RangeAssetWebViewClient\(activity, delegate\)\s*bridge\.nativeRangeHttpEnabled = true/);
+});
+
+test('a rejected Android range fetch falls back to the native byte reader', async () => {
+  const window = { addEventListener() {} };
+  const requests = [];
+  const fetch = async (url) => {
+    requests.push(url);
+    if (requests.length === 1) {
+      return { ok: true, arrayBuffer: async () => Uint8Array.of(1).buffer };
+    }
+    throw new TypeError('Failed to fetch');
+  };
+  runInNewContext(
+    map.replace('window.hkMap = {', 'window.createRange = createNativeAssetRange; window.hkMap = {'),
+    { window, fetch, atob, document: { documentElement: {} }, MutationObserver: class { observe() {} } },
+  );
+  const reads = [];
+  const read = window.createRange({
+    hasNativeRangeHttp: () => true,
+    readAssetRange: (...args) => { reads.push(args); return 'Ag=='; },
+  });
+  assert.deepEqual([...new Uint8Array(await read('/tiles.pmtiles', 7, 1))], [1]);
+  assert.deepEqual(reads, []);
+  assert.deepEqual([...new Uint8Array(await read('/tiles.pmtiles', 8, 1))], [2]);
+  assert.deepEqual([...new Uint8Array(await read('/tiles.pmtiles', 9, 1))], [2]);
+  assert.deepEqual(requests, [
+    'https://hk-local.asset/tiles.pmtiles?o=7&l=1',
+    'https://hk-local.asset/tiles.pmtiles?o=8&l=1',
+  ]);
+  assert.deepEqual(reads, [['tiles.pmtiles', 8, 1], ['tiles.pmtiles', 9, 1]]);
 });
 
 test('startup defers non-home work and nearby ETA fanout is globally capped', () => {
