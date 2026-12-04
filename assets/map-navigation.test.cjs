@@ -37,7 +37,7 @@ function harness(timers = {}) {
       setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
       getZoom: () => 15,
       easeTo: (options) => { camera.calls.push('ease'); camera.easeOptions = options; },
-      fitBounds: (bounds) => { camera.calls.push('fit'); camera.fitPoints = bounds.points; },
+      fitBounds: (bounds, options) => { camera.calls.push('fit'); camera.fitPoints = bounds.points; camera.fitOptions = options; },
     };
     function pointFeature(item)`);
   context.maplibregl = { LngLatBounds: class { points = []; extend(point) { this.points.push(point); } } };
@@ -227,6 +227,28 @@ test('route padding sync eases toward the sheet-covering inset', () => {
   assert.deepEqual(camera.calls, ['ease']);
   assert.equal(camera.easeOptions.padding.bottom, 336);
   assert.equal(camera.easeOptions.duration, 140);
+});
+
+test('compact route bounds fit uses settled padding during an adopted entry', () => {
+  const { window, elements, camera } = harness({
+    getComputedStyle: () => ({ transform: 'matrix(0.94, 0, 0, 0.94, 0, 72)', transformOrigin: '400px 300px' }),
+    DOMMatrixReadOnly: class {
+      constructor(value) {
+        [this.m11, , , this.m22, this.m41, this.m42] = value.slice(7, -1).split(', ').map(Number);
+      }
+    },
+  });
+  const container = {
+    style: {},
+    getBoundingClientRect: () => ({ top: 90, left: 24 }),
+  };
+  elements[viewSelector] = container;
+  elements['.route-sheet'] = {
+    closest: () => container,
+    getBoundingClientRect: () => ({ top: 466, bottom: 748, left: 24, right: 776, height: 282, width: 752 }),
+  };
+  window.hkMap.fit([[114.17, 22.3], [114.18, 22.31]]);
+  assert.equal(camera.fitOptions.padding.bottom, 236);
 });
 
 test('sheet padding follows a focused stop without reclaiming a rider pan', () => {

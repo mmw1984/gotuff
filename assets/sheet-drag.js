@@ -511,8 +511,8 @@
         const dx = rect.left + rect.width / 2 - (shell.left + shell.right) / 2;
         const dy = rect.top + rect.height / 2 - (shell.top + (shell.bottom - shell.top) * 0.57);
         const keyframes = [
-            { translate: `${dx}px ${dy}px`, scale: 0.94, opacity: 0.72 },
-            { translate: "0px 0px", scale: 1, opacity: 1 },
+            { transform: `translate(${dx}px, ${dy}px) scale(0.94)`, opacity: 0.72 },
+            { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
         ];
         const timing = { duration: 260, easing: "cubic-bezier(0.3, 0.8, 0.3, 1)", fill: "both" };
         row.setAttribute("data-route-opening", "");

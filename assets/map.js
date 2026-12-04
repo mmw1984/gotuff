@@ -2083,10 +2083,22 @@
     if (!sheet || !rect) return rect;
     const container = sheet.closest?.(".route-detail, .journey-screen");
     if (!container || container.style.transform) return rect;
-    const transform = getComputedStyle(container).transform;
+    const style = getComputedStyle(container);
+    const transform = style.transform;
     if (!transform || transform === "none") return rect;
     try {
       const matrix = new DOMMatrixReadOnly(transform);
+      if (matrix.m11 !== 1 || matrix.m22 !== 1) {
+        const box = container.getBoundingClientRect();
+        const [originX, originY] = style.transformOrigin.split(" ").map(parseFloat);
+        const left = box.left - matrix.m41 - originX * (1 - matrix.m11) +
+          (rect.left - box.left) / matrix.m11;
+        const top = box.top - matrix.m42 - originY * (1 - matrix.m22) +
+          (rect.top - box.top) / matrix.m22;
+        const width = rect.width / matrix.m11;
+        const height = rect.height / matrix.m22;
+        return { top, bottom: top + height, left, right: left + width, height, width };
+      }
       return {
         top: rect.top - matrix.m42,
         bottom: rect.bottom - matrix.m42,
