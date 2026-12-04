@@ -614,11 +614,14 @@
 
   let wasHome = false;
   let wasDetail = false;
-  new MutationObserver(() => {
+  let shellObserverFrame = null;
+  const syncShellState = () => {
+    shellObserverFrame = null;
     const home = !!document.querySelector(".home-page .home-overlay");
     const detail =
       !!document.querySelector(".route-detail") ||
       !!document.querySelector(".journey-screen");
+    if (home === wasHome && detail === wasDetail) return;
     if (!home && wasHome && loaded && !detail) resetCameraPadding();
     if (home && !wasHome && loaded) {
       requestAnimationFrame(() => {
@@ -634,11 +637,16 @@
     // WebView compositor can keep stale texture tiles across page
     // transitions (white/blue blank strip) — kick a repaint when the
     // home/detail shell flips and again after layout settles.
-    if ((home !== wasHome || detail !== wasDetail) && loaded) {
-      [40, 250, 900].forEach((delay) => window.setTimeout(kickRepaint, delay));
+    if (loaded) {
+      [40, 250].forEach((delay) => window.setTimeout(kickRepaint, delay));
     }
     wasHome = home;
     wasDetail = detail;
+  };
+  new MutationObserver(() => {
+    if (shellObserverFrame === null) {
+      shellObserverFrame = requestAnimationFrame(syncShellState);
+    }
   }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 
   function pointFeature(item) {
@@ -767,24 +775,32 @@
   }
 
   function snappedStops(sourceStops, lines) {
-    return lines.length && sourceStops.features.length
-      ? {
-          type: "FeatureCollection",
-          features: sourceStops.features.map((feature) => {
-            const snapped = snapCoordToLines(
-              feature.geometry.coordinates,
-              lines,
-            );
-            return snapped
-              ? {
-                  type: "Feature",
-                  geometry: { type: "Point", coordinates: snapped },
-                  properties: feature.properties,
-                }
-              : feature;
-          }),
-        }
-      : sourceStops;
+    if (!lines.length || !sourceStops.features.length) return sourceStops;
+    // Stops decoded from route-geom.bin already carry pre-projected coordinates
+    // and distanceAlong; skip redundant O(stops * vertices) JS snapping.
+    if (
+      sourceStops.features.every((feature) =>
+        Number.isFinite(feature?.properties?.distanceAlong),
+      )
+    ) {
+      return sourceStops;
+    }
+    return {
+      type: "FeatureCollection",
+      features: sourceStops.features.map((feature) => {
+        const snapped = snapCoordToLines(
+          feature.geometry.coordinates,
+          lines,
+        );
+        return snapped
+          ? {
+              type: "Feature",
+              geometry: { type: "Point", coordinates: snapped },
+              properties: feature.properties,
+            }
+          : feature;
+      }),
+    };
   }
 
   function applyStops() {
@@ -1541,11 +1557,26 @@
     map.addSource("hk-stops", { type: "geojson", data: stops });
     map.addSource("hk-stops-past", { type: "geojson", data: EMPTY });
     map.addSource("hk-stops-future", { type: "geojson", data: EMPTY });
-    map.addSource("hk-route", { type: "geojson", data: route });
-    map.addSource("hk-home-track", { type: "geojson", data: homeTrack });
+    map.addSource("hk-route", {
+      type: "geojson",
+      data: route,
+      buffer: 256,
+      tolerance: 0.25,
+    });
+    map.addSource("hk-home-track", {
+      type: "geojson",
+      data: homeTrack,
+      buffer: 256,
+      tolerance: 0.25,
+    });
     map.addSource("hk-home-stops", { type: "geojson", data: homeStops });
     map.addSource("hk-walk", { type: "geojson", data: walkFeatures() });
-    map.addSource("hk-journey-ride", { type: "geojson", data: journeyRide });
+    map.addSource("hk-journey-ride", {
+      type: "geojson",
+      data: journeyRide,
+      buffer: 256,
+      tolerance: 0.25,
+    });
     map.addSource("hk-journey-walk", { type: "geojson", data: journeyWalk });
     // Registered here rather than on demand: setData on a missing source
     // throws, and navigation can start before the style reports loaded.
@@ -2427,10 +2458,13 @@
         const protocol = new pmtiles.Protocol();
         maplibregl.addProtocol("pmtiles", protocol.tile);
         const localAssets = markerIcons.localAssets || {};
-        // Native byte-range reads from the (uncompressed) APK asset — a
-        // getBytes call pulls only the ~50KB it needs instead of the whole
-        // archive having to land in the JS heap first.
-        const nativeRange = (() => {
+        // Native byte-range reads from the (uncompressed) APK asset:
+        // Prefer async HTTP 206 Partial Content via RangeAssetWebViewClient
+        // (runs on WebView's IO thread pool, zero Base64, zero UI-thread stall),
+        // with the synchronous JNI bridge retained as a safe fallback.
+        const nativeRangeHttp =
+          window.HkAndroid?.hasNativeRangeHttp?.() === true;
+        const nativeRangeSync = (() => {
           const bridge = window.HkAndroid;
           if (typeof bridge?.readAssetRange !== "function") return null;
           return (url, offset, length) => {
@@ -2440,9 +2474,25 @@
             const bin = atob(b64);
             const u8 = new Uint8Array(bin.length);
             for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-            return u8;
+            return u8.buffer;
           };
         })();
+        const nativeRange =
+          nativeRangeHttp || nativeRangeSync
+            ? async (url, offset, length) => {
+                if (nativeRangeHttp) {
+                  const name = String(url).split("?")[0].split("/").pop();
+                  const response = await fetch(
+                    `https://hk-local.asset/${encodeURIComponent(name)}?o=${offset}&l=${length}`,
+                  );
+                  if (response.ok || response.status === 206) {
+                    return response.arrayBuffer();
+                  }
+                }
+                if (nativeRangeSync) return nativeRangeSync(url, offset, length);
+                throw new Error(`Native range unavailable: ${url}`);
+              }
+            : null;
         let fontsPakPromise = null;
         const loadFontsPak = () =>
           (fontsPakPromise ??= Promise.all([
@@ -2476,7 +2526,7 @@
             if (!span) return { data: new ArrayBuffer(0) };
             if (nativeRange) {
               return {
-                data: nativeRange(markerIcons.fontsPak, span[0], span[1]).buffer,
+                data: await nativeRange(markerIcons.fontsPak, span[0], span[1]),
               };
             }
             return { data: pak.slice(span[0], span[0] + span[1]) };
@@ -2542,11 +2592,13 @@
               return { data };
             };
             if (nativeRange) {
-              try {
-                return Promise.resolve(
-                  stat(nativeRange(markerIcons.pmtilesUrl, offset, length).buffer),
+              return nativeRange(markerIcons.pmtilesUrl, offset, length)
+                .then(stat)
+                .catch(() =>
+                  tileBytes().then((bytes) =>
+                    stat(bytes.slice(offset, offset + length)),
+                  ),
                 );
-              } catch (_) {}
             }
             return tileBytes().then((bytes) =>
               stat(bytes.slice(offset, offset + length)),
@@ -2699,8 +2751,8 @@
         });
         map.on("load", () => {
           loaded = true;
-          renderMtrOverlay();
           addLayers();
+          renderMtrOverlay();
           renderPinMarkers();
           renderSelectedMarker();
           renderUserMarker();
@@ -3381,7 +3433,14 @@
     if (mtrRoutes) {
       const source = map.getSource("mtr-routes");
       if (source) source.setData(mtrRoutes);
-      else map.addSource("mtr-routes", { type: "geojson", data: mtrRoutes });
+      else
+        map.addSource("mtr-routes", {
+          type: "geojson",
+          data: mtrRoutes,
+          buffer: 256,
+          tolerance: 0.25,
+          maxzoom: 15,
+        });
     }
     if (mtrOverlay?.stations) {
       const stations = snappedMtrCollection(

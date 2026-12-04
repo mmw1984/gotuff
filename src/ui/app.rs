@@ -5249,7 +5249,6 @@ fn scheduled_segment_secs(
     count: usize,
 ) -> Vec<Option<u32>> {
     api::shape::bundled_segment_secs(operator, route, bound, service_type)
-        .map(<[Option<u32>]>::to_vec)
         .unwrap_or_else(|| vec![None; count.saturating_sub(1)])
 }
 
@@ -5722,50 +5721,35 @@ fn RouteDetail(
                         .join::<bool>()
                         .await;
                     }
-                    let bundled_shape = match &route {
+                    let bundled_route = match &route {
                         RouteSelection::Bus(bus) => {
                             let operator = match bus.company {
                                 BusCompany::Kmb => "kmb",
                                 BusCompany::Ctb => "ctb",
                             };
-                            api::shape::bundled_shape(
+                            api::shape::bundled_route(
                                 operator,
                                 &bus.route,
                                 bus_direction_code(&bus.direction),
                                 &bus.service_type,
                             )
                         }
-                        RouteSelection::Gmb { choice, .. } => api::shape::bundled_shape(
+                        RouteSelection::Gmb { choice, .. } => api::shape::bundled_route(
                             "gmb",
                             &choice.route_id,
                             &choice.route_seq,
                             "",
                         ),
+                        RouteSelection::Rail {
+                            code,
+                            light_rail: true,
+                            direction,
+                        } => {
+                            let bound = direction.to_string();
+                            api::shape::bundled_route("lrt", code, &bound, "")
+                        }
                         RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
                     };
-                    // The road estimate is a fallback for routes missing
-                    // bundled geometry. Running it unconditionally blocks the
-                    // single-threaded web runtime for hundreds of milliseconds
-                    // (long routes can take seconds) even though the bundled
-                    // shape is already available immediately.
-                    let mut drew_estimate = false;
-                    if bundled_shape.is_none()
-                        && matches!(route, RouteSelection::Bus(_) | RouteSelection::Gmb { .. })
-                    {
-                        let stop_ll = map_stops
-                            .iter()
-                            .map(|stop| (stop.lat, stop.lon))
-                            .collect::<Vec<_>>();
-                        if let Some(estimate) = api::roadnet::estimate_path(&stop_ll) {
-                            // Road-following geometry is good enough for
-                            // live-marker interpolation — only a straight
-                            // chord should suppress them, so this goes up
-                            // as a real line, not the provisional flag.
-                            map::set_route(&estimate, &colour, false);
-                            map::fit_route_wide(&estimate);
-                            drew_estimate = true;
-                        }
-                    }
                     // Rail and trams interpolate markers on their own
                     // geometry: rail rides one track polyline per travel
                     // leg (branch stops carry a `#leg` id suffix), trams
@@ -5852,57 +5836,45 @@ fn RouteDetail(
                         }
                         _ => {}
                     }
-                    let shape = match &route {
-                        RouteSelection::Bus(bus) => {
-                            let operator = match bus.company {
-                                BusCompany::Kmb => "kmb",
-                                BusCompany::Ctb => "ctb",
-                            };
-                            let bound = bus_direction_code(&bus.direction);
-                            // The community GTFS shape is the geometry the
-                            // tracker interpolates `progress` on — prefer it
-                            // so a reported fraction lands at the same bend;
-                            // the TD fetch only fills its gaps.
-                            match bundled_shape {
-                                Some(shape) => Some(shape),
-                                None => {
+                    let (shape, preprojected) = match bundled_route {
+                        Some(data) if data.points.len() >= 2 => {
+                            (Some(data.points), Some(data.projected_stops))
+                        }
+                        _ => {
+                            let fetched = match &route {
+                                RouteSelection::Bus(bus) => {
+                                    let operator = match bus.company {
+                                        BusCompany::Kmb => "kmb",
+                                        BusCompany::Ctb => "ctb",
+                                    };
+                                    let bound = bus_direction_code(&bus.direction);
                                     api::shape::route_shape(operator, &bus.route, bound, first_stop)
                                         .await
                                         .ok()
                                         .filter(|shape| shape.len() >= 2)
                                 }
-                            }
-                        }
-                        RouteSelection::Gmb { choice, .. } => {
-                            let stop_id = |index: usize| {
-                                map_stops.get(index).and_then(|stop| stop.id.parse().ok())
+                                RouteSelection::Gmb { choice, .. } => {
+                                    let stop_id = |index: usize| {
+                                        map_stops.get(index).and_then(|stop| stop.id.parse().ok())
+                                    };
+                                    api::shape::gmb_route_shape(
+                                        &choice.route_code,
+                                        &choice.route_seq,
+                                        first_stop,
+                                        stop_id(0),
+                                        stop_id(map_stops.len().saturating_sub(1)),
+                                    )
+                                    .await
+                                    .ok()
+                                    .filter(|shape| shape.len() >= 2)
+                                }
+                                RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
                             };
-                            match bundled_shape {
-                                Some(shape) => Some(shape),
-                                None => api::shape::gmb_route_shape(
-                                    &choice.route_code,
-                                    &choice.route_seq,
-                                    first_stop,
-                                    stop_id(0),
-                                    stop_id(map_stops.len().saturating_sub(1)),
-                                )
-                                .await
-                                .ok()
-                                .filter(|shape| shape.len() >= 2),
-                            }
+                            (fetched, None)
                         }
-                        // Metro rail and trams return before this match;
-                        // light rail has no track geometry in the bundle, so
-                        // it falls back to the provisional chord below.
-                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
                     };
                     let Some(shape) = shape else {
-                        // Real geometry unavailable — keep the road estimate
-                        // if one is up; only draw the stop-to-stop chord when
-                        // there is nothing better on screen.
-                        if !drew_estimate {
-                            map::set_route(&fallback, &colour, true);
-                        }
+                        map::set_route(&fallback, &colour, true);
                         return;
                     };
                     let coordinates = shape
@@ -5910,23 +5882,35 @@ fn RouteDetail(
                         .map(|(lat, lon)| [*lon, *lat])
                         .collect::<Vec<_>>();
                     let mut map_stops = map_stops;
-                    let distances = api::shape::cumulative_distances(&shape);
-                    let stop_coordinates = map_stops
-                        .iter()
-                        .map(|stop| (stop.lat, stop.lon))
-                        .collect::<Vec<_>>();
-                    for (stop, distance) in
-                        map_stops
-                            .iter_mut()
-                            .zip(api::shape::project_stops_onto_shape(
-                                &shape,
-                                &distances,
-                                &stop_coordinates,
-                            ))
+                    if let Some(projected) =
+                        preprojected.filter(|stops| stops.len() == map_stops.len())
                     {
-                        stop.distance_along = Some(distance);
-                        (stop.lat, stop.lon) =
-                            api::shape::point_at_distance(&shape, &distances, distance);
+                        for (stop, (distance, lat, lon)) in
+                            map_stops.iter_mut().zip(projected.into_iter())
+                        {
+                            stop.distance_along = Some(distance);
+                            stop.lat = lat;
+                            stop.lon = lon;
+                        }
+                    } else {
+                        let distances = api::shape::cumulative_distances(&shape);
+                        let stop_coordinates = map_stops
+                            .iter()
+                            .map(|stop| (stop.lat, stop.lon))
+                            .collect::<Vec<_>>();
+                        for (stop, distance) in
+                            map_stops
+                                .iter_mut()
+                                .zip(api::shape::project_stops_onto_shape(
+                                    &shape,
+                                    &distances,
+                                    &stop_coordinates,
+                                ))
+                        {
+                            stop.distance_along = Some(distance);
+                            (stop.lat, stop.lon) =
+                                api::shape::point_at_distance(&shape, &distances, distance);
+                        }
                     }
                     map::set_route_stops_fit(&coordinates, &colour, &map_stops, focus);
                     projected_map_stops.set(map_stops);

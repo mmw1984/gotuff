@@ -93,7 +93,7 @@ test('Route and Journey loading yield a frame, then precise Search geometry wait
   await afterFrame;
   assert.equal(fallback, undefined);
 
-  const geometry = app.match(/if returns_to_search && !is_tram \{\s*map::set_route\(&fallback, &colour, true\);\s*\}\s*let task = spawn\(async move \{\s*if returns_to_search \{[\s\S]*?r#"([^]*?)"#,[\s\S]*?let bundled_shape/);
+  const geometry = app.match(/if returns_to_search && !is_tram \{\s*map::set_route\(&fallback, &colour, true\);\s*\}\s*let task = spawn\(async move \{\s*if returns_to_search \{[\s\S]*?r#"([^]*?)"#,[\s\S]*?let bundled_route/);
   assert.ok(geometry, 'only the refined geometry waits; the provisional line can render');
   const runGeometryGate = (animations) => runInNewContext(`(async () => { ${geometry[1]} })()`, {
     document: { querySelector: () => ({ getAnimations: () => animations }) },

@@ -14,8 +14,6 @@ pub mod kmb;
 pub mod lrt;
 pub mod mtr;
 pub mod nearby;
-// Local road graph used to estimate road-following provisional route lines.
-pub mod roadnet;
 // Timetable-driven nearby-route filtering and static ETAs.
 pub mod schedule;
 // Static rail dataset for upcoming map and nearby features.

@@ -132,11 +132,14 @@ test('web runtime avoids invalid font and map paint resources', () => {
   assert.match(map, /id: "hk-nav-accuracy-outline"[\s\S]*"line-opacity": 0\.3/);
 });
 
-test('bundled route shapes resolve before the expensive road estimate fallback', () => {
-  const bundled = app.indexOf('let bundled_shape = match &route');
-  const estimate = app.indexOf('api::roadnet::estimate_path(&stop_ll)');
-  assert.ok(bundled >= 0 && estimate > bundled);
-  assert.match(app, /if bundled_shape\.is_none\(\)\s*&& matches!\(route, RouteSelection::Bus\(_\) \| RouteSelection::Gmb \{ \.\. \}\)/);
+test('bundled route shapes use O(1) route-geom.bin with pre-projected stops and no runtime roadnet', () => {
+  const shape = readFileSync(`${__dirname}/../src/api/shape.rs`, 'utf8');
+  assert.match(shape, /include_bytes!\("\.\.\/\.\.\/data\/route-geom\.bin"\)/);
+  assert.match(app, /let bundled_route = match &route/);
+  assert.doesNotMatch(app, /api::roadnet::estimate_path/);
+  assert.match(map, /Number\.isFinite\(feature\?\.properties\?\.distanceAlong\)/);
+  assert.match(bridge, /class RangeAssetWebViewClient/);
+  assert.match(bridge, /fun hasNativeRangeHttp\(\): Boolean/);
 });
 
 test('road geometry replaces route stops and camera fit in one bridge commit', () => {
@@ -146,7 +149,6 @@ test('road geometry replaces route stops and camera fit in one bridge commit', (
   assert.doesNotMatch(app, /document\.documentElement\.dataset\.morphDone = "";\s*const m = window\.__hkMorphStack/);
   assert.match(app, /map::set_route_stops_fit\(&coordinates, &colour, &map_stops, focus\);/);
   assert.doesNotMatch(app, /map::set_route\(&coordinates, &colour, false\);\s*map::fit_route_wide\(&coordinates\);/);
-  assert.match(app, /map::set_route\(&estimate, &colour, false\);\s*map::fit_route_wide\(&estimate\);/);
 });
 
 test('android key back is owned by the app back handler instead of wry history navigation', () => {
