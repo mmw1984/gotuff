@@ -59,6 +59,7 @@ DATA = REPO / "data"
 EARTH_RADIUS_M = 6_371_008.8
 STOP_MATCH_TOLERANCE_M = 30.0
 MAX_STOP_PROJECTION_M = 100.0
+MAX_STOP_DISTANCE_ERROR_M = 2.0
 QUANT = 1e5
 
 CSDI_BUS_URL = "https://portal.csdi.gov.hk/server/rest/services/common/td_rcd_1638844988873_41214/MapServer/0/query"
@@ -280,6 +281,7 @@ def has_merged_pins(stops, pins):
 def checked_geometry(pts, stops):
     if len(pts) < 2 or len(stops) < 2:
         return None
+    pts = [quantized_point(pt) for pt in pts]
     dists = cumulative_distances(pts)
     projected = project_stops_onto_shape(pts, dists, stops)
     pins = [quantized_point(snap) for _, snap in projected]
@@ -287,11 +289,18 @@ def checked_geometry(pts, stops):
         return None
     if has_merged_pins(stops, pins):
         return None
-    last_distance, last_pin = projected[-1]
+    last_distance, _ = projected[-1]
     if last_distance <= 0:
         return None
     trimmed = [pt for pt, dist in zip(pts, dists) if dist < last_distance]
-    trimmed.append(last_pin)
+    segment_start = dists[len(trimmed) - 1]
+    final_span = haversine_m(trimmed[-1], pins[-1])
+    trimmed.append(pins[-1])
+    projected = [
+        (segment_start + final_span * ((dist - segment_start) / (last_distance - segment_start))
+         if dist > segment_start else dist, pin)
+        for (dist, _), pin in zip(projected, pins)
+    ]
     return trimmed, projected
 
 
@@ -306,6 +315,7 @@ def best_candidate(candidates, stops):
 
 
 def stop_to_stop(stops):
+    stops = [quantized_point(stop) for stop in stops]
     return stops, list(zip(cumulative_distances(stops), stops))
 
 
@@ -516,6 +526,7 @@ def packed_geometry(path):
             lon += sint()
             points.append((lat / QUANT, lon / QUANT))
         stops = []
+        stop_distances = []
         lat = lon = 0
         distance_dm = 0
         for _ in range(uint()):
@@ -523,15 +534,17 @@ def packed_geometry(path):
             lat += sint()
             lon += sint()
             stops.append((lat / QUANT, lon / QUANT))
-        yield key, (flags >> 1) & 7, points, stops, distance_dm / 10
+            stop_distances.append(distance_dm / 10)
+        yield key, (flags >> 1) & 7, points, stops, stop_distances
 
 
 def validate_pack(path, stops_by_key):
     ranked = []
     count = total_stops = missing = mismatched = violations = 0
-    tails = 0
+    tails = distance_mismatches = 0
+    worst_distance_error = 0.0
     fallbacks = invalid_fallbacks = merged = 0
-    for key, source, points, snapped, terminal_distance in packed_geometry(path):
+    for key, source, points, snapped, stop_distances in packed_geometry(path):
         count += 1
         stops = stops_by_key.get(key)
         if not stops and not snapped:
@@ -552,18 +565,24 @@ def validate_pack(path, stops_by_key):
             invalid_fallbacks += points != snapped
         elif not key.startswith("LRT|") and points == snapped:
             invalid_fallbacks += 1
-        # The final vertex must be the last pin. Allow for rounding of
-        # individual vertices when comparing the decoded cumulative distance.
+        distances = cumulative_distances(points)
         if (not points or points[-1] != snapped[-1]
-                or cumulative_distances(points)[-1] - terminal_distance > 1.6 * len(points)):
+                or abs(distances[-1] - stop_distances[-1]) > 0.051):
             tails += 1
+        if points:
+            error = max(haversine_m(pin, point_at_distance(points, distances, dist))
+                        for pin, dist in zip(snapped, stop_distances))
+            worst_distance_error = max(worst_distance_error, error)
+            distance_mismatches += error > MAX_STOP_DISTANCE_ERROR_M
     print(f"{path}: {count} routes, {total_stops} stops checked, {missing} routes without stops, "
           f"{mismatched} count mismatches, {violations} routes over {MAX_STOP_PROJECTION_M:g} m, "
           f"{tails} terminal geometry mismatches, {fallbacks} bus fallbacks, "
-          f"{invalid_fallbacks} fallback flag mismatches, {merged} routes with merged pins")
+          f"{invalid_fallbacks} fallback flag mismatches, {merged} routes with merged pins, "
+          f"{distance_mismatches} routes with stop distance errors "
+          f"over {MAX_STOP_DISTANCE_ERROR_M:g} m (worst {worst_distance_error:.2f} m)")
     for offset, key, ordinal in sorted(ranked, reverse=True)[:10]:
         print(f"  {offset:8.2f} m  {key}  stop {ordinal}")
-    return not (mismatched or violations or tails or invalid_fallbacks or merged)
+    return not (mismatched or violations or tails or invalid_fallbacks or merged or distance_mismatches)
 
 
 def main():

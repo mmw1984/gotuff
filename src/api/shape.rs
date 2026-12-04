@@ -934,6 +934,21 @@ mod tests {
     }
 
     #[test]
+    fn bundled_106p_inbound_distances_land_on_boarding_pins() {
+        let bundled = bundled_route("ctb", "106P", "I", "1").unwrap();
+        assert!(!bundled.stop_to_stop_fallback);
+        let distances = cumulative_distances(&bundled.points);
+        for (along, lat, lon) in bundled.projected_stops {
+            let on_line = point_at_distance(&bundled.points, &distances, along);
+            let error = haversine_m(on_line, (lat, lon));
+            assert!(
+                error <= 2.0,
+                "boarding pin is {error:.2} m off its distance"
+            );
+        }
+    }
+
+    #[test]
     fn packed_stops_reject_distant_pins_and_keep_matching_pins() {
         let stops = [(22.300, 114.170), (22.301, 114.170)];
         let mut projected = [(0.0, 22.300, 114.170), (120.0, 22.301, 114.170)];
