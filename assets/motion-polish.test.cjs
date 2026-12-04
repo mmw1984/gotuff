@@ -97,6 +97,7 @@ test('Route and Journey loading yield a frame, then precise Search geometry wait
   assert.ok(geometry, 'only the refined geometry waits; the provisional line can render');
   const runGeometryGate = (animations) => runInNewContext(`(async () => { ${geometry[1]} })()`, {
     document: { querySelector: () => ({ getAnimations: () => animations }) },
+    setTimeout: () => 0,
   });
   assert.equal(await runGeometryGate([]), true);
   let finish;
@@ -108,18 +109,26 @@ test('Route and Journey loading yield a frame, then precise Search geometry wait
   finish();
   await afterEntrance;
   assert.equal(refined, true);
+  assert.match(geometry[1], /setTimeout\(resolve, 700\)/);
 });
 
 test('route back into Search keeps opaque backing and moves only transform and opacity', () => {
   assert.match(css, /body\.nav-exiting-search \.search-screen\.search-under \{\s*visibility: visible !important;/);
   assert.doesNotMatch(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under/);
   assert.match(app, /const routeSearchReturn = window\.__hkPrepareRouteSearchReturn\?\.\(el\);\s*el.setAttribute\("\{attr\}"/);
-  assert.match(app, /if \(routeSearchReturn && el.getAnimations\) \{\{\s*const exit = el.getAnimations\(\).find\(\(animation\) => animation.transitionProperty === "transform"\);\s*dioxus.send\(\{\{ id: "", kind: exit \? "wait" : "now" \}\}\);/);
-  assert.match(app, /await Promise.race\(\[exit.finished.catch/);
+  assert.match(app, /if \(routeSearchReturn\) \{\{[\s\S]*parseFloat\(shellStyle.getPropertyValue\("--route-search-duration"\)\)[\s\S]*kind: waitMs > 20 \? "wait" : "now"/);
+  assert.match(app, /if \(exit\) await Promise.race\(\[exit.finished.catch/);
+  assert.match(app, /else await timeout;/);
   assert.match(css, /\.route-search-return > \.search-screen\.search-under \{\s*background: #fff;\s*visibility: visible;/);
   assert.match(css, /opacity: var\(--route-search-progress\);\s*transform: scale\(calc\(0\.97 \+ 0\.03 \* var\(--route-search-progress\)\)\)/);
   assert.match(css, /opacity: calc\(1 - var\(--route-search-progress\)\);\s*transform: translateY\(calc\(var\(--route-sheet-compact\) \* 0\.55 \* var\(--route-search-progress\)\)\)/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.app-shell\.route-search-return \{\s*--route-search-duration: 0ms;/);
+  const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+  assert.match(map, /panel\.style\.setProperty\("transition", `transform \$\{duration\} \$\{ease\}, opacity \$\{duration\} \$\{ease\}`, "important"\)/);
+  assert.match(map, /panel\.style\.setProperty\("opacity", "0", "important"\)/);
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /entry\.timeout = setTimeout\(/);
+  assert.match(sheet, /clearTimeout\(entry\.timeout\)/);
 });
 
 test('home route exits reveal the retained Home before starting the slide', () => {

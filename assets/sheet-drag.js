@@ -527,6 +527,7 @@
     const settleRouteEntry = (entry) => {
         if (routeEntry !== entry) return;
         routeEntry = null;
+        clearTimeout(entry.timeout);
         const state = document.documentElement.dataset;
         if (state.morphOriginKey === entry.key) {
             state.morphDone = "route";
@@ -557,6 +558,14 @@
         animation.id = "route-entry-adopted";
         animation.currentTime = elapsed;
         const entry = (routeEntry = { animation, key, route });
+        // WebView compositor jank can leave a WAAPI finished promise unsettled
+        // even after the visual entrance has landed. Never keep morph-active
+        // latched on that promise: while latched, Search stays painted under
+        // Route and the transparent map area reads as a blank white pane.
+        entry.timeout = setTimeout(
+            () => settleRouteEntry(entry),
+            Math.max(120, preview.timing.duration - elapsed + 160),
+        );
         animation.finished.then(() => settleRouteEntry(entry), () => settleRouteEntry(entry));
         stopRoutePreview();
     };

@@ -3417,14 +3417,20 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         if (window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect)) frameDrivenNode = morphEl;
     }}
     document.body.classList.add("{reveal}");
-    if (routeSearchReturn && el.getAnimations) {{
-        const exit = el.getAnimations().find((animation) => animation.transitionProperty === "transform");
-        dioxus.send({{ id: "", kind: exit ? "wait" : "now" }});
-        if (exit) {{
+    if (routeSearchReturn) {{
+        const shellStyle = el.parentElement ? getComputedStyle(el.parentElement) : null;
+        const durationMs = shellStyle
+            ? parseFloat(shellStyle.getPropertyValue("--route-search-duration")) || 0
+            : 0;
+        const waitMs = Math.min(620, durationMs + 80);
+        const exit = el.getAnimations?.().find((animation) => animation.transitionProperty === "transform");
+        dioxus.send({{ id: "", kind: waitMs > 20 ? "wait" : "now" }});
+        if (waitMs > 20) {{
             let fallback;
             try {{
-                await Promise.race([exit.finished.catch(() => {{}}),
-                    new Promise((resolve) => {{ fallback = setTimeout(resolve, 620); }})]);
+                const timeout = new Promise((resolve) => {{ fallback = setTimeout(resolve, waitMs); }});
+                if (exit) await Promise.race([exit.finished.catch(() => {{}}), timeout]);
+                else await timeout;
             }} finally {{
                 clearTimeout(fallback);
             }}
@@ -5715,7 +5721,10 @@ fn RouteDetail(
                                     animation.id === "route-entry-adopted" ||
                                     ["morph-open", "screen-push-in", "route-column-in"].includes(animation.animationName)
                                 );
-                                if (entrance) await entrance.finished.catch(() => {});
+                                if (entrance) await Promise.race([
+                                    entrance.finished.catch(() => {}),
+                                    new Promise((resolve) => setTimeout(resolve, 700)),
+                                ]);
                                 return true;"#,
                         )
                         .join::<bool>()

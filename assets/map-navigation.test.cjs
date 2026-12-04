@@ -30,11 +30,11 @@ function harness(timers = {}) {
     window.setMapLoaded = (ready) => { loaded = ready; if (ready) applyPendingFit(); };
     loaded = true;
     map = {
-      getCanvas: () => ({ style: {} }),
+      getCanvas: () => ({ style: {}, clientWidth: 800, clientHeight: 600 }),
       resize: () => camera.calls.push('resize'),
       redraw: () => camera.calls.push('redraw'),
       triggerRepaint: () => camera.calls.push('repaint'),
-      getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }) }),
+      getContainer: () => ({ clientWidth: 800, clientHeight: 600, getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }) }),
       stop: () => camera.calls.push('stop'),
       setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
       getZoom: () => 15,
@@ -77,14 +77,14 @@ test('a slow Route exit does not recenter after restoring the Home camera', () =
   delete elements['.route-detail'];
   elements[home] = {};
   window.syncShellState();
-  assert.deepEqual(camera.calls, ['ease']);
+  assert.deepEqual(camera.calls, ['ease', 'redraw', 'repaint']);
   assert.deepEqual(camera.easeOptions.center, [114.2, 22.3]);
 });
 
 test('after a resize on Route, restored Home padding is measured at the shell handoff', () => {
   const { window, elements, camera } = harness({ requestAnimationFrame: (fn) => fn() });
   const delayed = [];
-  window.setTimeout = (fn, ms) => { if (ms !== 40) delayed.push(fn); };
+  window.setTimeout = (fn, ms) => { if (ms === 80) delayed.push(fn); };
   const home = '.home-page .home-overlay';
   window.innerHeight = 600;
   elements[home] = {};
@@ -109,7 +109,7 @@ test('after a resize on Route, restored Home padding is measured at the shell ha
 test('Home padding waits for the camera restore when a resized Route exits early', () => {
   const { window, elements, camera } = harness({ requestAnimationFrame: (fn) => fn() });
   const delayed = [];
-  window.setTimeout = (fn, ms) => { if (ms !== 40) delayed.push(fn); };
+  window.setTimeout = (fn, ms) => { if (ms === 80) delayed.push(fn); };
   const home = '.home-page .home-overlay';
   camera.center = [114.2, 22.3];
   window.innerHeight = 600;
@@ -153,7 +153,7 @@ test('forced map repaint yields to an active Search-to-Route entrance', async ()
   entrance.playState = 'finished';
   finish();
   await entrance.finished;
-  assert.deepEqual(camera.calls, ['resize', 'redraw', 'repaint']);
+  assert.deepEqual(camera.calls, ['redraw', 'repaint']);
 });
 
 test('Home padding measures only overlays intersecting the map', () => {
@@ -514,7 +514,7 @@ test('compact Route to Search shares scrub, commit and cancel progress', () => {
     },
     hasAttribute: (name) => name === 'data-return-to-search',
     classList: { contains: (name) => name === 'route-detail', remove() {} },
-    style: {},
+    style: { setProperty() {}, removeProperty() {} },
     isConnected: true,
   };
   elements['.route-detail'] = route;

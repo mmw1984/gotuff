@@ -344,6 +344,17 @@
     }
     void panel.offsetWidth;
     shell.classList.remove("route-search-scrubbing");
+    // Drive the commit with ordinary transform/opacity transitions as well as
+    // the progress custom property. WebView compositor races can occasionally
+    // drop the var()-dependent transition; the direct important inline values
+    // give Back a real motion curve instead of an instant screen flip.
+    const shellStyle = typeof getComputedStyle === "function" ? getComputedStyle(shell) : null;
+    const compact = panel.offsetHeight * 0.43 || 320;
+    const duration = shellStyle?.getPropertyValue("--route-search-duration").trim() || "260ms";
+    const ease = shellStyle?.getPropertyValue("--route-search-ease").trim() || "cubic-bezier(0.215, 0.61, 0.355, 1)";
+    panel.style.setProperty("transition", `transform ${duration} ${ease}, opacity ${duration} ${ease}`, "important");
+    panel.style.setProperty("transform", `translateY(${compact * 0.55}px)`, "important");
+    panel.style.setProperty("opacity", "0", "important");
     setRouteSearchProgress(shell, 1);
     backExitObserver?.disconnect();
     backExitObserver = new MutationObserver(() => {
@@ -366,6 +377,7 @@
       backPanel.style.transition = "";
       backPanel.style.transform = "";
       backPanel.style.animation = "";
+      backPanel.style.opacity = "";
       backPanel.classList.remove("back-dragging");
       backPanel = null;
     }
@@ -593,6 +605,7 @@
           pendingRouteRepaint = undefined;
           if (route.isConnected) kickRepaint();
         };
+        window.setTimeout(resume, 700);
         entrance.finished.then(resume, resume);
       }
       return;
