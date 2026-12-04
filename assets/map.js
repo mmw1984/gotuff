@@ -572,8 +572,26 @@
     if (!nativeDetailBack) commitBack();
   });
 
+  let pendingRouteRepaint;
   function kickRepaint() {
     if (!loaded) return;
+    const route = document.querySelector(".route-detail");
+    const entrance = route && document.querySelector(".search-under") &&
+      route.getAnimations?.().find(({ animationName, playState }) =>
+        playState === "running" && ["morph-open", "screen-push-in", "route-column-in"].includes(animationName)
+      );
+    if (entrance) {
+      if (pendingRouteRepaint !== entrance) {
+        pendingRouteRepaint = entrance;
+        const resume = () => {
+          if (pendingRouteRepaint !== entrance) return;
+          pendingRouteRepaint = undefined;
+          if (route.isConnected) kickRepaint();
+        };
+        entrance.finished.then(resume, resume);
+      }
+      return;
+    }
     map.resize();
     // triggerRepaint only asks for a frame; on Android WebView the map can
     // have no frame scheduled after a page flip, leaving the grey canvas

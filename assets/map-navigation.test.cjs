@@ -21,12 +21,17 @@ function harness(timers = {}) {
   };
   let source = readFileSync(`${__dirname}/map.js`, 'utf8');
   source = source.replace('function pointFeature(item)', `window.padding = homePadding;
+    window.kickRepaint = kickRepaint;
     window.routePadding = routePadding;
     window.panCamera = () => claimCamera("gesture");
     window.focusStop = () => claimCamera("selection");
     window.setMapLoaded = (ready) => { loaded = ready; if (ready) applyPendingFit(); };
     loaded = true;
     map = {
+      getCanvas: () => ({ style: {} }),
+      resize: () => camera.calls.push('resize'),
+      redraw: () => camera.calls.push('redraw'),
+      triggerRepaint: () => camera.calls.push('repaint'),
       getContainer: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }) }),
       stop: () => camera.calls.push('stop'),
       setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
@@ -41,6 +46,24 @@ function harness(timers = {}) {
 }
 
 const viewSelector = '.walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen:not(.under-spot)';
+
+test('forced map repaint yields to an active Search-to-Route entrance', async () => {
+  const { window, elements, camera } = harness({ window: {
+    addEventListener() {},
+    setTimeout() {},
+  } });
+  let finish;
+  const entrance = { animationName: 'morph-open', playState: 'running', finished: new Promise(resolve => { finish = resolve; }) };
+  elements['.search-under'] = {};
+  elements['.route-detail'] = { isConnected: true, getAnimations: () => [entrance] };
+  window.kickRepaint();
+  window.kickRepaint();
+  assert.deepEqual(camera.calls, []);
+  entrance.playState = 'finished';
+  finish();
+  await entrance.finished;
+  assert.deepEqual(camera.calls, ['resize', 'redraw', 'repaint']);
+});
 
 test('Home padding measures only overlays intersecting the map', () => {
   const { window, elements } = harness();

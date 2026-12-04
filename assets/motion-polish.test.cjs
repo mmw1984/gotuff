@@ -24,6 +24,28 @@ test('compositing hints never name layout-only inset', () => {
   assert.doesNotMatch(css, /will-change:\s*inset\b/);
 });
 
+test('Search sends only its own opening and closing animation completions to Rust', () => {
+  const listener = app.match(/document\.addEventListener\("animationend", \(event\) => \{[^]*?\}, true\);/);
+  assert.ok(listener);
+  assert.doesNotMatch(app, /onanimationend: move \|event\| match event\.animation_name\(\)/);
+  let end;
+  const sent = [];
+  runInNewContext(listener[0], {
+    document: { addEventListener: (_, callback) => { end = callback; } },
+    dioxus: { send: message => sent.push(message.kind) },
+  });
+  const event = (animationName, state) => ({
+    animationName,
+    target: { closest: () => state && { classList: { contains: value => value === state } } },
+  });
+  end(event('morph-open', 'search-under'));
+  end(event('search-b-shell-rise', null));
+  end(event('search-b-shell-rise', 'search-closing'));
+  end(event('search-b-shell-rise', 'search-fresh'));
+  end(event('search-close-reduced', 'search-closing'));
+  assert.deepEqual(sent, ['search-opened', 'search-closed']);
+});
+
 test('the search animation setting moves one persistent selection pill', () => {
   assert.match(app, /class: "settings-segments settings-search-segments",\s*"data-selection":[^\n]+\s*span \{ class: "settings-selection-pill", aria_hidden: "true" \}/);
   assert.match(css, /\.settings-selection-pill \{[^}]*transition: transform 200ms var\(--search-morph-curve\)/);

@@ -1347,6 +1347,28 @@ pub fn App() -> Element {
                 window.addEventListener("hk-unpinned", () => {
                     dioxus.send({ id: "", kind: "unpinned" });
                 });
+                document.addEventListener("animationend", (event) => {
+                    const search = event.target.closest?.(".search-screen");
+                    if (!search) return;
+                    switch (event.animationName) {
+                        case "search-pill-fill-open":
+                        case "search-b-shell-rise":
+                        case "search-open-no-motion":
+                        case "search-open-reduced":
+                            if (search.classList.contains("search-fresh")) {
+                                dioxus.send({ id: "", kind: "search-opened" });
+                            }
+                            break;
+                        case "search-pill-fill-close":
+                        case "search-b-shell-out":
+                        case "search-close-no-motion":
+                        case "search-close-reduced":
+                            if (search.classList.contains("search-closing")) {
+                                dioxus.send({ id: "", kind: "search-closed" });
+                            }
+                            break;
+                    }
+                }, true);
                 window.addEventListener("hk-back-stepped", () => {
                     window.__hkNativeBackPending = false;
                 });
@@ -1411,6 +1433,12 @@ pub fn App() -> Element {
                 }
                 "unpinned" => {
                     *PINNED_DEPARTURE.write() = false;
+                }
+                "search-opened" => {
+                    *SEARCH_JUST_OPENED.write() = false;
+                }
+                "search-closed" => {
+                    *SEARCH_CLOSING.write() = false;
                 }
                 "home-sheet" => {
                     let expanded = nearby_sheet_expanded();
@@ -4333,15 +4361,6 @@ fn SearchScreen(
             },
             "data-draggable-sheet": "search",
             "inert": prewarm.then_some(""),
-            onanimationend: move |event| match event.animation_name().as_str() {
-                "search-pill-fill-open" | "search-open-no-motion" | "search-open-reduced" if fresh => {
-                    *SEARCH_JUST_OPENED.write() = false;
-                }
-                "search-pill-fill-close" | "search-close-no-motion" | "search-close-reduced" if closing => {
-                    *SEARCH_CLOSING.write() = false;
-                }
-                _ => {}
-            },
             div { class: "search-morph-pill", aria_hidden: "true",
                 div { class: "search-morph-pill-mask",
                 div { class: "search-morph-pill-anchor",
@@ -4356,15 +4375,6 @@ fn SearchScreen(
                 }
             }
             div { class: "search-morph-clip",
-            onanimationend: move |event| match event.animation_name().as_str() {
-                "search-b-shell-rise" if fresh => {
-                    *SEARCH_JUST_OPENED.write() = false;
-                }
-                "search-b-shell-out" if closing => {
-                    *SEARCH_CLOSING.write() = false;
-                }
-                _ => {}
-            },
             div { class: "search-surface",
             header { class: "search-header", "data-sheet-grip": true,
                 button {
