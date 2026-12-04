@@ -211,3 +211,12 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);
 });
+
+test('returning from ETA/route to Home never resizes map-root or flashes WebGL canvas opacity', () => {
+  const mapRootRule = css.match(/\.map-root\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.ok(mapRootRule, 'missing .map-root rule');
+  assert.doesNotMatch(mapRootRule, /padding-bottom:\s*var\(--nearby-sheet-radius/);
+  assert.doesNotMatch(map, /canvas\.style\.opacity\s*=\s*"0\.999"/);
+  assert.match(map, /preserveDrawingBuffer:\s*true/);
+  assert.match(map, /canvas\.clientWidth !== container\.clientWidth/);
+});

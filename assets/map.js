@@ -595,21 +595,24 @@
       }
       return;
     }
-    map.resize();
+    const canvas = map.getCanvas?.();
+    const container = map.getContainer?.();
+    const sizeChanged =
+      !canvas ||
+      !container ||
+      !canvas.clientWidth ||
+      !container.clientWidth ||
+      canvas.clientWidth !== container.clientWidth ||
+      canvas.clientHeight !== container.clientHeight;
+    if (sizeChanged) {
+      map.resize();
+    }
     // triggerRepaint only asks for a frame; on Android WebView the map can
     // have no frame scheduled after a page flip, leaving the grey canvas
-    // backing visible. redraw() performs the render immediately.
+    // backing visible. redraw() performs the render immediately without
+    // toggling canvas opacity (which forced WebView layer re-compositing flashes).
     map.redraw?.();
     map.triggerRepaint();
-    // Force the WebView compositor to invalidate the canvas layer —
-    // resize()+triggerRepaint alone can leave a stale texture strip.
-    const canvas = map.getCanvas();
-    canvas.style.opacity = "0.999";
-    window.setTimeout(() => {
-      canvas.style.opacity = "";
-      map.redraw?.();
-      map.triggerRepaint();
-    }, 60);
   }
 
   let wasHome = false;
@@ -625,7 +628,16 @@
     if (!home && wasHome && loaded && !detail) resetCameraPadding();
     if (home && !wasHome && loaded) {
       requestAnimationFrame(() => {
-        map.resize();
+        const canvas = map.getCanvas?.();
+        const container = map.getContainer?.();
+        if (
+          !canvas ||
+          !container ||
+          canvas.clientWidth !== container.clientWidth ||
+          canvas.clientHeight !== container.clientHeight
+        ) {
+          map.resize();
+        }
         // A Home→Route round trip already restores the exact pre-route
         // camera. The legacy remount recenter fires in the same window and
         // otherwise overwrites the pan/zoom the rider had left Home with.
@@ -634,11 +646,10 @@
         }
       });
     }
-    // WebView compositor can keep stale texture tiles across page
-    // transitions (white/blue blank strip) — kick a repaint when the
-    // home/detail shell flips and again after layout settles.
+    // Trigger a single non-destructive repaint after the shell flips without
+    // reallocating the WebGL canvas or toggling opacity.
     if (loaded) {
-      [40, 250].forEach((delay) => window.setTimeout(kickRepaint, delay));
+      window.setTimeout(kickRepaint, 40);
     }
     wasHome = home;
     wasDetail = detail;
@@ -2624,6 +2635,7 @@
           validateStyle: false,
           crossSourceCollisions: false,
           refreshExpiredTiles: false,
+          preserveDrawingBuffer: true,
         });
         __mark("map-created");
         window.__map = map;
