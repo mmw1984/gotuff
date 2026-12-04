@@ -1374,6 +1374,7 @@ pub fn App() -> Element {
                 });
                 window.addEventListener("hk-back", () => {
                     if (window.__hkPhotoClose?.()) return;
+                    if (window.__hkCancelSearchRoutePreview?.()) return;
                     const sourceMenu = document.querySelector(".live-source-toggle[aria-expanded='true']");
                     if (sourceMenu) {
                         sourceMenu.click();
@@ -5727,6 +5728,7 @@ fn RouteDetail(
                         let _ = document::eval(
                             r#"const route = document.querySelector(".route-detail");
                                 const entrance = route?.getAnimations?.().find(animation =>
+                                    animation.id === "route-entry-adopted" ||
                                     ["morph-open", "screen-push-in", "route-column-in"].includes(animation.animationName)
                                 );
                                 if (entrance) await entrance.finished.catch(() => {});

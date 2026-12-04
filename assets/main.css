@@ -2018,6 +2018,46 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   outline-offset: -3px;
 }
 
+.route-entry-preview {
+  position: absolute;
+  z-index: 6;
+  inset: 0;
+  contain: layout paint style;
+  pointer-events: none;
+}
+
+.route-entry-preview::before {
+  position: absolute;
+  inset: calc(57% - 52px) 0 0;
+  background: linear-gradient(transparent, white 52px);
+  content: "";
+}
+
+.route-entry-preview-label {
+  position: absolute;
+  inset: calc(57% + 12px) 18px auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: #35393a;
+  color: white;
+}
+
+.route-entry-preview-label span:first-child {
+  flex: none;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.route-entry-preview-label span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .result-number {
   flex: 0 0 auto;
   min-width: 70px;
@@ -6166,6 +6206,11 @@ body.morph-sheet-return .home-bottom-glass {
    animation just completes instantly. No !important so morph-close still
    wins on real Back exits. */
 html[data-morph-done="route"]:not([data-morph-active="route"]) .route-detail:not([data-dismissed]) {
+  animation: none;
+}
+
+html[data-morph-active="route"][data-morph-origin-key^="search-"]
+  .route-detail[data-route-entry-adopted]:not([data-dismissed]) {
   animation: none;
 }
 

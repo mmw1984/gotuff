@@ -332,6 +332,7 @@
   window.__hkPrepareRouteSearchReturn = (panel) => {
     const shell = routeSearchShell(panel);
     if (!shell) return;
+    window.__hkCancelSearchRoutePreview?.();
     clearTimeout(backTimer);
     backPanel = panel;
     backSearchShell = shell;
@@ -405,6 +406,7 @@
       return;
     }
     if (detailPage) {
+      if (detailPage.hasAttribute("data-route-entry-adopted")) window.__hkCancelSearchRoutePreview?.();
       const searchShell = routeSearchShell(detailPage);
       if (searchShell) {
         if (document.documentElement.dataset?.perf === "critical" ||
@@ -577,8 +579,9 @@
     if (!loaded) return;
     const route = document.querySelector(".route-detail");
     const entrance = route && document.querySelector(".search-under") &&
-      route.getAnimations?.().find(({ animationName, playState }) =>
-        playState === "running" && ["morph-open", "screen-push-in", "route-column-in"].includes(animationName)
+      route.getAnimations?.().find(({ id, animationName, playState }) =>
+        playState === "running" && (id === "route-entry-adopted" ||
+          ["morph-open", "screen-push-in", "route-column-in"].includes(animationName))
       );
     if (entrance) {
       if (pendingRouteRepaint !== entrance) {

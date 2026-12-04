@@ -145,9 +145,8 @@
         el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
         return true;
     };
-    window.__hkMorphRecord = (rect, key, target) => {
-        // A new open morph resets the done-lock so it plays for real.
-        document.documentElement.dataset.morphDone = "";
+    window.__hkMorphRecord = (rect, key, target, preview = false) => {
+        if (!preview) document.documentElement.dataset.morphDone = "";
         window.__hkMorphPending = {
             top: rect.top,
             left: rect.left,
@@ -157,6 +156,7 @@
             target: target || "",
             when: Date.now(),
         };
+        if (preview) return;
         window.__hkMorphVars("--morph-from", rect, morphRadius(rect));
         // No auto-clear timer: `data-morph-active` gates the morph-open
         // animation — clearing it mid-mount lets the page's base entry
@@ -470,11 +470,184 @@
             clearParts(f);
         });
     };
+    let routeTap;
+    let routePreview;
+    let routeEntry;
+    let replayedRoute;
+    let suppressedClick;
+    const searchRoute = (event) => event.target.closest?.(
+        ".search-results button.route-result[data-morph-key^='search-']:not([data-morph-key^='search-nearby-'])",
+    );
+    const canPreviewRoute = (row) => row && !row.disabled &&
+        !row.closest("[inert], .search-closing, .search-prewarm") &&
+        !window.matchMedia("(min-width: 600px) and (min-height: 480px), (prefers-reduced-motion: reduce)").matches &&
+        !["low", "critical"].includes(document.documentElement.dataset.perf);
+    const stopRoutePreview = () => {
+        if (!routePreview) return;
+        const { row, surface, animation, timeout } = routePreview;
+        routePreview = null;
+        clearTimeout(timeout);
+        row.removeAttribute("data-route-opening");
+        surface.remove();
+        animation.cancel();
+    };
+    const startRoutePreview = (row, rect, shell) => {
+        const surface = document.createElement("div");
+        surface.className = "route-entry-preview";
+        surface.setAttribute("aria-hidden", "true");
+        if (!surface.animate) return null;
+        const label = document.createElement("div");
+        label.className = "route-entry-preview-label";
+        label.style.background = row.style.getPropertyValue("--route-color");
+        for (const selector of [".result-number", ".result-detail"]) {
+            const span = document.createElement("span");
+            span.textContent = selector === ".result-detail"
+                ? [...row.querySelectorAll(".result-detail strong, .result-direction")]
+                    .map(part => part.textContent.trim()).filter(Boolean).join(" · ")
+                : row.querySelector(selector)?.textContent ?? "";
+            label.append(span);
+        }
+        surface.append(label);
+        const dx = rect.left + rect.width / 2 - (shell.left + shell.right) / 2;
+        const dy = rect.top + rect.height / 2 - (shell.top + (shell.bottom - shell.top) * 0.57);
+        const keyframes = [
+            { translate: `${dx}px ${dy}px`, scale: 0.94, opacity: 0.72 },
+            { translate: "0px 0px", scale: 1, opacity: 1 },
+        ];
+        const timing = { duration: 260, easing: "cubic-bezier(0.3, 0.8, 0.3, 1)", fill: "both" };
+        row.setAttribute("data-route-opening", "");
+        root.append(surface);
+        const started = performance.now();
+        const animation = surface.animate(keyframes, timing);
+        const timeout = setTimeout(() => {
+            if (routePreview?.surface === surface) stopRoutePreview();
+        }, 1400);
+        return (routePreview = { row, rect, surface, animation, keyframes, timing, timeout, started });
+    };
+    const settleRouteEntry = (entry) => {
+        if (routeEntry !== entry) return;
+        routeEntry = null;
+        const state = document.documentElement.dataset;
+        if (state.morphOriginKey === entry.key) {
+            state.morphDone = "route";
+            state.morphActive = "";
+        }
+        entry.animation.cancel();
+        entry.route.removeAttribute("data-route-entry-adopted");
+    };
+    const adoptRoutePreview = () => {
+        const preview = routePreview;
+        if (!preview?.dispatched) return;
+        const route = root.querySelector(":scope > .route-detail[data-return-to-search]");
+        if (!route) return;
+        const key = preview.row.getAttribute("data-morph-key");
+        const state = document.documentElement.dataset;
+        const elapsed = Math.max(preview.animation.currentTime ?? 0, performance.now() - preview.started);
+        state.morphOriginKey = key;
+        if (elapsed >= preview.timing.duration) {
+            state.morphDone = "route";
+            state.morphActive = "";
+            stopRoutePreview();
+            return;
+        }
+        state.morphDone = "";
+        state.morphActive = "route";
+        route.setAttribute("data-route-entry-adopted", "");
+        const animation = route.animate(preview.keyframes, preview.timing);
+        animation.id = "route-entry-adopted";
+        animation.currentTime = elapsed;
+        const entry = (routeEntry = { animation, key, route });
+        animation.finished.then(() => settleRouteEntry(entry), () => settleRouteEntry(entry));
+        stopRoutePreview();
+    };
+    document.addEventListener?.("pointerdown", (event) => {
+        if (!event.isPrimary) {
+            routeTap = null;
+            stopRoutePreview();
+            return;
+        }
+        suppressedClick = null;
+        const row = searchRoute(event);
+        routeTap = event.pointerType === "touch" && event.button === 0 && !routePreview && canPreviewRoute(row)
+            ? { row, id: event.pointerId, x: event.clientX, y: event.clientY,
+                rect: row.getBoundingClientRect(), shell: root.getBoundingClientRect() }
+            : null;
+        if (routeTap) event.stopPropagation();
+    }, true);
+    document.addEventListener?.("pointermove", (event) => {
+        if (routeTap?.id === event.pointerId &&
+            Math.hypot(event.clientX - routeTap.x, event.clientY - routeTap.y) > 8) {
+            suppressedClick = routeTap.row;
+            routeTap = null;
+        }
+    }, true);
+    document.addEventListener?.("pointercancel", (event) => {
+        if (routeTap?.id !== event.pointerId) return;
+        suppressedClick = routeTap.row;
+        routeTap = null;
+    }, true);
+    document.addEventListener?.("pointerup", (event) => {
+        const tap = routeTap;
+        routeTap = null;
+        if (!tap || tap.id !== event.pointerId) return;
+        if (tap.row !== searchRoute(event) || Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 8) {
+            suppressedClick = tap.row;
+        } else if (canPreviewRoute(tap.row) && startRoutePreview(tap.row, tap.rect, tap.shell)) {
+            // Result rows only use click. Keep Dioxus's delegated native
+            // touch and compatibility-mouse events off the paint path.
+            event.stopPropagation();
+        }
+    }, true);
+    for (const eventName of ["mousedown", "mouseup"]) {
+        document.addEventListener?.(eventName, (event) => {
+            if (routePreview && routePreview.row === searchRoute(event)) event.stopPropagation();
+        }, true);
+    }
+    const cancelRouteNavigation = () => {
+        routeTap = null;
+        if (routePreview) suppressedClick = routePreview.row;
+        stopRoutePreview();
+        if (routeEntry) settleRouteEntry(routeEntry);
+    };
+    // The first Back cancels the visual preview if the navigation was not
+    // dispatched yet; after dispatch it must go to the normal route Back.
+    window.__hkCancelSearchRoutePreview = () => {
+        const consume = !!routePreview && !routePreview.dispatched;
+        cancelRouteNavigation();
+        return consume;
+    };
+    window.addEventListener("popstate", cancelRouteNavigation, true);
+
     // Optional-call: the JS unit tests mock `document` without listeners.
     document.addEventListener?.(
         "click",
         (event) => {
             if (openAmenityPhoto(event)) return;
+            const row = searchRoute(event);
+            if (row && row === replayedRoute) {
+                window.__hkMorphRecord(routePreview.rect, row.getAttribute("data-morph-key"), "route", true);
+                return;
+            }
+            if (row && row === suppressedClick && event.detail !== 0) {
+                suppressedClick = null;
+                event.stopImmediatePropagation();
+                return;
+            }
+            if (canPreviewRoute(row)) {
+                const preview = routePreview ?? startRoutePreview(row, row.getBoundingClientRect(), root.getBoundingClientRect());
+                if (preview) {
+                    event.stopImmediatePropagation();
+                    if (preview.row !== row || preview.queued) return;
+                    preview.queued = true;
+                    requestAnimationFrame(() => requestAnimationFrame(() => {
+                        if (routePreview !== preview || !row.isConnected || !canPreviewRoute(row)) return;
+                        preview.dispatched = true;
+                        replayedRoute = row;
+                        try { row.click(); } finally { replayedRoute = null; }
+                    }));
+                    return;
+                }
+            }
             const pill = event.target.closest?.(".search-pill");
             if (pill) {
                 if (document.documentElement.dataset.searchAnim !== "b") {
@@ -530,6 +703,7 @@
     };
     const warmSearch = new MutationObserver(armSearch);
     new MutationObserver(() => {
+        adoptRoutePreview();
         const screen = root.querySelector(":scope > .search-prewarm");
         warmSearch.disconnect();
         if (screen) warmSearch.observe(screen, { attributes: true, attributeFilter: ["class"] });
@@ -551,6 +725,14 @@
         "scroll",
         (event) => {
             const scroller = event.target;
+            if (scroller.classList?.contains("search-results")) {
+                const pending = routeTap ?? (routePreview?.dispatched ? null : routePreview);
+                if (pending) {
+                    suppressedClick = pending.row;
+                    routeTap = null;
+                    stopRoutePreview();
+                }
+            }
             if (
                 scroller.classList?.contains("route-detail") ||
                 scroller.classList?.contains("journey-screen")
