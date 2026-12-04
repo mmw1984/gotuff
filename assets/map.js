@@ -239,13 +239,17 @@
     return true;
   }
 
-  function refreshHomeCameraPadding(home, revision, ticket, attempt = 0) {
-    if (ticket !== homeCameraPaddingTicket || revision !== cameraIntent.revision ||
+  function refreshHomeCameraPadding(home, ticket, attempt = 0) {
+    if (ticket !== homeCameraPaddingTicket || cameraIntent.owner !== "restore" ||
         userCameraGesture || navActive ||
         document.querySelector(".home-page .home-overlay") !== home) return;
+    if (map.isEasing()) {
+      window.setTimeout(() => refreshHomeCameraPadding(home, ticket, attempt), 80);
+      return;
+    }
     const sheet = document.querySelector(".nearby-sheet");
     if (sheet?.style.transform && attempt < 10) {
-      window.setTimeout(() => refreshHomeCameraPadding(home, revision, ticket, attempt + 1), 80);
+      window.setTimeout(() => refreshHomeCameraPadding(home, ticket, attempt + 1), 80);
       return;
     }
     const padding = homePadding().padding;
@@ -628,7 +632,6 @@
     if (home && !wasHome && loaded) {
       const restored = homeCameraReturn;
       homeCameraReturn = null;
-      const revision = cameraIntent.revision;
       const ticket = homeCameraPaddingTicket;
       requestAnimationFrame(() => {
         if (document.querySelector(".home-page .home-overlay") !== homeOverlay) return;
@@ -645,7 +648,7 @@
         if (!restored) {
           window.hkMap.recenter(true);
         } else if (restored.layoutChanged) {
-          refreshHomeCameraPadding(homeOverlay, revision, ticket);
+          refreshHomeCameraPadding(homeOverlay, ticket);
         }
       });
     }

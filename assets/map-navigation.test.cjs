@@ -42,6 +42,7 @@ function harness(timers = {}) {
       getPitch: () => 0,
       getBearing: () => 0,
       getPadding: () => camera.padding,
+      isEasing: () => !!camera.easing,
       getSource: () => ({ setData() {} }),
       easeTo: (options) => { camera.calls.push('ease'); camera.easeOptions = options; },
       fitBounds: (bounds, options) => { camera.calls.push('fit'); camera.fitPoints = bounds.points; camera.fitOptions = options; },
@@ -103,6 +104,38 @@ test('after a resize on Route, restored Home padding is measured at the shell ha
   assert.equal(camera.easeOptions.padding.bottom, 200);
   assert.equal(camera.easeOptions.duration, 120);
   assert.equal(camera.easeOptions.center, undefined);
+});
+
+test('Home padding waits for the camera restore when a resized Route exits early', () => {
+  const { window, elements, camera } = harness({ requestAnimationFrame: (fn) => fn() });
+  const delayed = [];
+  window.setTimeout = (fn, ms) => { if (ms !== 40) delayed.push(fn); };
+  const home = '.home-page .home-overlay';
+  camera.center = [114.2, 22.3];
+  window.innerHeight = 600;
+  elements[home] = {};
+  window.syncShellState();
+  window.hkMap.captureHomeCamera();
+  delete elements[home];
+  elements['.route-detail'] = {};
+  window.syncShellState();
+  window.innerHeight = 620;
+  window.hkMap.restoreHomeCamera();
+  camera.easing = true;
+  delete elements['.route-detail'];
+  elements[home] = {};
+  elements['.nearby-sheet'] = { style: {}, getBoundingClientRect: () => ({ top: 400, bottom: 600, height: 200 }) };
+  window.syncShellState();
+  assert.equal(camera.easeOptions.duration, 340);
+  assert.equal(delayed.length, 1);
+  window.hkMap.clear();
+  delayed.shift()();
+  assert.equal(camera.easeOptions.duration, 340);
+  assert.equal(delayed.length, 1);
+  camera.easing = false;
+  delayed.shift()();
+  assert.equal(camera.easeOptions.padding.bottom, 200);
+  assert.equal(camera.easeOptions.duration, 120);
 });
 
 test('forced map repaint yields to an active Search-to-Route entrance', async () => {
