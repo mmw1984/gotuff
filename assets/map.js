@@ -589,6 +589,7 @@
   });
 
   let pendingRouteRepaint;
+  let bypassedRouteEntrance;
   function kickRepaint() {
     if (!loaded) return;
     const route = document.querySelector(".route-detail");
@@ -597,16 +598,17 @@
         playState === "running" && (id === "route-entry-adopted" ||
           ["morph-open", "screen-push-in", "route-column-in"].includes(animationName))
       );
-    if (entrance) {
+    if (entrance && entrance !== bypassedRouteEntrance) {
       if (pendingRouteRepaint !== entrance) {
         pendingRouteRepaint = entrance;
-        const resume = () => {
+        const resume = (bypass) => {
           if (pendingRouteRepaint !== entrance) return;
           pendingRouteRepaint = undefined;
+          if (bypass) bypassedRouteEntrance = entrance;
           if (route.isConnected) kickRepaint();
         };
-        window.setTimeout(resume, 700);
-        entrance.finished.then(resume, resume);
+        window.setTimeout(() => resume(true), 700);
+        entrance.finished.then(() => resume(false), () => resume(false));
       }
       return;
     }

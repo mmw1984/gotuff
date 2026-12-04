@@ -156,6 +156,21 @@ test('forced map repaint yields to an active Search-to-Route entrance', async ()
   assert.deepEqual(camera.calls, ['redraw', 'repaint']);
 });
 
+test('route entrance repaint timeout bypasses a stuck finished promise', () => {
+  const timers = [];
+  const { window, elements, camera } = harness({ window: {
+    addEventListener() {},
+    setTimeout: (fn) => timers.push(fn),
+  } });
+  const entrance = { animationName: 'morph-open', playState: 'running', finished: new Promise(() => {}) };
+  elements['.search-under'] = {};
+  elements['.route-detail'] = { isConnected: true, getAnimations: () => [entrance] };
+  window.kickRepaint();
+  assert.deepEqual(camera.calls, []);
+  timers.shift()();
+  assert.deepEqual(camera.calls, ['redraw', 'repaint']);
+});
+
 test('Home padding measures only overlays intersecting the map', () => {
   const { window, elements } = harness();
   elements['.home-page .home-overlay'] = {};
