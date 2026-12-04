@@ -939,6 +939,13 @@ mod tests {
     }
 
     #[test]
+    fn bundled_94a_inbound_pins_are_distinct() {
+        let data = bundled_route("ctb", "94A", "I", "1").unwrap();
+        let pins = &data.projected_stops;
+        assert!(haversine_m((pins[0].1, pins[0].2), (pins[1].1, pins[1].2)) > 2.0);
+    }
+
+    #[test]
     fn cumulative_distances_along_meridian() {
         let distances = cumulative_distances(&north_line());
         assert_eq!(distances.len(), 3);

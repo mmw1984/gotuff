@@ -265,16 +265,27 @@ def score_candidate(pts, stop_coords):
     return score
 
 
+def quantized_point(point):
+    return tuple(round(coord * QUANT) / QUANT for coord in point)
+
+
+def has_merged_pins(stops, pins):
+    by_pin = {}
+    for stop, pin in zip(stops, pins):
+        if haversine_m(stop, by_pin.setdefault(pin, stop)) > 2.0:
+            return True
+    return False
+
+
 def checked_geometry(pts, stops):
     if len(pts) < 2 or len(stops) < 2:
         return None
     dists = cumulative_distances(pts)
     projected = project_stops_onto_shape(pts, dists, stops)
-    if any(
-        haversine_m(stop, tuple(round(coord * QUANT) / QUANT for coord in snap))
-        > MAX_STOP_PROJECTION_M
-        for stop, (_, snap) in zip(stops, projected)
-    ):
+    pins = [quantized_point(snap) for _, snap in projected]
+    if any(haversine_m(stop, pin) > MAX_STOP_PROJECTION_M for stop, pin in zip(stops, pins)):
+        return None
+    if has_merged_pins(stops, pins):
         return None
     last_distance, last_pin = projected[-1]
     if last_distance <= 0:
@@ -526,7 +537,7 @@ def validate_pack(path, stops_by_key):
     ranked = []
     count = total_stops = missing = mismatched = violations = 0
     tails = 0
-    fallbacks = invalid_fallbacks = 0
+    fallbacks = invalid_fallbacks = merged = 0
     for key, source, points, snapped, terminal_distance in packed_geometry(path):
         count += 1
         stops = stops_by_key.get(key)
@@ -542,6 +553,7 @@ def validate_pack(path, stops_by_key):
                         for idx, (stop, snap) in enumerate(zip(stops, snapped)))
         ranked.append((offset, key, i + 1))
         violations += offset > MAX_STOP_PROJECTION_M
+        merged += has_merged_pins(stops, snapped)
         if source == 4:
             fallbacks += 1
             invalid_fallbacks += points != snapped
@@ -555,10 +567,10 @@ def validate_pack(path, stops_by_key):
     print(f"{path}: {count} routes, {total_stops} stops checked, {missing} routes without stops, "
           f"{mismatched} count mismatches, {violations} routes over {MAX_STOP_PROJECTION_M:g} m, "
           f"{tails} terminal geometry mismatches, {fallbacks} bus fallbacks, "
-          f"{invalid_fallbacks} fallback flag mismatches")
+          f"{invalid_fallbacks} fallback flag mismatches, {merged} routes with merged pins")
     for offset, key, ordinal in sorted(ranked, reverse=True)[:10]:
         print(f"  {offset:8.2f} m  {key}  stop {ordinal}")
-    return not (mismatched or violations or tails or invalid_fallbacks)
+    return not (mismatched or violations or tails or invalid_fallbacks or merged)
 
 
 def main():
