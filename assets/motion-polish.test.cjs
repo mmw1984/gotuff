@@ -141,7 +141,7 @@ test('home route returns restore the pre-route camera during the exit', () => {
   assert.match(map, /let homeCameraBeforeRoute = null;/);
   assert.match(map, /function captureHomeCamera\(\) \{[\s\S]*center: map\.getCenter\(\)[\s\S]*padding: map\.getPadding/);
   assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*duration: cameraDuration\(340\)/);
-  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*layoutChanged[\s\S]*padding,[\s\S]*refreshPadding/);
+  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*layoutChanged[\s\S]*padding,[\s\S]*refreshHomeCameraPadding/);
   assert.match(sheet, /src\.closest\("\.nearby-sheet"\)[\s\S]*window\.hkMap\?\.captureHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.restoreHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
@@ -151,8 +151,8 @@ test('home route returns restore the pre-route camera during the exit', () => {
   assert.match(app, /"native-back" =>[\s\S]*close_navigation_back/);
   assert.match(app, /fn pop_route_stop[\s\S]*?\n\}\n\nfn handle_navigation_back/);
   assert.doesNotMatch(app.match(/fn pop_route_stop[\s\S]*?\n\}/)?.[0] || '', /push_browser_history/);
-  assert.match(map, /homeCameraRestoreUntil = Date\.now\(\) \+ 900/);
-  assert.match(map, /Date\.now\(\) > homeCameraRestoreUntil[\s\S]*recenter\(true\)/);
+  assert.match(map, /const restored = homeCameraReturn;\s*homeCameraReturn = null;/);
+  assert.match(map, /if \(!restored\) \{\s*window\.hkMap\.recenter\(true\)/);
   assert.match(map, /function sheetLayoutRect[\s\S]*DOMMatrixReadOnly[\s\S]*rect\.top - matrix\.m42/);
   assert.match(map, /const rect = sheetLayoutRect\(sheet\);/);
 });

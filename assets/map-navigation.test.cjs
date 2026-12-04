@@ -22,6 +22,7 @@ function harness(timers = {}) {
   let source = readFileSync(`${__dirname}/map.js`, 'utf8');
   source = source.replace('function pointFeature(item)', `window.padding = homePadding;
     window.kickRepaint = kickRepaint;
+    window.syncShellState = syncShellState;
     window.routePadding = routePadding;
     window.panCamera = () => claimCamera("gesture");
     window.focusStop = () => claimCamera("selection");
@@ -37,6 +38,11 @@ function harness(timers = {}) {
       stop: () => camera.calls.push('stop'),
       setPadding: (padding) => { camera.padding = padding; camera.calls.push('padding'); },
       getZoom: () => 15,
+      getCenter: () => camera.center,
+      getPitch: () => 0,
+      getBearing: () => 0,
+      getPadding: () => camera.padding,
+      getSource: () => ({ setData() {} }),
       easeTo: (options) => { camera.calls.push('ease'); camera.easeOptions = options; },
       fitBounds: (bounds, options) => { camera.calls.push('fit'); camera.fitPoints = bounds.points; camera.fitOptions = options; },
     };
@@ -47,6 +53,57 @@ function harness(timers = {}) {
 }
 
 const viewSelector = '.walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen:not(.under-spot)';
+
+test('a slow Route exit does not recenter after restoring the Home camera', () => {
+  let now = 0;
+  const { window, elements, camera } = harness({
+    Date: { now: () => now },
+    requestAnimationFrame: (fn) => fn(),
+  });
+  window.setTimeout = () => {};
+  camera.center = [114.2, 22.3];
+  const home = '.home-page .home-overlay';
+  elements[home] = {};
+  window.syncShellState();
+  window.hkMap.captureHomeCamera();
+  delete elements[home];
+  elements['.route-detail'] = {};
+  window.syncShellState();
+  camera.calls.length = 0;
+  window.hkMap.restoreHomeCamera();
+  now = 1600;
+  window.hkMap.clear();
+  delete elements['.route-detail'];
+  elements[home] = {};
+  window.syncShellState();
+  assert.deepEqual(camera.calls, ['ease']);
+  assert.deepEqual(camera.easeOptions.center, [114.2, 22.3]);
+});
+
+test('after a resize on Route, restored Home padding is measured at the shell handoff', () => {
+  const { window, elements, camera } = harness({ requestAnimationFrame: (fn) => fn() });
+  const delayed = [];
+  window.setTimeout = (fn, ms) => { if (ms !== 40) delayed.push(fn); };
+  const home = '.home-page .home-overlay';
+  window.innerHeight = 600;
+  elements[home] = {};
+  window.syncShellState();
+  window.hkMap.captureHomeCamera();
+  delete elements[home];
+  elements['.route-detail'] = {};
+  window.syncShellState();
+  window.innerHeight = 620;
+  window.hkMap.restoreHomeCamera();
+  assert.equal(delayed.length, 0);
+  window.hkMap.clear();
+  delete elements['.route-detail'];
+  elements[home] = {};
+  elements['.nearby-sheet'] = { style: {}, getBoundingClientRect: () => ({ top: 400, bottom: 600, height: 200 }) };
+  window.syncShellState();
+  assert.equal(camera.easeOptions.padding.bottom, 200);
+  assert.equal(camera.easeOptions.duration, 120);
+  assert.equal(camera.easeOptions.center, undefined);
+});
 
 test('forced map repaint yields to an active Search-to-Route entrance', async () => {
   const { window, elements, camera } = harness({ window: {

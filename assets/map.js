@@ -38,7 +38,7 @@
   // makes the map participate in the return motion instead of drifting only
   // after Home has already landed.
   let homeCameraBeforeRoute = null;
-  let homeCameraRestoreUntil = 0;
+  let homeCameraReturn = null;
   let homeCameraPaddingTicket = 0;
   // A fresh fix that beat the map load: consumed by the load handler, which
   // jumps the camera onto it before the splash lifts.
@@ -196,7 +196,7 @@
 
   function captureHomeCamera() {
     if (!loaded) return;
-    homeCameraPaddingTicket += 1;
+    clearHomeCamera();
     homeCameraBeforeRoute = {
       center: map.getCenter(),
       zoom: map.getZoom(),
@@ -213,13 +213,13 @@
     if (!loaded || !homeCameraBeforeRoute) return false;
     const camera = homeCameraBeforeRoute;
     homeCameraBeforeRoute = null;
-    homeCameraRestoreUntil = Date.now() + 900;
     claimCamera("restore");
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     const layoutChanged =
       camera.viewportWidth !== window.innerWidth ||
       camera.viewportHeight !== window.innerHeight ||
       camera.wide !== wide;
+    homeCameraReturn = { layoutChanged };
     // While Home is sliding back in, its sheet still carries the temporary
     // translateY, so measuring it here would produce the same wrong padding
     // as restoring stale wide-layout insets after a resize. Keep the exact
@@ -236,30 +236,28 @@
       padding,
       duration: cameraDuration(340),
     });
-    if (layoutChanged) {
-      const ticket = ++homeCameraPaddingTicket;
-      const revision = cameraIntent.revision;
-      const refreshPadding = (attempt = 0) => {
-        if (ticket !== homeCameraPaddingTicket || revision !== cameraIntent.revision ||
-            userCameraGesture || navActive) return;
-        const sheet = document.querySelector(".nearby-sheet");
-        if (sheet?.style.transform && attempt < 10) {
-          window.setTimeout(() => refreshPadding(attempt + 1), 80);
-          return;
-        }
-        const current = homePadding().padding;
-        if (current) {
-          map.easeTo({ padding: current, duration: cameraDuration(120) });
-        }
-      };
-      window.setTimeout(() => refreshPadding(), 300);
-    }
     return true;
+  }
+
+  function refreshHomeCameraPadding(home, revision, ticket, attempt = 0) {
+    if (ticket !== homeCameraPaddingTicket || revision !== cameraIntent.revision ||
+        userCameraGesture || navActive ||
+        document.querySelector(".home-page .home-overlay") !== home) return;
+    const sheet = document.querySelector(".nearby-sheet");
+    if (sheet?.style.transform && attempt < 10) {
+      window.setTimeout(() => refreshHomeCameraPadding(home, revision, ticket, attempt + 1), 80);
+      return;
+    }
+    const padding = homePadding().padding;
+    if (padding) {
+      map.easeTo({ padding, duration: cameraDuration(120) });
+    }
   }
 
   function clearHomeCamera() {
     homeCameraPaddingTicket += 1;
     homeCameraBeforeRoute = null;
+    homeCameraReturn = null;
   }
 
   function homePadding() {
@@ -620,14 +618,20 @@
   let shellObserverFrame = null;
   const syncShellState = () => {
     shellObserverFrame = null;
-    const home = !!document.querySelector(".home-page .home-overlay");
+    const homeOverlay = document.querySelector(".home-page .home-overlay");
+    const home = !!homeOverlay;
     const detail =
       !!document.querySelector(".route-detail") ||
       !!document.querySelector(".journey-screen");
     if (home === wasHome && detail === wasDetail) return;
     if (!home && wasHome && loaded && !detail) resetCameraPadding();
     if (home && !wasHome && loaded) {
+      const restored = homeCameraReturn;
+      homeCameraReturn = null;
+      const revision = cameraIntent.revision;
+      const ticket = homeCameraPaddingTicket;
       requestAnimationFrame(() => {
+        if (document.querySelector(".home-page .home-overlay") !== homeOverlay) return;
         const canvas = map.getCanvas?.();
         const container = map.getContainer?.();
         if (
@@ -638,11 +642,10 @@
         ) {
           map.resize();
         }
-        // A Home→Route round trip already restores the exact pre-route
-        // camera. The legacy remount recenter fires in the same window and
-        // otherwise overwrites the pan/zoom the rider had left Home with.
-        if (Date.now() > homeCameraRestoreUntil) {
+        if (!restored) {
           window.hkMap.recenter(true);
+        } else if (restored.layoutChanged) {
+          refreshHomeCameraPadding(homeOverlay, revision, ticket);
         }
       });
     }
