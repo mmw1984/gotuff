@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
 
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
@@ -23,6 +24,37 @@ test('compositing hints never name layout-only inset', () => {
   assert.doesNotMatch(css, /will-change:\s*inset\b/);
 });
 
+test('Search sends only its own opening and closing animation completions to Rust', () => {
+  const listener = app.match(/document\.addEventListener\("animationend", \(event\) => \{[^]*?\}, true\);/);
+  assert.ok(listener);
+  assert.doesNotMatch(app, /onanimationend: move \|event\| match event\.animation_name\(\)/);
+  let end;
+  const sent = [];
+  runInNewContext(listener[0], {
+    document: { addEventListener: (_, callback) => { end = callback; } },
+    dioxus: { send: message => sent.push(message.kind) },
+  });
+  const event = (animationName, state) => ({
+    animationName,
+    target: { closest: () => state && { classList: { contains: value => value === state } } },
+  });
+  end(event('morph-open', 'search-under'));
+  end(event('search-b-shell-rise', null));
+  end(event('search-b-shell-rise', 'search-closing'));
+  end(event('search-b-shell-rise', 'search-fresh'));
+  end(event('search-close-reduced', 'search-closing'));
+  assert.deepEqual(sent, ['search-opened', 'search-closed']);
+});
+
+test('the search animation setting moves one persistent selection pill', () => {
+  assert.match(app, /class: "settings-segments settings-search-segments",\s*"data-selection":[^\n]+\s*span \{ class: "settings-selection-pill", aria_hidden: "true" \}/);
+  assert.match(css, /\.settings-selection-pill \{[^}]*transition: transform 200ms var\(--search-morph-curve\)/);
+  assert.match(css, /\[data-selection="b"\] \.settings-selection-pill \{\s*transform: translateX\(calc\(100% \+ var\(--segment-gap\)\)\)/);
+  assert.match(css, /html\[data-perf="low"\] \.settings-selection-pill \{\s*transition-duration: 120ms/);
+  assert.match(css, /html\[data-perf="critical"\] \.settings-selection-pill \{\s*transition: none/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*html \.settings-selection-pill \{\s*transition: none !important/);
+});
+
 test('walk navigation progress animates on the compositor', () => {
   const rule = css.split('\n.walk-nav-progress::before {')[1]?.split('}')[0];
   assert.ok(rule, 'missing walk progress rule');
@@ -38,18 +70,63 @@ test('route map redraws only stops belonging to the current route selection', ()
   assert.match(app, /route_stops_selection\.set\(Some\(route\.clone\(\)\)\);\s*\n\s*route_stops\.set\(Some\(result\)\);/);
   const mapEffect = app.match(/use_effect\(use_reactive!\(\|\(\s*route_for_map,[\s\S]*?route_stops_selection,[\s\S]*?\)\| \{[\s\S]*?if route_stops_selection\(\)\.as_ref\(\) != Some\(&route_for_map\)/);
   assert.ok(mapEffect, 'map effect must subscribe to route_stops and reject stale selections');
-  assert.match(app, /if let Some\(stops\) = bundled_route_stops\(&route\) \{[\s\S]*?route_stops\.set\(Some\(Ok\(stops\)\)\);\s*return;/);
+  assert.match(app, /match bundled_route_stops\(&route\) \{\s*Some\(stops\) => Ok\(stops\),\s*None => match load_route_stops\(&route\)/);
 });
 
-test('route back into search reveals through the inverse morph instead of a full-page flash', () => {
-  assert.match(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: morph-reveal 240ms/);
-  assert.match(css, /@keyframes morph-reveal \{[\s\S]*var\(--morph-to-top/);
-  assert.match(css, /html\[data-perf="low"\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-reduced 160ms/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*html\[data-perf\] body\.morph-closing\.nav-exiting-search \.search-screen\.search-under \{\s*animation: search-reveal-no-motion 1ms !important/);
+test('Route and Journey loading yield a frame, then precise Search geometry waits for entrance', async () => {
+  const paintGate = app.match(/async fn wait_for_navigation_paint\(\) \{[\s\S]*?r#"([^]*?)"#,/);
+  assert.ok(paintGate, 'the route and journey paint gate must exist');
+  assert.match(app, /wait_for_navigation_paint\(\)\.await;\s*let result = match bundled_route_stops\(&route\)/);
+  assert.match(app, /wait_for_navigation_paint\(\)\.await;\s*api::journey::plan\(origin, destination, use_cloud\)/);
+  const frames = [];
+  let fallback;
+  let ready = false;
+  const afterFrame = runInNewContext(`(async () => { ${paintGate[1]} })()`, {
+    requestAnimationFrame: (callback) => frames.push(callback),
+    setTimeout: (callback) => (fallback = callback),
+    clearTimeout: () => { fallback = undefined; },
+  }).then(() => { ready = true; });
+  frames.shift()();
+  await Promise.resolve();
+  assert.equal(ready, false);
+  frames.shift()();
+  await afterFrame;
+  assert.equal(fallback, undefined);
+
+  const geometry = app.match(/if returns_to_search && !is_tram \{\s*map::set_route\(&fallback, &colour, true\);\s*\}\s*let task = spawn\(async move \{\s*if returns_to_search \{[\s\S]*?r#"([^]*?)"#,[\s\S]*?let bundled_route/);
+  assert.ok(geometry, 'only the refined geometry waits; the provisional line can render');
+  const runGeometryGate = (animations) => runInNewContext(`(async () => { ${geometry[1]} })()`, {
+    document: { querySelector: () => ({ getAnimations: () => animations }) },
+  });
+  assert.equal(await runGeometryGate([]), true);
+  let finish;
+  const finished = new Promise((resolve) => { finish = resolve; });
+  let refined = false;
+  const afterEntrance = runGeometryGate([{ animationName: 'morph-open', finished }]).then(() => { refined = true; });
+  await Promise.resolve();
+  assert.equal(refined, false);
+  finish();
+  await afterEntrance;
+  assert.equal(refined, true);
 });
 
-test('home route exits reverse the sheet swap instead of clip-morphing', () => {
-  assert.match(app, /let morph_close = morph_target != "route" \|\| !home_landing;/);
+test('route back into Search keeps opaque backing and moves only transform and opacity', () => {
+  assert.match(css, /body\.nav-exiting-search \.search-screen\.search-under \{\s*visibility: visible !important;/);
+  assert.doesNotMatch(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under/);
+  assert.match(app, /const routeSearchReturn = window\.__hkPrepareRouteSearchReturn\?\.\(el\);\s*el.setAttribute\("\{attr\}"/);
+  assert.match(app, /if \(routeSearchReturn && el.getAnimations\) \{\{\s*const exit = el.getAnimations\(\).find\(\(animation\) => animation.transitionProperty === "transform"\);\s*dioxus.send\(\{\{ id: "", kind: exit \? "wait" : "now" \}\}\);/);
+  assert.match(app, /await Promise.race\(\[exit.finished.catch/);
+  assert.match(css, /\.route-search-return > \.search-screen\.search-under \{\s*background: #fff;\s*visibility: visible;/);
+  assert.match(css, /opacity: var\(--route-search-progress\);\s*transform: scale\(calc\(0\.97 \+ 0\.03 \* var\(--route-search-progress\)\)\)/);
+  assert.match(css, /opacity: calc\(1 - var\(--route-search-progress\)\);\s*transform: translateY\(calc\(var\(--route-sheet-compact\) \* 0\.55 \* var\(--route-search-progress\)\)\)/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.app-shell\.route-search-return \{\s*--route-search-duration: 0ms;/);
+});
+
+test('home route exits reveal the retained Home before starting the slide', () => {
+  assert.match(app, /let morph_close = morph_target != "route"\s*\|\| \(!home_landing && !matches!\(peek_next, Screen::Search\(_\)\)\);/);
+  assert.match(app, /home_under && NAV_EXITING\(\) && !matches!\(displayed, Screen::Route\(_\)\)/);
+  assert.match(app, /const homeRoute = \{home_landing\} && "\{morph_target\}" === "route";\s*if \(homeRoute\) el\?\.setAttribute\("data-return-home", ""\);/);
+  assert.match(app, /__hkMorphFlipCancel\(\{home_landing\} && !homeRoute \? "hold" : undefined\)/);
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
   const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
@@ -63,8 +140,8 @@ test('home route returns restore the pre-route camera during the exit', () => {
   const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(map, /let homeCameraBeforeRoute = null;/);
   assert.match(map, /function captureHomeCamera\(\) \{[\s\S]*center: map\.getCenter\(\)[\s\S]*padding: map\.getPadding/);
-  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*duration: 340/);
-  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*layoutChanged[\s\S]*padding,[\s\S]*refreshPadding/);
+  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*duration: cameraDuration\(340\)/);
+  assert.match(map, /function restoreHomeCamera\(\) \{[\s\S]*layoutChanged[\s\S]*padding,[\s\S]*refreshHomeCameraPadding/);
   assert.match(sheet, /src\.closest\("\.nearby-sheet"\)[\s\S]*window\.hkMap\?\.captureHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.restoreHomeCamera\?/);
   assert.match(app, /window\.hkMap\?\.clearHomeCamera\?/);
@@ -74,8 +151,8 @@ test('home route returns restore the pre-route camera during the exit', () => {
   assert.match(app, /"native-back" =>[\s\S]*close_navigation_back/);
   assert.match(app, /fn pop_route_stop[\s\S]*?\n\}\n\nfn handle_navigation_back/);
   assert.doesNotMatch(app.match(/fn pop_route_stop[\s\S]*?\n\}/)?.[0] || '', /push_browser_history/);
-  assert.match(map, /homeCameraRestoreUntil = Date\.now\(\) \+ 900/);
-  assert.match(map, /Date\.now\(\) > homeCameraRestoreUntil[\s\S]*recenter\(true\)/);
+  assert.match(map, /const restored = homeCameraReturn;\s*homeCameraReturn = null;/);
+  assert.match(map, /if \(!restored\) \{\s*window\.hkMap\.recenter\(true\)/);
   assert.match(map, /function sheetLayoutRect[\s\S]*DOMMatrixReadOnly[\s\S]*rect\.top - matrix\.m42/);
   assert.match(map, /const rect = sheetLayoutRect\(sheet\);/);
 });
@@ -117,16 +194,76 @@ test('element morphs stay single-motion in Safari layouts', () => {
   assert.ok(css.includes('body.morph-closing .route-detail[data-dismissed],\nbody.morph-closing .journey-screen[data-dismissed] {\n  transform: none !important;\n  transition: none !important;'));
 });
 
+test('wide Search to Route uses local tablet coordinates and a reversible desktop column', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /setProperty\(prefix \+ "-shell-width", sr.right - sr.left \+ "px"\)/);
+  for (const edge of ['top', 'right', 'bottom', 'left']) {
+    assert.ok(css.includes(`var(--morph-local-${edge}, var(--morph-from-${edge},`));
+    assert.ok(css.includes(`--morph-local-${edge}: calc(`));
+  }
+  assert.match(css, /min-width: 1180px[\s\S]*animation: route-column-in 260ms/);
+  assert.match(css, /@media \(min-width: 600px\) and \(min-height: 480px\) \{\s*body\.nav-exiting-search \.route-detail\[data-dismissed\][\s\S]*?transform: translateX\(24px\) !important/);
+  assert.match(css, /body.nav-exiting-search \.route-detail\[data-dismissed\] \{\s*opacity: 0;\s*animation: none;/);
+  assert.match(css, /data-morph-done="route"[^\n]*\.route-detail:not\(\[data-dismissed\]\) \{\s*animation: none;/);
+  assert.match(sheet, /event.animationName !== "route-column-in"/);
+  assert.match(app, /const clipExit = \{morph_close\} && !crossColumn/);
+});
+
+test('Search route tools wait behind the surface and the anchor gives feedback on click', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /if \(target === "route"\) \{\s*src.setAttribute\("data-route-opening", ""\)/);
+  assert.match(sheet, /src.removeAttribute\("data-route-opening"\)/);
+  assert.match(css, /\[data-morph-src="route"\]\[data-route-opening\] \{\s*outline:/);
+  assert.match(css, /data-morph-origin-key\^="search-"[^\n]* > \.route-map-tools \{\s*animation: route-tools-enter [^;]* 120ms both/);
+  assert.match(css, /@keyframes route-tools-enter \{\s*from \{ opacity: 0;/);
+});
+
 test('splash stays up until the persisted onboarding state is known', () => {
   assert.match(app, /Delay::new\(Duration::from_millis\(750\)\)\.await;[\s\S]*?while onboarded\.peek\(\)\.is_none\(\)[\s\S]*?dismiss_splash/);
   assert.match(app, /if main_css_ready\(\) && onboarded\(\)\.is_some\(\) \{\s*dismiss_splash/);
 });
 
+test('Home-family sheets exit without holding or restarting the Home overlay', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(app, /let home_landing = is_home_family\(&peek_next\) && !is_home_family\(&leaving_screen\)/);
+  assert.match(app, /if !leaving_route\s*&& !is_home_family\(&leaving_screen\)[\s\S]*?hk-spring-back/);
+  assert.doesNotMatch(sheet, /addEventListener\("hk-back"/);
+  assert.match(css, /\.favourites-backdrop\[data-closing\] > \.favourites-sheet \{\s*animation-name: regular-panel-out/);
+});
+
+test('walk navigation crossfades its visible chrome with the kept-alive detail', () => {
+  assert.doesNotMatch(app, /"data-morph-src": "walknav"/);
+  assert.doesNotMatch(css, /data-morph-active="walknav"/);
+  assert.match(css, /:has\(> \.walk-nav:not\(\[data-closing\]\)\)[^{]*\.nav-under \{\s*visibility: visible !important;\s*animation: walk-detail-out var\(--walk-nav-handoff\)/);
+  assert.match(css, /animation: walk-nav-in var\(--walk-nav-handoff\)/);
+});
+
+test('photo viewer owns its history entry and shares one animated close', () => {
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /history\.pushState\(\{ hkAmenityPhoto: src \}/);
+  assert.match(sheet, /else if \(photoSession\?\.inHistory\) \{\s*photoSession\.inHistory = false;\s*photoSession\.requestClose\(\);\s*return true;/);
+  assert.match(app, /addEventListener\("popstate", \(event\) => \{\s*if \(window\.__hkPhotoPopstate\?\.\(event\.state\)\) return;/);
+  assert.match(sheet, /if \(session\.inHistory\) window\.history\.back\(\);[\s\S]*?animation\.finished/);
+  assert.match(sheet, /if \(!exitFinished \|\| session\.inHistory\) return;[\s\S]*?photo\.focus/);
+  assert.match(sheet, /if \(key\.key === "Escape"\) \{\s*key\.preventDefault\(\);\s*requestClose\(\)/);
+  assert.match(sheet, /close\.addEventListener\("click", requestClose\)/);
+  assert.match(app, /if \(window\.__hkPhotoClose\?\.\(\)\) return;/);
+});
+
+test('only discrete Home filters animate the still-mounted results viewport', () => {
+  const filter = app.split('fn toggle_home_mode')[1].split('fn nearby_for_modes')[0];
+  assert.match(filter, /prefers-reduced-motion: reduce[\s\S]*\.nearby-list[\s\S]*__hkFilterFade\?\.cancel\(\)[\s\S]*duration: 130/);
+  assert.equal((app.match(/__hkFilterFade =/g) || []).length, 1);
+  assert.match(css, /\.mode-chip\[aria-pressed="true"\]::after \{\s*opacity: 0\.8/);
+});
+
 test('exit unmounts wait for the visible animations to finish', () => {
   const onboarding = readFileSync(`${__dirname}/../src/ui/onboarding.rs`, 'utf8');
-  assert.match(onboarding, /FINISH_DELAY: Duration = Duration::from_millis\(1_200\)/);
+  assert.match(onboarding, /event\.animation_name\(\) == "onboarding-exit"[\s\S]*?finish_once/);
+  assert.match(onboarding, /Delay::new\(FINISH_FALLBACK\)/);
   const delays = [...css.matchAll(/\.confetti:nth-child\(\d+\) \{[\s\S]*?animation-delay: (\d+)ms;/g)].map((match) => Number(match[1]));
-  assert.ok(Math.max(...delays) + 1000 <= 1200, 'last confetti piece must finish before onboarding unmounts');
+  assert.ok(Math.max(...delays) + 1000 <= 1400, 'fallback must allow the full decorative sequence');
+  assert.match(css, /\.onboarding-container\.finishing \{\s*animation: onboarding-exit 1ms linear both;/);
   assert.match(app, /transition: opacity 260ms ease-out/);
   assert.match(app, /dismiss_splash[\s\S]*?Delay::new\(Duration::from_millis\(300\)\)/);
   assert.match(app, /node\.addEventListener\("transitionend"/);
@@ -144,6 +281,22 @@ test('route close keeps its rendered state through the exit animation', () => {
   const closeButton = app.split('class: "map-tool close"')[1]?.split('CloseIcon')[0];
   assert.ok(closeButton, 'missing route close button');
   assert.doesNotMatch(closeButton, /map::clear\(\)/);
+});
+
+test('navigation exit waits for matching motion, including a separate frame-driven child', () => {
+  assert.match(app, /frameDrivenNode !== el\) exitTargets.push\(frameDrivenNode\)/);
+  assert.match(app, /pendingExitTargets = exitTargets.length/);
+  assert.match(app, /event.target === node &&\s*exitAnimation === event.animationName/);
+  assert.match(app, /node.addEventListener\("animationcancel", finishAnimation, opts\)/);
+  assert.match(app, /node.addEventListener\("transitioncancel", finishTransition, opts\)/);
+  assert.doesNotMatch(app, /node.addEventListener\("transitionend"[^\n]*once/);
+});
+
+test('live-source menu stays mounted through the shared Presence exit', () => {
+  assert.match(app, /presence.set\(MotionPresence::Closing\);[\s\S]*animation.finished[\s\S]*presence.set\(MotionPresence::Closed\);/);
+  assert.match(app, /if source_menu\(\) != MotionPresence::Closed\s*\{\s*div \{ class: "live-source-menu"/);
+  assert.match(css, /\.live-source-menu\[data-presence-exit\],[\s\S]*?animation: live-source-exit var\(--motion-popover-exit\)/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*?\.live-source-menu\[data-presence-exit\],[\s\S]*?animation: none/);
 });
 
 test('journey sheets do not turn drags into text selection', () => {

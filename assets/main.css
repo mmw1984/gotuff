@@ -1,6 +1,9 @@
 /* Font faces are injected by the app shell with fingerprinted asset URLs. */
 
 :root {
+  --motion-popover-enter: 160ms;
+  --motion-popover-exit: 120ms;
+  --search-morph-curve: cubic-bezier(0.3, 0.8, 0.3, 1);
   --sat: 0px;
   --sab: 0px;
   --sal: 0px;
@@ -114,20 +117,11 @@ button:disabled {
   position: absolute;
   z-index: 0;
   inset: 0;
-  box-sizing: content-box;
-  padding-bottom: var(--nearby-sheet-radius, 0px);
   background: #e9e5e1;
 }
 
 .home-page {
   --nearby-sheet-radius: 24px;
-}
-
-/* Wheels: the map fills the whole screen behind the sheet. A 60vh map left a
-   hard-edged #f6f6f6 slab exposed while the card springs up — the "white
-   rectangle" artifact. */
-.home-page .map-root {
-  height: 100%;
 }
 
 .maplibregl-map {
@@ -283,6 +277,7 @@ button:disabled {
 }
 
 .mode-chip {
+  position: relative;
   display: flex;
   min-width: 0;
   max-width: calc(100vw - 32px);
@@ -308,6 +303,27 @@ button:disabled {
 .mode-chip.selected {
   background: #000;
   color: #fff;
+}
+
+.mode-chip[aria-pressed]::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid currentColor;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 130ms ease-out;
+}
+
+.mode-chip[aria-pressed="true"]::after {
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-chip[aria-pressed]::after {
+    transition: none;
+  }
 }
 
 .mode-chip > span:last-child {
@@ -1033,20 +1049,13 @@ button:disabled {
   transition: none !important;
 }
 
-/* Once the route entry has landed, the kept-alive Home overlay is stateful
-   backing for Back, not visible content. Keeping it painted underneath lets
-   rows/chips bleed through the route detail's transparent map region. Back
-   marks it home-returning instead of clearing data-morph-done: the same DOM
-   is revealed underneath the exit while the route's entry animation remains
-   locked against a replay. */
-html[data-morph-done="route"] .home-overlay.morph-under {
+/* The transparent map region must not show the scrolled Home backing.
+   Keep its DOM and scroll position for Back without painting it on entry. */
+.app-shell:has(> :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen))
+  > .home-overlay.morph-under:not(.home-returning),
+.app-shell:has(> .search-screen.search-fresh) > .home-overlay {
   visibility: hidden;
   opacity: 0;
-}
-
-html[data-morph-done="route"] .home-overlay.morph-under.home-returning {
-  visibility: visible;
-  opacity: 1;
 }
 
 /* While a route exit is rebuilding Home underneath, the remounted sheet can
@@ -1077,28 +1086,6 @@ body.nav-exiting-search .search-screen.search-under {
   visibility: visible !important;
 }
 
-/* Route → Search morph-back: reveal Search through the inverse clip while
-   Route shrinks into its row. Without this the opaque search page becomes
-   fully visible at the first exit frame, hiding the shared map before the
-   morph has actually moved there — the single-frame white flash. */
-body.morph-closing.nav-exiting-search .search-screen.search-under {
-  animation: morph-reveal 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
-}
-
-@keyframes morph-reveal {
-  from {
-    clip-path: inset(
-      var(--morph-to-top, 40vh) var(--morph-to-right, 0px)
-      var(--morph-to-bottom, 40vh) var(--morph-to-left, 0px)
-      round var(--morph-to-radius, 14px)
-    );
-  }
-
-  to {
-    clip-path: inset(0px 0px 0px 0px round var(--search-to-radius, 28px));
-  }
-}
-
 .search-morph-pill {
   display: none;
 }
@@ -1122,7 +1109,6 @@ body.morph-closing.nav-exiting-search .search-screen.search-under {
 }
 
 .search-screen:is(.search-fresh, .search-closing) {
-  --search-morph-curve: cubic-bezier(0.3, 0.8, 0.3, 1);
   --search-pill-insets:
     var(--search-from-top, 0px) var(--search-from-right, 0px)
     var(--search-from-bottom, 0px) var(--search-from-left, 0px);
@@ -2018,6 +2004,51 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
     inset 0 -1px 0 rgba(0, 0, 0, 0.2);
 }
 
+[data-morph-src="route"][data-route-opening] {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+.route-entry-preview {
+  position: absolute;
+  z-index: 6;
+  inset: 0;
+  contain: layout paint style;
+  pointer-events: none;
+}
+
+.route-entry-preview::before {
+  position: absolute;
+  inset: calc(57% - 52px) 0 0;
+  background: linear-gradient(transparent, white 52px);
+  content: "";
+}
+
+.route-entry-preview-label {
+  position: absolute;
+  inset: calc(57% + 12px) 18px auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: #35393a;
+  color: white;
+}
+
+.route-entry-preview-label span:first-child {
+  flex: none;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.route-entry-preview-label span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .result-number {
   flex: 0 0 auto;
   min-width: 70px;
@@ -2433,6 +2464,23 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   animation: route-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
+html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .map-tool.close,
+html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .route-map-tools {
+  animation: route-tools-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) 120ms both;
+}
+
+@keyframes route-tools-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .map-tool.close,
+  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .route-map-tools {
+    animation: none;
+  }
+}
+
 .map-tool {
   display: flex;
   width: 40px;
@@ -2658,7 +2706,25 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   -webkit-backdrop-filter: blur(18px);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
   transform-origin: bottom right;
-  animation: live-source-pop 160ms ease-out both;
+  animation: live-source-pop var(--motion-popover-enter) ease-out both;
+}
+
+.live-source-menu[data-presence-exit],
+.route-detail[data-dismissed] .live-source-menu {
+  animation: live-source-exit var(--motion-popover-exit) ease-in both;
+}
+
+@keyframes live-source-exit {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.94); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-source-menu,
+  .live-source-menu[data-presence-exit],
+  .route-detail[data-dismissed] .live-source-menu {
+    animation: none;
+  }
 }
 
 @keyframes live-source-pop {
@@ -4415,6 +4481,53 @@ button.favourite-card:active {
   box-shadow: 0 1px 5px rgba(20, 34, 37, 0.14);
 }
 
+.settings-search-segments {
+  --segment-gap: 3px;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--segment-gap);
+}
+
+.settings-search-segments .settings-segment {
+  position: relative;
+}
+
+.settings-search-segments .settings-segment.selected {
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings-selection-pill {
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px - var(--segment-gap)) / 2);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(20, 34, 37, 0.14);
+  pointer-events: none;
+  transform: translateX(0);
+  transition: transform 200ms var(--search-morph-curve);
+}
+
+.settings-search-segments[data-selection="b"] .settings-selection-pill {
+  transform: translateX(calc(100% + var(--segment-gap)));
+}
+
+html[data-perf="low"] .settings-selection-pill {
+  transition-duration: 120ms;
+}
+
+html[data-perf="critical"] .settings-selection-pill {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html .settings-selection-pill {
+    transition: none !important;
+  }
+}
+
 .settings-toggle {
   position: relative;
   flex: 0 0 auto;
@@ -4536,6 +4649,15 @@ button.favourite-card:active {
   }
 }
 
+.onboarding-container.finishing {
+  animation: onboarding-exit 180ms ease-out 880ms both;
+}
+
+@keyframes onboarding-exit {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
 .progress-dots {
   display: flex;
   justify-content: center;
@@ -4571,6 +4693,10 @@ button.favourite-card:active {
   height: 100%;
   touch-action: pan-y;
   transition: transform 280ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+.onboarding-page-wrapper.dragging {
+  transition: none;
 }
 
 .onboarding-page {
@@ -4828,6 +4954,10 @@ button.favourite-card:active {
 
   .confetti {
     display: none;
+  }
+
+  .onboarding-container.finishing {
+    animation: onboarding-exit 1ms linear both;
   }
 
   .onboarding-page-wrapper,
@@ -5639,12 +5769,25 @@ button.favourite-card:active {
 
 /* Walking navigation: the map fills the screen and the overlay only draws
    the two cards, so every tap between them reaches the canvas. */
+:root { --walk-nav-handoff: 260ms; }
+
 .walk-nav {
   position: fixed;
   z-index: 60;
   inset: 0;
   pointer-events: none;
-  animation: walk-nav-in 260ms ease-out;
+  animation: walk-nav-in var(--walk-nav-handoff) ease-out;
+}
+
+.app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header).nav-under {
+  visibility: visible !important;
+  animation: walk-detail-out var(--walk-nav-handoff) ease-out both;
+  animation-duration: var(--walk-nav-handoff) !important;
+}
+
+@keyframes walk-detail-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 .walk-nav-instruction {
@@ -6010,15 +6153,12 @@ html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail,
 html[data-morph-active="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
 html[data-morph-active="detail"] .journey-screen.detail-screen,
 html[data-morph-active="picker"] .destination-picker,
-html[data-morph-active="walknav"] .walk-nav,
 html[data-morph-active="amenity"] .amenity-spot,
 html[data-morph-active="station"] .sheet-backdrop > .station-sheet {
   animation: morph-open 380ms cubic-bezier(0.3, 0.8, 0.3, 1) both;
 }
 
-/* Route open mirrors its exit: the home sheet slides down out (driven by
-   sheet-drag.js) while the detail pushes up from the bottom — same motion
-   pair as the dismiss, reversed. No clip morph on this target. */
+/* Home routes push up over the map instead of clipping from the row. */
 html[data-morph-active="route"]:not([data-morph-origin-key^="search-"]) .route-detail {
   animation: screen-push-in 340ms cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -6056,11 +6196,18 @@ body.morph-sheet-return .home-bottom-glass {
    the replay reads as the card vanishing then popping back. Any replayed
    animation just completes instantly. No !important so morph-close still
    wins on real Back exits. */
-html[data-morph-done="route"] .route-detail,
+html[data-morph-done="route"]:not([data-morph-active="route"]) .route-detail:not([data-dismissed]) {
+  animation: none;
+}
+
+html[data-morph-active="route"][data-morph-origin-key^="search-"]
+  .route-detail[data-route-entry-adopted]:not([data-dismissed]) {
+  animation: none;
+}
+
 html[data-morph-done="journey"] .journey-screen:not(.nav-under):not(.detail-screen),
 html[data-morph-done="detail"] .journey-screen.detail-screen,
 html[data-morph-done="picker"] .destination-picker,
-html[data-morph-done="walknav"] .walk-nav,
 html[data-morph-done="amenity"] .amenity-spot,
 html[data-morph-done="station"] .sheet-backdrop > .station-sheet {
   animation-duration: 0s;
@@ -6076,8 +6223,47 @@ body.morph-closing .journey-screen[data-dismissed] {
   animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
 }
 
+.app-shell.route-search-return {
+  --route-search-duration: 260ms;
+  --route-search-ease: cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+.route-search-return.route-search-scrubbing,
+html[data-perf="critical"] .app-shell.route-search-return {
+  --route-search-duration: 0ms;
+}
+
+/* Keep the white Search backing opaque; only its content fades in. */
+.route-search-return > .search-screen.search-under {
+  background: #fff;
+  visibility: visible;
+}
+
+.route-search-return > .search-screen .search-morph-clip {
+  opacity: var(--route-search-progress);
+  transform: scale(calc(0.97 + 0.03 * var(--route-search-progress)));
+  transition: transform var(--route-search-duration) var(--route-search-ease),
+    opacity var(--route-search-duration) var(--route-search-ease);
+}
+
+html .route-search-return > .route-detail[data-return-to-search] {
+  opacity: calc(1 - var(--route-search-progress));
+  transform: translateY(calc(var(--route-sheet-compact) * 0.55 * var(--route-search-progress))) !important;
+  transition: transform var(--route-search-duration) var(--route-search-ease),
+    opacity var(--route-search-duration) var(--route-search-ease) !important;
+  animation: none !important;
+}
+
+@media (min-width: 600px) and (min-height: 480px) {
+  body.nav-exiting-search .route-detail[data-dismissed] {
+    opacity: 0;
+    animation: none;
+    transform: translateX(24px) !important;
+    transition: transform 220ms ease-in, opacity 220ms ease-in !important;
+  }
+}
+
 body.morph-closing .destination-picker[data-closing],
-body.morph-closing .walk-nav[data-closing],
 body.morph-closing .sheet-backdrop[data-closing] > * {
   animation: morph-close 240ms cubic-bezier(0.4, 0, 0.7, 0.3) both;
 }
@@ -6095,8 +6281,10 @@ body.morph-closing .journey-header:not(.nav-under) {
 @keyframes morph-open {
   from {
     clip-path: inset(
-      var(--morph-from-top, 40vh) var(--morph-from-right, 0px)
-      var(--morph-from-bottom, 40vh) var(--morph-from-left, 0px)
+      var(--morph-local-top, var(--morph-from-top, 40vh))
+      var(--morph-local-right, var(--morph-from-right, 0px))
+      var(--morph-local-bottom, var(--morph-from-bottom, 40vh))
+      var(--morph-local-left, var(--morph-from-left, 0px))
       round var(--morph-from-radius, 14px)
     );
   }
@@ -6129,6 +6317,10 @@ body.morph-closing .journey-header:not(.nav-under) {
 /* Page-transition animations added with the seamless-navigation pass: no
    motion under reduced-motion — pages simply appear/dismiss. */
 @media (prefers-reduced-motion: reduce) {
+  .app-shell.route-search-return {
+    --route-search-duration: 0ms;
+  }
+
   /* The origin-qualified flip selectors outrank .route-detail. */
   html[data-morph-active="route"] .route-detail,
   html[data-morph-active="route"]:not([data-morph-origin-key^="search-"]) .route-detail,
@@ -6144,6 +6336,11 @@ body.morph-closing .journey-header:not(.nav-under) {
     animation: none;
   }
 
+  .app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header).nav-under {
+    visibility: hidden !important;
+    animation: none;
+  }
+
   .destination-picker[data-closing],
   .walk-nav[data-closing],
   .sheet-backdrop[data-closing],
@@ -6154,7 +6351,6 @@ body.morph-closing .journey-header:not(.nav-under) {
   body.morph-closing .route-detail[data-dismissed],
   body.morph-closing .journey-screen[data-dismissed],
   body.morph-closing .destination-picker[data-closing],
-  body.morph-closing .walk-nav[data-closing],
   body.morph-closing .sheet-backdrop[data-closing] > *,
   body.morph-closing .amenity-spot[data-closing],
   body.morph-closing .journey-header {
@@ -6283,31 +6479,6 @@ html[data-perf="critical"] .eta-digit {
   opacity: 0.75;
 }
 
-@keyframes search-reveal-reduced {
-  from {
-    opacity: 0;
-    transform: scale(0.985);
-  }
-
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-@keyframes search-reveal-no-motion {
-  from { opacity: 1; }
-  to { opacity: 1; }
-}
-
-html[data-perf="low"] body.morph-closing.nav-exiting-search .search-screen.search-under {
-  animation: search-reveal-reduced 160ms ease-out both !important;
-}
-
-html[data-perf="critical"] body.morph-closing.nav-exiting-search .search-screen.search-under {
-  animation: search-reveal-no-motion 1ms both !important;
-}
-
 /* Tier overrides use !important, so the accessibility fallback must come
    after them to keep reduced-motion Search instant instead of reduced. */
 @media (prefers-reduced-motion: reduce) {
@@ -6319,9 +6490,6 @@ html[data-perf="critical"] body.morph-closing.nav-exiting-search .search-screen.
     animation: search-close-no-motion 1ms !important;
   }
 
-  html[data-perf] body.morph-closing.nav-exiting-search .search-screen.search-under {
-    animation: search-reveal-no-motion 1ms !important;
-  }
 }
 
 /* ===== Amenity screens (廁所 / 水機) ===== */
@@ -6907,6 +7075,13 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
   transition: transform 90ms ease-out;
   will-change: transform;
   pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amenity-photo-viewer,
+  .amenity-photo-stage img {
+    transition: none;
+  }
 }
 
 .amenity-photo-close,
@@ -7575,6 +7750,14 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
     height: 100%;
   }
 
+  .favourites-backdrop[data-closing] > .favourites-sheet {
+    animation-name: regular-panel-out;
+  }
+
+  @keyframes regular-panel-out {
+    to { opacity: 0; transform: translateX(24px); }
+  }
+
   /* ---------- Full-bleed modes: chrome stays centred ---------- */
 
   .walk-nav-instruction {
@@ -7608,6 +7791,16 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
     box-shadow: var(--rw-shadow);
     pointer-events: auto;
     animation: regular-panel-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {
+    --morph-local-top: calc(var(--morph-from-top) - var(--rw-inset-t));
+    --morph-local-right: calc(var(--morph-from-right) - var(--rw-inset-r));
+    --morph-local-bottom: calc(var(--morph-from-bottom) - var(--rw-inset-b));
+    --morph-local-left: calc(
+      var(--morph-from-left) + var(--rw-panel-w) + var(--rw-inset-r) -
+        var(--morph-from-shell-width)
+    );
   }
 
   .route-detail::before,
@@ -7656,6 +7849,15 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
    two columns frame a clear central viewport instead of stretching one
    phone sheet across the screen. */
 @media (min-width: 1180px) and (min-height: 640px) {
+  @keyframes route-column-in {
+    from { opacity: 0; translate: 24px 0; }
+    to { opacity: 1; translate: 0 0; }
+  }
+
+  html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {
+    animation: route-column-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+
   :root {
     --rw-panel-w: clamp(420px, 30vw, 520px);
     --rw-nav-w: clamp(370px, 27vw, 440px);
@@ -7787,8 +7989,17 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
 }
 
 @media (min-width: 600px) and (min-height: 480px) and (prefers-reduced-motion: reduce) {
-  .route-detail,
-  html[data-morph-active="route"] .route-detail {
+  .favourites-backdrop[data-closing] > .favourites-sheet {
     animation: none;
+  }
+
+  .route-detail,
+  html[data-morph-active="route"] .route-detail,
+  html[data-morph-active="route"][data-morph-origin-key^="search-"] .route-detail {
+    animation: none;
+  }
+
+  body.nav-exiting-search .route-detail[data-dismissed] {
+    transition: none !important;
   }
 }

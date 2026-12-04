@@ -29,7 +29,6 @@
   let routeProvisional = false;
   let selectedStop = null;
   let pendingFit = null;
-  let pendingFocus = null;
   let lastFitCoordinates = null;
   let lastFitFocus = null;
   let resizeFitTimer = 0;
@@ -39,7 +38,7 @@
   // makes the map participate in the return motion instead of drifting only
   // after Home has already landed.
   let homeCameraBeforeRoute = null;
-  let homeCameraRestoreUntil = 0;
+  let homeCameraReturn = null;
   let homeCameraPaddingTicket = 0;
   // A fresh fix that beat the map load: consumed by the load handler, which
   // jumps the camera onto it before the splash lifts.
@@ -49,6 +48,31 @@
   // in-progress gestures in MapLibre, so they are deferred until the
   // gesture ends instead of fighting it.
   let userCameraGesture = false;
+  const cameraIntent = { view: null, owner: null, revision: 0 };
+
+  function cameraView() {
+    return document.querySelector(".walk-nav, .destination-picker, .route-detail, .journey-screen:not(.nav-under), .amenity-spot, .amenity-screen:not(.under-spot)") ||
+      document.querySelector(".search-screen:not(.search-prewarm):not(.search-under)") ||
+      document.querySelector(".home-overlay");
+  }
+
+  function claimCamera(owner) {
+    cameraIntent.view = cameraView();
+    cameraIntent.owner = owner;
+    cameraIntent.revision += 1;
+  }
+
+  function gestureOwnsCamera(view = cameraView()) {
+    return userCameraGesture || (cameraIntent.view === view && cameraIntent.owner === "gesture");
+  }
+
+  function passiveCameraBlocked(view = cameraView()) {
+    return gestureOwnsCamera(view) || (cameraIntent.view === view && cameraIntent.owner === "selection");
+  }
+
+  function cameraDuration(duration) {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : duration;
+  }
   let pinMarkers = [];
   let pinRenderToken = 0;
   let selectedMarker = null;
@@ -172,7 +196,7 @@
 
   function captureHomeCamera() {
     if (!loaded) return;
-    homeCameraPaddingTicket += 1;
+    clearHomeCamera();
     homeCameraBeforeRoute = {
       center: map.getCenter(),
       zoom: map.getZoom(),
@@ -189,13 +213,13 @@
     if (!loaded || !homeCameraBeforeRoute) return false;
     const camera = homeCameraBeforeRoute;
     homeCameraBeforeRoute = null;
-    homeCameraRestoreUntil = Date.now() + 900;
-    userCameraGesture = false;
+    claimCamera("restore");
     const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
     const layoutChanged =
       camera.viewportWidth !== window.innerWidth ||
       camera.viewportHeight !== window.innerHeight ||
       camera.wide !== wide;
+    homeCameraReturn = { layoutChanged };
     // While Home is sliding back in, its sheet still carries the temporary
     // translateY, so measuring it here would produce the same wrong padding
     // as restoring stale wide-layout insets after a resize. Keep the exact
@@ -210,31 +234,34 @@
       pitch: camera.pitch,
       bearing: camera.bearing,
       padding,
-      duration: 340,
-      essential: true,
+      duration: cameraDuration(340),
     });
-    if (layoutChanged) {
-      const ticket = ++homeCameraPaddingTicket;
-      const refreshPadding = (attempt = 0) => {
-        if (ticket !== homeCameraPaddingTicket) return;
-        const sheet = document.querySelector(".nearby-sheet");
-        if (sheet?.style.transform && attempt < 10) {
-          window.setTimeout(() => refreshPadding(attempt + 1), 80);
-          return;
-        }
-        const current = homePadding().padding;
-        if (current) {
-          map.easeTo({ padding: current, duration: 120, essential: true });
-        }
-      };
-      window.setTimeout(() => refreshPadding(), 300);
-    }
     return true;
+  }
+
+  function refreshHomeCameraPadding(home, ticket, attempt = 0) {
+    if (ticket !== homeCameraPaddingTicket || cameraIntent.owner !== "restore" ||
+        userCameraGesture || navActive ||
+        document.querySelector(".home-page .home-overlay") !== home) return;
+    if (map.isEasing()) {
+      window.setTimeout(() => refreshHomeCameraPadding(home, ticket, attempt), 80);
+      return;
+    }
+    const sheet = document.querySelector(".nearby-sheet");
+    if (sheet?.style.transform && attempt < 10) {
+      window.setTimeout(() => refreshHomeCameraPadding(home, ticket, attempt + 1), 80);
+      return;
+    }
+    const padding = homePadding().padding;
+    if (padding) {
+      map.easeTo({ padding, duration: cameraDuration(120) });
+    }
   }
 
   function clearHomeCamera() {
     homeCameraPaddingTicket += 1;
     homeCameraBeforeRoute = null;
+    homeCameraReturn = null;
   }
 
   function homePadding() {
@@ -292,8 +319,49 @@
   let backPanel = null;
   let backClose = null;
   let nativeDetailBack = false;
+  let backExitObserver = null;
+  let stepStopBack = false;
+  let backSearchShell = null;
+  function routeSearchShell(panel) {
+    if (!panel?.hasAttribute("data-return-to-search") ||
+        window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return null;
+    const shell = panel.parentElement;
+    return shell?.querySelector(".search-screen.search-under") ? shell : null;
+  }
+  function setRouteSearchProgress(shell, progress) {
+    shell.style.setProperty("--route-search-progress", progress);
+  }
+  window.__hkPrepareRouteSearchReturn = (panel) => {
+    const shell = routeSearchShell(panel);
+    if (!shell) return;
+    window.__hkCancelSearchRoutePreview?.();
+    clearTimeout(backTimer);
+    backPanel = panel;
+    backSearchShell = shell;
+    if (!shell.classList.contains("route-search-return")) {
+      shell.classList.add("route-search-return", "route-search-scrubbing");
+      setRouteSearchProgress(shell, 0);
+    }
+    void panel.offsetWidth;
+    shell.classList.remove("route-search-scrubbing");
+    setRouteSearchProgress(shell, 1);
+    backExitObserver?.disconnect();
+    backExitObserver = new MutationObserver(() => {
+      if (!panel.isConnected) clearBack();
+    });
+    backExitObserver.observe(shell, { childList: true });
+    return true;
+  };
   function clearBack() {
     clearTimeout(backTimer);
+    backExitObserver?.disconnect();
+    backExitObserver = null;
+    nativeDetailBack = false;
+    if (backSearchShell) {
+      backSearchShell.classList.remove("route-search-return", "route-search-scrubbing");
+      backSearchShell.style.removeProperty("--route-search-progress");
+      backSearchShell = null;
+    }
     if (backPanel) {
       backPanel.style.transition = "";
       backPanel.style.transform = "";
@@ -324,7 +392,9 @@
     // Android can emit a zero-progress started event even for the back
     // button. Do not arm drag state for that alone; committing still has to
     // behave like the close button, not like a cancelled drag.
-    if (progress <= 0) return;
+    if (progress <= 0 && !backSearchShell) return;
+    if (document.querySelector(".live-source-menu, .amenity-photo-viewer")) return;
+    if (stepStopBack) return;
     // Wheels model: the sheet panel slides down translateY(p·10vh), a dim
     // overlay fades in over the map, and the close button arms red — the
     // rest of the page does not move.
@@ -332,8 +402,24 @@
     // must slide them exactly like a route page.
     const detailPage =
       document.querySelector(".route-detail") ||
-      document.querySelector(".journey-screen");
+      document.querySelector(".journey-screen:not(.nav-under)");
+    if (!backPanel && detailPage?.hasAttribute("data-back-step")) {
+      stepStopBack = true;
+      return;
+    }
     if (detailPage) {
+      if (detailPage.hasAttribute("data-route-entry-adopted")) window.__hkCancelSearchRoutePreview?.();
+      const searchShell = routeSearchShell(detailPage);
+      if (searchShell) {
+        if (document.documentElement.dataset?.perf === "critical" ||
+            detailPage.hasAttribute("data-dismissed")) return;
+        clearTimeout(backTimer);
+        backPanel = detailPage;
+        backSearchShell = searchShell;
+        searchShell.classList.add("route-search-return", "route-search-scrubbing");
+        setRouteSearchProgress(searchShell, progress);
+        return;
+      }
       if (!backPanel) {
         backPanel = detailPage;
         backPanel.style.transition = "none";
@@ -399,6 +485,14 @@
   // back always springs the panel home — the leaving case unmounts it a frame
   // later regardless.
   const restoreBack = () => {
+    stepStopBack = false;
+    if (backSearchShell) {
+      if (backPanel?.hasAttribute("data-dismissed")) return;
+      backSearchShell.classList.remove("route-search-scrubbing");
+      setRouteSearchProgress(backSearchShell, 0);
+      backTimer = setTimeout(clearBack, 260);
+      return;
+    }
     if (backPanel) {
       backPanel.style.transition = "transform 200ms cubic-bezier(.2,1.4,.4,1)";
       backPanel.style.transform = "translateY(0)";
@@ -441,6 +535,10 @@
     restoreBack();
   };
   const commitNativeBack = () => {
+    if (stepStopBack) {
+      stepStopBack = false;
+      return;
+    }
     if (backPanel?.classList?.contains("search-screen")) {
       if (backDim) backDim.style.opacity = "0";
       backTimer = setTimeout(clearBack, 210);
@@ -461,10 +559,12 @@
       // the real data-dismissed exit. Cleanup happens after the exit has
       // landed; crucially, the silent popstate that synchronizes browser
       // history must not spring the panel back up in between.
-      backTimer = setTimeout(() => {
-        nativeDetailBack = false;
-        clearBack();
-      }, 260);
+      const exitingPanel = backPanel;
+      backExitObserver?.disconnect();
+      backExitObserver = new MutationObserver(() => {
+        if (!exitingPanel.isConnected) clearBack();
+      });
+      backExitObserver.observe(document.documentElement, { childList: true, subtree: true });
       return;
     }
     commitBack();
@@ -476,52 +576,94 @@
     if (!nativeDetailBack) commitBack();
   });
 
+  let pendingRouteRepaint;
   function kickRepaint() {
     if (!loaded) return;
-    map.resize();
+    const route = document.querySelector(".route-detail");
+    const entrance = route && document.querySelector(".search-under") &&
+      route.getAnimations?.().find(({ id, animationName, playState }) =>
+        playState === "running" && (id === "route-entry-adopted" ||
+          ["morph-open", "screen-push-in", "route-column-in"].includes(animationName))
+      );
+    if (entrance) {
+      if (pendingRouteRepaint !== entrance) {
+        pendingRouteRepaint = entrance;
+        const resume = () => {
+          if (pendingRouteRepaint !== entrance) return;
+          pendingRouteRepaint = undefined;
+          if (route.isConnected) kickRepaint();
+        };
+        entrance.finished.then(resume, resume);
+      }
+      return;
+    }
+    const canvas = map.getCanvas?.();
+    const container = map.getContainer?.();
+    const sizeChanged =
+      !canvas ||
+      !container ||
+      !canvas.clientWidth ||
+      !container.clientWidth ||
+      canvas.clientWidth !== container.clientWidth ||
+      canvas.clientHeight !== container.clientHeight;
+    if (sizeChanged) {
+      map.resize();
+    }
     // triggerRepaint only asks for a frame; on Android WebView the map can
     // have no frame scheduled after a page flip, leaving the grey canvas
-    // backing visible. redraw() performs the render immediately.
+    // backing visible. redraw() performs the render immediately without
+    // toggling canvas opacity (which forced WebView layer re-compositing flashes).
     map.redraw?.();
     map.triggerRepaint();
-    // Force the WebView compositor to invalidate the canvas layer —
-    // resize()+triggerRepaint alone can leave a stale texture strip.
-    const canvas = map.getCanvas();
-    canvas.style.opacity = "0.999";
-    window.setTimeout(() => {
-      canvas.style.opacity = "";
-      map.redraw?.();
-      map.triggerRepaint();
-    }, 60);
   }
 
   let wasHome = false;
   let wasDetail = false;
-  new MutationObserver(() => {
-    const home = !!document.querySelector(".home-page .home-overlay");
+  let shellObserverFrame = null;
+  const syncShellState = () => {
+    shellObserverFrame = null;
+    const homeOverlay = document.querySelector(".home-page .home-overlay");
+    const home = !!homeOverlay;
     const detail =
       !!document.querySelector(".route-detail") ||
       !!document.querySelector(".journey-screen");
+    if (home === wasHome && detail === wasDetail) return;
     if (!home && wasHome && loaded && !detail) resetCameraPadding();
     if (home && !wasHome && loaded) {
+      const restored = homeCameraReturn;
+      homeCameraReturn = null;
+      const ticket = homeCameraPaddingTicket;
       requestAnimationFrame(() => {
-        map.resize();
-        // A Home→Route round trip already restores the exact pre-route
-        // camera. The legacy remount recenter fires in the same window and
-        // otherwise overwrites the pan/zoom the rider had left Home with.
-        if (Date.now() > homeCameraRestoreUntil) {
+        if (document.querySelector(".home-page .home-overlay") !== homeOverlay) return;
+        const canvas = map.getCanvas?.();
+        const container = map.getContainer?.();
+        if (
+          !canvas ||
+          !container ||
+          canvas.clientWidth !== container.clientWidth ||
+          canvas.clientHeight !== container.clientHeight
+        ) {
+          map.resize();
+        }
+        if (!restored) {
           window.hkMap.recenter(true);
+        } else if (restored.layoutChanged) {
+          refreshHomeCameraPadding(homeOverlay, ticket);
         }
       });
     }
-    // WebView compositor can keep stale texture tiles across page
-    // transitions (white/blue blank strip) — kick a repaint when the
-    // home/detail shell flips and again after layout settles.
-    if ((home !== wasHome || detail !== wasDetail) && loaded) {
-      [40, 250, 900].forEach((delay) => window.setTimeout(kickRepaint, delay));
+    // Trigger a single non-destructive repaint after the shell flips without
+    // reallocating the WebGL canvas or toggling opacity.
+    if (loaded) {
+      window.setTimeout(kickRepaint, 40);
     }
     wasHome = home;
     wasDetail = detail;
+  };
+  new MutationObserver(() => {
+    if (shellObserverFrame === null) {
+      shellObserverFrame = requestAnimationFrame(syncShellState);
+    }
   }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 
   function pointFeature(item) {
@@ -650,24 +792,32 @@
   }
 
   function snappedStops(sourceStops, lines) {
-    return lines.length && sourceStops.features.length
-      ? {
-          type: "FeatureCollection",
-          features: sourceStops.features.map((feature) => {
-            const snapped = snapCoordToLines(
-              feature.geometry.coordinates,
-              lines,
-            );
-            return snapped
-              ? {
-                  type: "Feature",
-                  geometry: { type: "Point", coordinates: snapped },
-                  properties: feature.properties,
-                }
-              : feature;
-          }),
-        }
-      : sourceStops;
+    if (!lines.length || !sourceStops.features.length) return sourceStops;
+    // Stops decoded from route-geom.bin already carry pre-projected coordinates
+    // and distanceAlong; skip redundant O(stops * vertices) JS snapping.
+    if (
+      sourceStops.features.every((feature) =>
+        Number.isFinite(feature?.properties?.distanceAlong),
+      )
+    ) {
+      return sourceStops;
+    }
+    return {
+      type: "FeatureCollection",
+      features: sourceStops.features.map((feature) => {
+        const snapped = snapCoordToLines(
+          feature.geometry.coordinates,
+          lines,
+        );
+        return snapped
+          ? {
+              type: "Feature",
+              geometry: { type: "Point", coordinates: snapped },
+              properties: feature.properties,
+            }
+          : feature;
+      }),
+    };
   }
 
   function applyStops() {
@@ -1424,11 +1574,26 @@
     map.addSource("hk-stops", { type: "geojson", data: stops });
     map.addSource("hk-stops-past", { type: "geojson", data: EMPTY });
     map.addSource("hk-stops-future", { type: "geojson", data: EMPTY });
-    map.addSource("hk-route", { type: "geojson", data: route });
-    map.addSource("hk-home-track", { type: "geojson", data: homeTrack });
+    map.addSource("hk-route", {
+      type: "geojson",
+      data: route,
+      buffer: 256,
+      tolerance: 0.25,
+    });
+    map.addSource("hk-home-track", {
+      type: "geojson",
+      data: homeTrack,
+      buffer: 256,
+      tolerance: 0.25,
+    });
     map.addSource("hk-home-stops", { type: "geojson", data: homeStops });
     map.addSource("hk-walk", { type: "geojson", data: walkFeatures() });
-    map.addSource("hk-journey-ride", { type: "geojson", data: journeyRide });
+    map.addSource("hk-journey-ride", {
+      type: "geojson",
+      data: journeyRide,
+      buffer: 256,
+      tolerance: 0.25,
+    });
     map.addSource("hk-journey-walk", { type: "geojson", data: journeyWalk });
     // Registered here rather than on demand: setData on a missing source
     // throws, and navigation can start before the style reports loaded.
@@ -1889,25 +2054,33 @@
   }
 
   function applyPendingFit() {
-    if (!loaded || !pendingFit || userCameraGesture) return;
-    const coordinates = pendingFit;
-    const focus = pendingFocus;
+    if (!loaded || !pendingFit || navActive) return;
+    const { coordinates, focus, view, owner, revision } = pendingFit;
+    if (userCameraGesture && owner === "navigation") return;
     pendingFit = null;
-    pendingFocus = null;
+    if (view !== cameraView() || revision !== cameraIntent.revision ||
+        (owner === "layout" && passiveCameraBlocked(view))) return;
+    claimCamera(owner);
     fitCoordinates(coordinates, focus);
+  }
+
+  function queueFit(coordinates, focus, owner, routeRefinement = false) {
+    const view = cameraView();
+    const revision = cameraIntent.revision;
+    if (owner === "layout" && pendingFit?.owner === "navigation" &&
+        pendingFit.view === view && pendingFit.revision === revision) {
+      if (!loaded && routeRefinement) {
+        pendingFit.coordinates = pendingFit.coordinates.concat(coordinates);
+        pendingFit.focus = focus ?? pendingFit.focus;
+      }
+      return;
+    }
+    pendingFit = { coordinates, focus, owner, view, revision };
+    applyPendingFit();
   }
 
   function fitCoordinates(coordinates, focus) {
     if (!loaded || !coordinates || coordinates.length === 0) return;
-    // The navigation camera owns the map: a route refit would flatten the
-    // top-down tilt and zoom back out to the whole-route frame. Keep the request
-    // as pending so stopNavigation can replay it once the nav camera yields
-    // (Back can arrive before WalkNavigation unmounts).
-    if (navActive) {
-      pendingFit = coordinates;
-      pendingFocus = focus;
-      return;
-    }
     resetCameraPadding();
     // Leaving walking navigation hands over a tilted camera; framing a route
     // or journey must always come back to a north-up, flat view.
@@ -1919,7 +2092,7 @@
         offset: [0, -80],
         pitch: 0,
         bearing: 0,
-        duration: 500,
+        duration: cameraDuration(500),
       });
       return;
     }
@@ -1929,6 +2102,7 @@
         zoom: Math.max(map.getZoom(), 14),
         pitch: 0,
         bearing: 0,
+        duration: cameraDuration(500),
       });
       return;
     }
@@ -1939,7 +2113,7 @@
       maxZoom: 15,
       pitch: 0,
       bearing: 0,
-      duration: 500,
+      duration: cameraDuration(500),
     });
   }
 
@@ -1957,10 +2131,22 @@
     if (!sheet || !rect) return rect;
     const container = sheet.closest?.(".route-detail, .journey-screen");
     if (!container || container.style.transform) return rect;
-    const transform = getComputedStyle(container).transform;
+    const style = getComputedStyle(container);
+    const transform = style.transform;
     if (!transform || transform === "none") return rect;
     try {
       const matrix = new DOMMatrixReadOnly(transform);
+      if (matrix.m11 !== 1 || matrix.m22 !== 1) {
+        const box = container.getBoundingClientRect();
+        const [originX, originY] = style.transformOrigin.split(" ").map(parseFloat);
+        const left = box.left - matrix.m41 - originX * (1 - matrix.m11) +
+          (rect.left - box.left) / matrix.m11;
+        const top = box.top - matrix.m42 - originY * (1 - matrix.m22) +
+          (rect.top - box.top) / matrix.m22;
+        const width = rect.width / matrix.m11;
+        const height = rect.height / matrix.m22;
+        return { top, bottom: top + height, left, right: left + width, height, width };
+      }
       return {
         top: rect.top - matrix.m42,
         bottom: rect.bottom - matrix.m42,
@@ -2035,12 +2221,15 @@
   // sheet instead of remaining pinned to its compact-sheet position.
   let routePaddingFrame = 0;
   function syncRoutePadding() {
-    if (!loaded || navActive || userCameraGesture || routePaddingFrame) return;
+    const view = cameraView();
+    if (!loaded || navActive || gestureOwnsCamera(view) || routePaddingFrame) return;
+    const revision = cameraIntent.revision;
     routePaddingFrame = window.requestAnimationFrame(() => {
       routePaddingFrame = 0;
-      if (!loaded || navActive || userCameraGesture) return;
+      if (!loaded || navActive || gestureOwnsCamera(view) ||
+          revision !== cameraIntent.revision || view !== cameraView()) return;
       if (!document.querySelector(".route-detail, .journey-screen, .amenity-sheet")) return;
-      map.easeTo({ padding: routePadding(), duration: 140, essential: true });
+      map.easeTo({ padding: routePadding(), duration: cameraDuration(140) });
     });
   }
 
@@ -2054,10 +2243,6 @@
       left: 0,
       right: 0,
     };
-  }
-
-  function navReducedMotion() {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
   // Bearing of the walk's first real segment — duplicate vertices would
@@ -2099,6 +2284,7 @@
     // Re-entering navigation (a reroute that restarts the camera) must not
     // leave a stale arrow behind.
     stopNavigation();
+    claimCamera("navigation");
     navActive = true;
     navFollow = true;
     navPosition = path[0];
@@ -2148,7 +2334,7 @@
       pitch: 0,
       bearing: navBearing,
       padding: navPadding(),
-      duration: navReducedMotion() ? 0 : 700,
+      duration: cameraDuration(700),
     });
   }
 
@@ -2179,7 +2365,7 @@
         pitch: 0,
         bearing: navBearing,
         padding: navPadding(),
-        duration: navReducedMotion() ? 0 : 150,
+        duration: cameraDuration(150),
         easing: (t) => t,
       });
     }
@@ -2189,13 +2375,14 @@
     if (!navActive) return;
     navFollow = true;
     if (!navPosition || !loaded) return;
+    claimCamera("navigation");
     map.easeTo({
       center: navPosition,
       zoom: 19,
       pitch: 0,
       bearing: navBearing,
       padding: navPadding(),
-      duration: navReducedMotion() ? 0 : 350,
+      duration: cameraDuration(350),
     });
   }
 
@@ -2261,6 +2448,31 @@
     window.addEventListener("hk-main-css-ready", notify, { once: true });
   }
 
+  function createNativeAssetRange(bridge) {
+    let nativeRangeHttp = bridge?.hasNativeRangeHttp?.() === true;
+    const nativeRangeSync = typeof bridge?.readAssetRange === "function";
+    if (!nativeRangeHttp && !nativeRangeSync) return null;
+    return async (url, offset, length) => {
+      const name = String(url).split("?")[0].split("/").pop();
+      if (nativeRangeHttp) {
+        try {
+          const response = await fetch(
+            `https://hk-local.asset/${encodeURIComponent(name)}?o=${offset}&l=${length}`,
+          );
+          if (response.ok) return await response.arrayBuffer();
+        } catch (_) {
+          nativeRangeHttp = false;
+        }
+      }
+      const b64 = nativeRangeSync && bridge.readAssetRange(name, offset, length);
+      if (!b64) throw new Error(`Asset range failed: ${name}`);
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8.buffer;
+    };
+  }
+
   window.hkMap = {
     async init(elementId, icons) {
       const __mark = (n) => {
@@ -2288,22 +2500,11 @@
         const protocol = new pmtiles.Protocol();
         maplibregl.addProtocol("pmtiles", protocol.tile);
         const localAssets = markerIcons.localAssets || {};
-        // Native byte-range reads from the (uncompressed) APK asset — a
-        // getBytes call pulls only the ~50KB it needs instead of the whole
-        // archive having to land in the JS heap first.
-        const nativeRange = (() => {
-          const bridge = window.HkAndroid;
-          if (typeof bridge?.readAssetRange !== "function") return null;
-          return (url, offset, length) => {
-            const name = String(url).split("?")[0].split("/").pop();
-            const b64 = bridge.readAssetRange(name, offset, length);
-            if (!b64) throw new Error(`Asset range failed: ${name}`);
-            const bin = atob(b64);
-            const u8 = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-            return u8;
-          };
-        })();
+        // Native byte-range reads from the (uncompressed) APK asset:
+        // Prefer async HTTP 206 Partial Content via RangeAssetWebViewClient
+        // (runs on WebView's IO thread pool, zero Base64, zero UI-thread stall),
+        // with the synchronous JNI bridge retained as a safe fallback.
+        const nativeRange = createNativeAssetRange(window.HkAndroid);
         let fontsPakPromise = null;
         const loadFontsPak = () =>
           (fontsPakPromise ??= Promise.all([
@@ -2337,7 +2538,7 @@
             if (!span) return { data: new ArrayBuffer(0) };
             if (nativeRange) {
               return {
-                data: nativeRange(markerIcons.fontsPak, span[0], span[1]).buffer,
+                data: await nativeRange(markerIcons.fontsPak, span[0], span[1]),
               };
             }
             return { data: pak.slice(span[0], span[0] + span[1]) };
@@ -2403,11 +2604,13 @@
               return { data };
             };
             if (nativeRange) {
-              try {
-                return Promise.resolve(
-                  stat(nativeRange(markerIcons.pmtilesUrl, offset, length).buffer),
+              return nativeRange(markerIcons.pmtilesUrl, offset, length)
+                .then(stat)
+                .catch(() =>
+                  tileBytes().then((bytes) =>
+                    stat(bytes.slice(offset, offset + length)),
+                  ),
                 );
-              } catch (_) {}
             }
             return tileBytes().then((bytes) =>
               stat(bytes.slice(offset, offset + length)),
@@ -2438,6 +2641,7 @@
           validateStyle: false,
           crossSourceCollisions: false,
           refreshExpiredTiles: false,
+          preserveDrawingBuffer: true,
         });
         __mark("map-created");
         window.__map = map;
@@ -2469,7 +2673,8 @@
             // A fold/unfold or windowed resize flips the size class, but
             // camera padding persists — re-apply the home insets so stale
             // left/bottom padding can't clip the location dot.
-            if (loaded && !navActive && document.querySelector(".home-page .home-overlay")) {
+            if (loaded && !navActive && !passiveCameraBlocked() &&
+                document.querySelector(".home-page .home-overlay")) {
               const pad = homePadding();
               if (pad.padding) map.setPadding(pad.padding);
             }
@@ -2479,15 +2684,18 @@
             if (
               loaded &&
               !navActive &&
-              !userCameraGesture &&
+              !passiveCameraBlocked() &&
               lastFitCoordinates &&
               document.querySelector(".route-detail, .journey-screen, .amenity-sheet")
             ) {
               window.clearTimeout(resizeFitTimer);
+              const view = cameraView();
+              const revision = cameraIntent.revision;
               resizeFitTimer = window.setTimeout(() => {
                 resizeFitTimer = 0;
-                if (!loaded || navActive || userCameraGesture) return;
-                fitCoordinates(lastFitCoordinates, lastFitFocus);
+                if (!loaded || navActive || passiveCameraBlocked() ||
+                    revision !== cameraIntent.revision || view !== cameraView()) return;
+                queueFit(lastFitCoordinates, lastFitFocus, "layout");
               }, 180);
             }
           }).observe(container);
@@ -2527,7 +2735,10 @@
         });
         for (const name of ["movestart", "zoomstart", "rotatestart", "pitchstart"]) {
           map.on(name, (event) => {
-            if (event.originalEvent) userCameraGesture = true;
+            if (event.originalEvent) {
+              userCameraGesture = true;
+              claimCamera("gesture");
+            }
           });
         }
         map.on("idle", () => {
@@ -2553,8 +2764,8 @@
         });
         map.on("load", () => {
           loaded = true;
-          renderMtrOverlay();
           addLayers();
+          renderMtrOverlay();
           renderPinMarkers();
           renderSelectedMarker();
           renderUserMarker();
@@ -2700,8 +2911,8 @@
     // Route detail's real geometry arrives after the first provisional paint.
     // Replace line, snapped stops and camera request in one bridge call so the
     // map cannot show a frame where only one of the three has advanced.
-    setRouteStopsFit(coordinates, colour, features, focus) {
-      routeProvisional = false;
+    setRouteStopsFit(coordinates, colour, features, focus, provisional = false) {
+      routeProvisional = provisional;
       routeColour = colour || "#0053B9";
       route = {
         type: "FeatureCollection",
@@ -2739,11 +2950,9 @@
       // On compact widths a user-selected boarding stop owns the camera when
       // there was no initial focus. Geometry arriving late must not zoom back
       // out to the whole route and undo that stop-centered view.
-      if (wide || focus || !selectedStop) {
-        pendingFit = coordinates;
-        pendingFocus = focus;
+      if ((wide || focus || !selectedStop) && !passiveCameraBlocked()) {
         focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
-        applyPendingFit();
+        queueFit(coordinates, focus, "layout", true);
       }
     },
     // Journey planner: segments = [{coordinates: [[lon,lat],…], colour,
@@ -2821,12 +3030,13 @@
         const selected = stops.features.find(
           (feature) => feature.properties.id === selectedStop,
         );
-        if (selected && center && Date.now() > focusGuardUntil && !userCameraGesture) {
+        if (selected && center && Date.now() > focusGuardUntil && !userCameraGesture && !navActive) {
+          claimCamera("selection");
           if (!document.querySelector(".home-page")) resetCameraPadding();
           map.easeTo({
             center: selected.geometry.coordinates,
             offset: [0, -80],
-            duration: 400,
+            duration: cameraDuration(400),
           });
         }
       }
@@ -2840,14 +3050,13 @@
       userLocationAvailable = true;
       renderUserMarker();
       renderWalkLine();
-      if (center && !userCameraGesture) {
+      if (center && !navActive && !passiveCameraBlocked()) {
         if (!loaded) {
           pendingLaunchFix = userLocation;
           return;
         }
-        userCameraGesture = false;
         if (doveHome) {
-          map.easeTo({ center: userLocation, zoom: 17, duration: 500, ...homePadding() });
+          map.easeTo({ center: userLocation, zoom: 17, duration: cameraDuration(500), ...homePadding() });
         } else {
           doveHome = true;
           map.jumpTo({ center: userLocation, zoom: 17, ...homePadding() });
@@ -2859,14 +3068,13 @@
       userLocationAvailable = false;
       renderUserMarker();
       renderWalkLine();
-      if (center) {
+      if (center && !navActive && !passiveCameraBlocked()) {
         if (!loaded) {
           pendingLaunchFix = userLocation;
           return;
         }
-        userCameraGesture = false;
         if (doveHome) {
-          map.easeTo({ center: userLocation, zoom: 17, duration: 500, ...homePadding() });
+          map.easeTo({ center: userLocation, zoom: 17, duration: cameraDuration(500), ...homePadding() });
         } else {
           doveHome = true;
           map.jumpTo({ center: userLocation, zoom: 17, ...homePadding() });
@@ -2874,6 +3082,10 @@
       }
     },
     clear() {
+      pendingFit = null;
+      lastFitCoordinates = null;
+      lastFitFocus = null;
+      cameraIntent.revision += 1;
       stopNavigation();
       clearLiveBuses();
       pins = EMPTY;
@@ -2912,24 +3124,22 @@
     syncRoutePadding() {
       syncRoutePadding();
     },
-    fit(coordinates, focus = null) {
+    fit(coordinates, focus = null, owner = "navigation") {
+      if (owner === "layout" && passiveCameraBlocked()) return;
       lastFitCoordinates = coordinates;
       lastFitFocus = focus;
-      pendingFit = coordinates;
-      pendingFocus = focus;
       const wide = window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches;
       focusGuardUntil = focus || wide ? Date.now() + 1500 : 0;
-      applyPendingFit();
+      queueFit(coordinates, focus, owner);
     },
     fitWide(coordinates) {
       // Geometry can finish loading while compact. Remember it for a later
       // fold/unfold refit without discarding the original boarding-stop focus.
       lastFitCoordinates = coordinates;
       if (!window.matchMedia("(min-width: 600px) and (min-height: 480px)").matches) return;
-      pendingFit = coordinates;
-      pendingFocus = null;
+      if (passiveCameraBlocked()) return;
       focusGuardUntil = Date.now() + 1500;
-      applyPendingFit();
+      queueFit(coordinates, null, "layout", true);
     },
     reportCenter() {
       if (!map?.isMoving()) emitMapCenter();
@@ -2944,9 +3154,9 @@
       clearHomeCamera();
     },
     recenter(keepZoom = false) {
-      if (loaded) {
-        userCameraGesture = false;
-        const options = { center: userLocation, duration: 450, ...homePadding() };
+      if (loaded && !userCameraGesture && !navActive) {
+        claimCamera("navigation");
+        const options = { center: userLocation, duration: cameraDuration(450), ...homePadding() };
         if (!keepZoom) options.zoom = 15.5;
         map.easeTo(options);
       }
@@ -3236,7 +3446,14 @@
     if (mtrRoutes) {
       const source = map.getSource("mtr-routes");
       if (source) source.setData(mtrRoutes);
-      else map.addSource("mtr-routes", { type: "geojson", data: mtrRoutes });
+      else
+        map.addSource("mtr-routes", {
+          type: "geojson",
+          data: mtrRoutes,
+          buffer: 256,
+          tolerance: 0.25,
+          maxzoom: 15,
+        });
     }
     if (mtrOverlay?.stations) {
       const stations = snappedMtrCollection(

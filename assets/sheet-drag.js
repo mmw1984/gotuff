@@ -20,6 +20,7 @@
             document.querySelector(".app-shell") || document.documentElement;
         const sr = shell.getBoundingClientRect();
         const s = document.documentElement.style;
+        s.setProperty(prefix + "-shell-width", sr.right - sr.left + "px");
         s.setProperty(prefix + "-top", rect.top - sr.top + "px");
         s.setProperty(
             prefix + "-right",
@@ -42,6 +43,7 @@
             rect.top - sr.top + rect.height / 2 + "px",
         );
     };
+    const clampProgress = (value) => Math.max(0, Math.min(1, value));
     const cubicBezier = (x1, y1, x2, y2) => {
         const cx = 3 * x1;
         const bx = 3 * (x2 - x1) - cx;
@@ -52,7 +54,9 @@
         const xAt = (t) => ((ax * t + bx) * t + cx) * t;
         const yAt = (t) => ((ay * t + by) * t + cy) * t;
         const xDerivativeAt = (t) => (3 * ax * t + 2 * bx) * t + cx;
-        return (x) => {
+        return (value) => {
+            const x = clampProgress(value);
+            if (x === 0 || x === 1) return x;
             let t = x;
             for (let iteration = 0; iteration < 7; iteration += 1) {
                 const error = xAt(t) - x;
@@ -76,7 +80,7 @@
     // WebKit composites CSS clip-path keyframes and drops interpolated
     // corners/frames on iOS. Drive the short close morph with discrete rAF
     // style writes instead: the same geometry, but painted by the main thread.
-    window.__hkMorphCloseMainThread = (el, duration = 240) => {
+    window.__hkMorphCloseMainThread = (el, duration = 240, gestureRect = null) => {
         if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
         const rootStyles = getComputedStyle(document.documentElement);
         const cssNumber = (name, fallback) => {
@@ -112,28 +116,37 @@
         if (el.__hkMorphCloseFrame) cancelAnimationFrame(el.__hkMorphCloseFrame);
         el.style.animation = "none";
         el.style.transition = "none";
+        const startX = gestureRect ? gestureRect.left - box.left : 0;
+        const startY = gestureRect ? gestureRect.top - box.top : 0;
+        const handoff = (t) => {
+            if (gestureRect) el.style.translate = `${startX * (1 - t)}px ${startY * (1 - t)}px`;
+        };
+        handoff(0);
         const started = performance.now();
         const writeFrame = (now) => {
-            const raw = Math.min(1, (now - started) / duration);
+            if (!el.isConnected) {
+                el.__hkMorphCloseFrame = null;
+                return;
+            }
+            const raw = duration > 0 ? clampProgress((now - started) / duration) : 1;
             const progress = morphCloseEase(raw);
+            handoff(progress);
             const lerp = (target) => target * progress;
             const radius = end.radius * progress;
             el.style.clipPath = `inset(${lerp(end.top)}px ${lerp(end.right)}px ${lerp(end.bottom)}px ${lerp(end.left)}px round ${radius}px)`;
-            el.style.opacity = raw < 0.78
-                ? "1"
-                : String(1 - 0.8 * morphCloseEase((raw - 0.78) / 0.22));
-            if (raw < 1 && el.isConnected) {
+            el.style.opacity = raw < 0.78 ? "1" : String(1 - 0.8 * morphCloseEase((raw - 0.78) / 0.22));
+            if (raw < 1) {
                 el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
             } else {
+                el.__hkMorphCloseFrame = null;
                 el.dispatchEvent(new Event("hk-morph-close-done"));
             }
         };
         el.__hkMorphCloseFrame = requestAnimationFrame(writeFrame);
         return true;
     };
-    window.__hkMorphRecord = (rect, key, target) => {
-        // A new open morph resets the done-lock so it plays for real.
-        document.documentElement.dataset.morphDone = "";
+    window.__hkMorphRecord = (rect, key, target, preview = false) => {
+        if (!preview) document.documentElement.dataset.morphDone = "";
         window.__hkMorphPending = {
             top: rect.top,
             left: rect.left,
@@ -143,6 +156,7 @@
             target: target || "",
             when: Date.now(),
         };
+        if (preview) return;
         window.__hkMorphVars("--morph-from", rect, morphRadius(rect));
         // No auto-clear timer: `data-morph-active` gates the morph-open
         // animation — clearing it mid-mount lets the page's base entry
@@ -162,6 +176,7 @@
             if (
                 event.animationName !== "morph-open" &&
                 event.animationName !== "morph-open-flip" &&
+                event.animationName !== "route-column-in" &&
                 !(
                     event.animationName === "screen-push-in" &&
                     event.target.matches?.(".route-detail")
@@ -177,24 +192,17 @@
                     ? "journey"
                     : el.matches?.(".destination-picker")
                       ? "picker"
-                      : el.matches?.(".walk-nav")
-                        ? "walknav"
-                        : el.matches?.(".amenity-spot")
-                          ? "amenity"
-                          : el.matches?.(".station-sheet")
-                            ? "station"
-                            : document.documentElement.dataset.morphActive || "";
+                      : el.matches?.(".amenity-spot")
+                        ? "amenity"
+                        : el.matches?.(".station-sheet")
+                          ? "station"
+                          : document.documentElement.dataset.morphActive || "";
             document.documentElement.dataset.morphDone = target;
             document.documentElement.dataset.morphActive = "";
         },
         true,
     );
-    // --- Sheet slide-out on route open --------------------------------------
-    // Tapping a route row dismisses the home bottom sheet downward — the same
-    // direction the route sheet exits — while the pushed page slides up over
-    // it, so open and close read as the same swap in reverse. rAF-driven so
-    // `.morph-under`'s `animation/transition: none !important` can't freeze
-    // it.
+    // --- Home sheet return -------------------------------------------------
     //
     // On close the sheet starts returning while the closing page is still
     // sliding away. Holding it parked until the flip left a visible dead
@@ -355,14 +363,6 @@
         // the synchronized motion into a jump. transitionend is the real end.
         setTimeout(complete, duration + 700);
     };
-    // Map chrome that is not anchored to the sheet fades instead of popping
-    // away when the temporary keep-alive Home overlay unmounts.
-    const fadeParts = (f, opacity) => {
-        for (const el of document.querySelectorAll?.(".home-locate, .home-map-watermark") || []) {
-            el.style.transition = "opacity 160ms ease-out";
-            el.style.opacity = String(opacity);
-        }
-    };
     const clearParts = (f) => {
         for (const el of liveParts(f)) {
             // Keep the inline visibility state. `.home-returning` hides these
@@ -470,42 +470,184 @@
             clearParts(f);
         });
     };
-    const slideRouteSheetOut = (src) => {
-        window.__hkMorphFlipCancel();
-        if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        const sheet = src.closest(".nearby-sheet");
-        if (!sheet) return; // non-sheet morph sources: page morph alone
-        const rec = window.__hkMorphPending;
-        const distance = sheetExitDistance(sheet);
-        const f = { sheet, dead: false, offset: 0 };
-        window.__hkMorphFlip = f;
-        animateFadeParts(f, 1, 0, 240);
-        animateParts(f, 0, distance, 320, () => {
-            if (f.dead) return;
-            f.offset = distance;
-            fadeParts(f, 0);
-            // Park it just off-screen under the pushed page; cancel slides it
-            // back up from here rather than popping it into view.
-            sheet.style.visibility = "hidden";
-            // A tap that led nowhere (record never promoted): put the sheet
-            // back instead of leaving it missing under the home page.
-            setTimeout(() => {
-                if (
-                    rec &&
-                    window.__hkMorphFlip === f &&
-                    window.__hkMorphPending === rec
-                ) {
-                    window.__hkMorphFlipCancel();
-                }
-            }, 400);
-        });
+    let routeTap;
+    let routePreview;
+    let routeEntry;
+    let replayedRoute;
+    let suppressedClick;
+    const searchRoute = (event) => event.target.closest?.(
+        ".search-results button.route-result[data-morph-key^='search-']:not([data-morph-key^='search-nearby-'])",
+    );
+    const canPreviewRoute = (row) => row && !row.disabled &&
+        !row.closest("[inert], .search-closing, .search-prewarm") &&
+        !window.matchMedia("(min-width: 600px) and (min-height: 480px), (prefers-reduced-motion: reduce)").matches &&
+        !["low", "critical"].includes(document.documentElement.dataset.perf);
+    const stopRoutePreview = () => {
+        if (!routePreview) return;
+        const { row, surface, animation, timeout } = routePreview;
+        routePreview = null;
+        clearTimeout(timeout);
+        row.removeAttribute("data-route-opening");
+        surface.remove();
+        animation.cancel();
     };
+    const startRoutePreview = (row, rect, shell) => {
+        const surface = document.createElement("div");
+        surface.className = "route-entry-preview";
+        surface.setAttribute("aria-hidden", "true");
+        if (!surface.animate) return null;
+        const label = document.createElement("div");
+        label.className = "route-entry-preview-label";
+        label.style.background = row.style.getPropertyValue("--route-color");
+        for (const selector of [".result-number", ".result-detail"]) {
+            const span = document.createElement("span");
+            span.textContent = selector === ".result-detail"
+                ? [...row.querySelectorAll(".result-detail strong, .result-direction")]
+                    .map(part => part.textContent.trim()).filter(Boolean).join(" · ")
+                : row.querySelector(selector)?.textContent ?? "";
+            label.append(span);
+        }
+        surface.append(label);
+        const dx = rect.left + rect.width / 2 - (shell.left + shell.right) / 2;
+        const dy = rect.top + rect.height / 2 - (shell.top + (shell.bottom - shell.top) * 0.57);
+        const keyframes = [
+            { transform: `translate(${dx}px, ${dy}px) scale(0.94)`, opacity: 0.72 },
+            { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
+        ];
+        const timing = { duration: 260, easing: "cubic-bezier(0.3, 0.8, 0.3, 1)", fill: "both" };
+        row.setAttribute("data-route-opening", "");
+        root.append(surface);
+        const started = performance.now();
+        const animation = surface.animate(keyframes, timing);
+        const timeout = setTimeout(() => {
+            if (routePreview?.surface === surface) stopRoutePreview();
+        }, 1400);
+        return (routePreview = { row, rect, surface, animation, keyframes, timing, timeout, started });
+    };
+    const settleRouteEntry = (entry) => {
+        if (routeEntry !== entry) return;
+        routeEntry = null;
+        const state = document.documentElement.dataset;
+        if (state.morphOriginKey === entry.key) {
+            state.morphDone = "route";
+            state.morphActive = "";
+        }
+        entry.animation.cancel();
+        entry.route.removeAttribute("data-route-entry-adopted");
+    };
+    const adoptRoutePreview = () => {
+        const preview = routePreview;
+        if (!preview?.dispatched) return;
+        const route = root.querySelector(":scope > .route-detail[data-return-to-search]");
+        if (!route) return;
+        const key = preview.row.getAttribute("data-morph-key");
+        const state = document.documentElement.dataset;
+        const elapsed = Math.max(preview.animation.currentTime ?? 0, performance.now() - preview.started);
+        state.morphOriginKey = key;
+        if (elapsed >= preview.timing.duration) {
+            state.morphDone = "route";
+            state.morphActive = "";
+            stopRoutePreview();
+            return;
+        }
+        state.morphDone = "";
+        state.morphActive = "route";
+        route.setAttribute("data-route-entry-adopted", "");
+        const animation = route.animate(preview.keyframes, preview.timing);
+        animation.id = "route-entry-adopted";
+        animation.currentTime = elapsed;
+        const entry = (routeEntry = { animation, key, route });
+        animation.finished.then(() => settleRouteEntry(entry), () => settleRouteEntry(entry));
+        stopRoutePreview();
+    };
+    document.addEventListener?.("pointerdown", (event) => {
+        if (!event.isPrimary) {
+            routeTap = null;
+            stopRoutePreview();
+            return;
+        }
+        suppressedClick = null;
+        const row = searchRoute(event);
+        routeTap = event.pointerType === "touch" && event.button === 0 && !routePreview && canPreviewRoute(row)
+            ? { row, id: event.pointerId, x: event.clientX, y: event.clientY,
+                rect: row.getBoundingClientRect(), shell: root.getBoundingClientRect() }
+            : null;
+        if (routeTap) event.stopPropagation();
+    }, true);
+    document.addEventListener?.("pointermove", (event) => {
+        if (routeTap?.id === event.pointerId &&
+            Math.hypot(event.clientX - routeTap.x, event.clientY - routeTap.y) > 8) {
+            suppressedClick = routeTap.row;
+            routeTap = null;
+        }
+    }, true);
+    document.addEventListener?.("pointercancel", (event) => {
+        if (routeTap?.id !== event.pointerId) return;
+        suppressedClick = routeTap.row;
+        routeTap = null;
+    }, true);
+    document.addEventListener?.("pointerup", (event) => {
+        const tap = routeTap;
+        routeTap = null;
+        if (!tap || tap.id !== event.pointerId) return;
+        if (tap.row !== searchRoute(event) || Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 8) {
+            suppressedClick = tap.row;
+        } else if (canPreviewRoute(tap.row) && startRoutePreview(tap.row, tap.rect, tap.shell)) {
+            // Result rows only use click. Keep Dioxus's delegated native
+            // touch and compatibility-mouse events off the paint path.
+            event.stopPropagation();
+        }
+    }, true);
+    for (const eventName of ["mousedown", "mouseup"]) {
+        document.addEventListener?.(eventName, (event) => {
+            if (routePreview && routePreview.row === searchRoute(event)) event.stopPropagation();
+        }, true);
+    }
+    const cancelRouteNavigation = () => {
+        routeTap = null;
+        if (routePreview) suppressedClick = routePreview.row;
+        stopRoutePreview();
+        if (routeEntry) settleRouteEntry(routeEntry);
+    };
+    // The first Back cancels the visual preview if the navigation was not
+    // dispatched yet; after dispatch it must go to the normal route Back.
+    window.__hkCancelSearchRoutePreview = () => {
+        const consume = !!routePreview && !routePreview.dispatched;
+        cancelRouteNavigation();
+        return consume;
+    };
+    window.addEventListener("popstate", cancelRouteNavigation, true);
 
     // Optional-call: the JS unit tests mock `document` without listeners.
     document.addEventListener?.(
         "click",
         (event) => {
             if (openAmenityPhoto(event)) return;
+            const row = searchRoute(event);
+            if (row && row === replayedRoute) {
+                window.__hkMorphRecord(routePreview.rect, row.getAttribute("data-morph-key"), "route", true);
+                return;
+            }
+            if (row && row === suppressedClick && event.detail !== 0) {
+                suppressedClick = null;
+                event.stopImmediatePropagation();
+                return;
+            }
+            if (canPreviewRoute(row)) {
+                const preview = routePreview ?? startRoutePreview(row, row.getBoundingClientRect(), root.getBoundingClientRect());
+                if (preview) {
+                    event.stopImmediatePropagation();
+                    if (preview.row !== row || preview.queued) return;
+                    preview.queued = true;
+                    requestAnimationFrame(() => requestAnimationFrame(() => {
+                        if (routePreview !== preview || !row.isConnected || !canPreviewRoute(row)) return;
+                        preview.dispatched = true;
+                        replayedRoute = row;
+                        try { row.click(); } finally { replayedRoute = null; }
+                    }));
+                    return;
+                }
+            }
             const pill = event.target.closest?.(".search-pill");
             if (pill) {
                 if (document.documentElement.dataset.searchAnim !== "b") {
@@ -528,26 +670,14 @@
                 target,
             );
             if (target === "route") {
+                src.setAttribute("data-route-opening", "");
+                clearTimeout(src.__hkRouteOpeningTimer);
+                src.__hkRouteOpeningTimer = setTimeout(() => {
+                    src.removeAttribute("data-route-opening");
+                }, 800);
                 if (src.closest(".nearby-sheet")) {
                     window.hkMap?.captureHomeCamera?.();
                 }
-                // Do not start the home sheet's exit in the click-capture
-                // phase: Dioxus still has to mount the route page, so the
-                // sheet finishes first and exposes a bare-map flash. Arm it
-                // here, then start both slides on the first frame where the
-                // route scroller exists. If the tap led nowhere the home
-                // sheet simply never moves.
-                const ticket = (window.__hkRouteOpenN = (window.__hkRouteOpenN || 0) + 1);
-                const started = performance.now();
-                const startTogether = () => {
-                    if (ticket !== window.__hkRouteOpenN) return;
-                    if (document.querySelector(".route-detail")) {
-                        slideRouteSheetOut(src);
-                    } else if (performance.now() - started < 500) {
-                        requestAnimationFrame(startTogether);
-                    }
-                };
-                requestAnimationFrame(startTogether);
             }
         },
         true,
@@ -573,6 +703,7 @@
     };
     const warmSearch = new MutationObserver(armSearch);
     new MutationObserver(() => {
+        adoptRoutePreview();
         const screen = root.querySelector(":scope > .search-prewarm");
         warmSearch.disconnect();
         if (screen) warmSearch.observe(screen, { attributes: true, attributeFilter: ["class"] });
@@ -594,6 +725,14 @@
         "scroll",
         (event) => {
             const scroller = event.target;
+            if (scroller.classList?.contains("search-results")) {
+                const pending = routeTap ?? (routePreview?.dispatched ? null : routePreview);
+                if (pending) {
+                    suppressedClick = pending.row;
+                    routeTap = null;
+                    stopRoutePreview();
+                }
+            }
             if (
                 scroller.classList?.contains("route-detail") ||
                 scroller.classList?.contains("journey-screen")
@@ -752,14 +891,6 @@
             640,
         );
     };
-    window.addEventListener("hk-back", () => {
-        if (
-            !root.querySelector(":scope > .search-screen:not(.search-under)") &&
-            !root.querySelector(":scope > .route-detail")
-        ) {
-            springBack();
-        }
-    });
     // Rust-driven back flips (button/Android Back) fire this once the page
     // below remounts — same reveal bounce as a pull-dismiss.
     window.addEventListener("hk-spring-back", springBack);
@@ -819,6 +950,11 @@
             return;
         }
         if (scroller.hasAttribute("data-dismissed")) return;
+        if (scroller.hasAttribute("data-return-to-search")) {
+            clearPullFx();
+            root.querySelector(".map-tool.close")?.click();
+            return;
+        }
         if (!scroller.classList.contains("route-detail")) springBack();
         clearPullFx();
         scroller.setAttribute("data-dismissed", "");
@@ -938,18 +1074,44 @@
         root.addEventListener(event, finish);
     }
 
-    // --- Amenity photos: tap a thumbnail for a native-style zoom viewer ----
+    let photoSession;
+    window.__hkPhotoClose = () => {
+        if (!photoSession) return false;
+        photoSession.requestClose();
+        return true;
+    };
+    window.__hkPhotoPopstate = (state) => {
+        if (state?.hkAmenityPhoto) {
+            const photo = [...root.querySelectorAll("[data-photo-src]")]
+                .find((node) => node.getAttribute("data-photo-src") === state.hkAmenityPhoto);
+            if (photo && !photoSession) showAmenityPhoto(photo, true);
+            return true;
+        } else if (photoSession?.inHistory) {
+            photoSession.inHistory = false;
+            photoSession.requestClose();
+            return true;
+        }
+        return false;
+    };
+
     function openAmenityPhoto(event) {
         const photo = event.target.closest?.("[data-photo-src]");
         if (!photo) return false;
         event.preventDefault();
         event.stopPropagation();
+        return showAmenityPhoto(photo);
+    }
+
+    function showAmenityPhoto(photo, fromHistory = false) {
+        if (photoSession) return true;
         const src = photo.getAttribute("data-photo-src") || photo.currentSrc || photo.src;
         if (!src) return false;
 
-        document.querySelector(".amenity-photo-viewer")?.remove();
         const viewer = document.createElement("div");
         viewer.className = "amenity-photo-viewer";
+        viewer.setAttribute("role", "dialog");
+        viewer.setAttribute("aria-modal", "true");
+        viewer.setAttribute("aria-label", photo.alt || "Photo");
         const stage = document.createElement("div");
         stage.className = "amenity-photo-stage";
         const image = document.createElement("img");
@@ -972,11 +1134,16 @@
         zoomIn.setAttribute("aria-label", "Zoom in");
         zoomIn.textContent = "+";
         stage.append(image);
-        const returnFocus = document.activeElement?.closest?.("[data-photo-src]");
         viewer.append(stage, close, zoomOut, zoomIn);
         document.body.append(viewer);
         close.focus();
-        requestAnimationFrame(() => viewer.classList.add("open"));
+        requestAnimationFrame(() => {
+            if (!viewer.classList.contains("closing")) viewer.classList.add("open");
+        });
+
+        const session = { inHistory: true, requestClose };
+        photoSession = session;
+        if (!fromHistory) window.history.pushState({ hkAmenityPhoto: src }, "", window.location.href);
 
         let scale = 1;
         let tx = 0;
@@ -1006,17 +1173,37 @@
             }
             apply();
         };
-        const dismiss = () => {
+        let exitFinished = false;
+        let closing = false;
+        function finish() {
+            if (!exitFinished || session.inHistory) return;
+            viewer.remove();
+            photoSession = undefined;
+            if (photo.isConnected) photo.focus({ preventScroll: true });
+        }
+        function requestClose() {
+            if (closing) {
+                finish();
+                return;
+            }
+            closing = true;
             viewer.classList.add("closing");
             viewer.classList.remove("open");
-            returnFocus?.focus?.();
-            setTimeout(() => viewer.remove(), 180);
-        };
+            if (session.inHistory) window.history.back();
+            const animations = viewer.getAnimations?.() || [];
+            const exit = animations.length
+                ? Promise.allSettled(animations.map((animation) => animation.finished))
+                : Promise.resolve();
+            exit.then(() => {
+                exitFinished = true;
+                finish();
+            });
+        }
         const controls = [close, zoomOut, zoomIn];
         viewer.addEventListener("keydown", (key) => {
             if (key.key === "Escape") {
                 key.preventDefault();
-                dismiss();
+                requestClose();
                 return;
             }
             if (key.key !== "Tab") return;
@@ -1027,9 +1214,12 @@
                 : (current + (key.shiftKey ? -1 : 1) + controls.length) % controls.length;
             controls[next].focus();
         });
-        close.addEventListener("click", dismiss);
+        close.addEventListener("click", requestClose);
         viewer.addEventListener("click", (click) => {
-            if (click.target === viewer) dismiss();
+            if (click.target !== stage) return;
+            const rect = image.getBoundingClientRect();
+            if (click.clientX < rect.left || click.clientX > rect.right ||
+                click.clientY < rect.top || click.clientY > rect.bottom) requestClose();
         });
         zoomIn.addEventListener("click", () => setScale(scale + 0.75));
         zoomOut.addEventListener("click", () => setScale(scale - 0.75));

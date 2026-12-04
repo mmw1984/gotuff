@@ -7,7 +7,9 @@ const script = fs.readFileSync(require.resolve("./sheet-drag.js"), "utf8");
 
 function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, nearbyTop = 0, searchAnim = "b", searchUnder = false } = {}) {
     const listeners = new Map();
-    const frames = [];
+    const frames = new Map();
+    let frameId = 0;
+    let now = 0;
     const observers = new Map();
     const pendingTimeouts = [];
     const style = new Map();
@@ -62,12 +64,29 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         return null;
     } };
 
-    const root = { addEventListener: (type, fn, opts) => listeners.set(type + (opts === true ? ":capture" : ""), fn) };
+    const previews = new Set();
+    const animations = [];
+    const animate = (keyframes, timing) => {
+        let resolve;
+        const animation = {
+            keyframes, timing, startTime: 23, currentTime: 0,
+            cancel() { this.cancelled = true; },
+            finished: new Promise(finish => { resolve = finish; }),
+            finish: () => resolve(),
+        };
+        animations.push(animation);
+        return animation;
+    };
+    const root = {
+        addEventListener: (type, fn, opts) => listeners.set(type + (opts === true ? ":capture" : ""), fn),
+        append: (node) => previews.add(node),
+    };
     root.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
     let freshSearch = null;
     let prewarmSearch = null;
-    let routeMounted = false;
-    const nearbyStyle = {};
+    let mountedRoute = null;
+    const dataset = { searchAnim };
+    const nearbyStyle = { transform: "" };
     nearbyStyle.setProperty = (name, value) => {
         nearbyStyle[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
     };
@@ -83,6 +102,7 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     const bodyClassAdds = [];
     root.querySelector = (selector) => selector === ".nearby-sheet"
         ? nearbySheet
+        : selector === ":scope > .route-detail[data-return-to-search]" ? mountedRoute
         : selector === ":scope > .search-screen.search-fresh" ? freshSearch
         : selector === ":scope > .search-prewarm" ? prewarmSearch
         : selector === ":scope > .search-screen:not(.search-under)" && kind === "search" && !searchUnder ? sheet : null;
@@ -101,19 +121,22 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
     };
     vm.runInNewContext(script, {
         document: {
-            documentElement: { dataset: { searchAnim }, style: { setProperty: rootStyle.set.bind(rootStyle) } },
+            documentElement: { dataset, style: { setProperty: rootStyle.set.bind(rootStyle) } },
             addEventListener: (type, fn) => listeners.set("document:" + type, fn),
             body: { classList: { add: (name) => bodyClassAdds.push(name), remove() {}, contains: () => false } },
             createElement: () => ({
                 className: "",
                 style: {},
+                children: [],
+                append(node) { this.children.push(node); },
+                setAttribute() {},
+                animate,
                 classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-                remove() {},
+                remove() { previews.delete(this); },
             }),
             querySelector: (selector) =>
                 selector === ".app-shell" ? root
                 : selector === ".nearby-sheet" ? nearbySheet
-                : selector === ".route-detail" && routeMounted ? sheet
                 : selector.includes("map-tool.close") ? closeButton : null,
         },
         matchMedia: () => ({ matches: false }),
@@ -126,10 +149,13 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
             return 0;
         },
         clearTimeout: () => {},
-        requestAnimationFrame: (fn) => frames.push(fn),
-        cancelAnimationFrame: () => {},
+        requestAnimationFrame: (fn) => {
+            frames.set(++frameId, fn);
+            return frameId;
+        },
+        cancelAnimationFrame: (id) => frames.delete(id),
         getComputedStyle: () => ({ getPropertyValue: (name) => rootStyle.get(name) || "" }),
-        performance: { now: () => 0 },
+        performance: { now: () => now },
         MutationObserver: class {
             constructor(callback) { this.callback = callback; }
             observe(node) {
@@ -144,23 +170,41 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         },
     });
     sheet.panel = panel;
-    return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, nearbySheet, emitWindow(type) {
-        listeners.get("window:" + type)();
+    return { action, sheet, panel, style, attributes, closeButton, rootStyle, bodyClassAdds, window: windowMock, nearbySheet, previews, animations, dataset, setTime(value) { now = value; }, emitWindow(type, event) {
+        listeners.get("window:" + type)?.(event);
+    }, searchRouteRow() {
+        const pressed = new Set();
+        const row = {
+            pressed, dispatched: 0, isConnected: true,
+            getAttribute: () => "search-bus-1-KMB-1",
+            style: { getPropertyValue: () => "#e11" },
+            getBoundingClientRect: () => ({ left: 10, top: 110, width: 380, height: 60 }),
+            closest: (selector) => selector.startsWith(".search-results button") ? row : null,
+            setAttribute: (attribute) => pressed.add(attribute),
+            removeAttribute: (attribute) => pressed.delete(attribute),
+            querySelector: () => ({ textContent: "1" }),
+            querySelectorAll: () => [{ textContent: "KMB" }, { textContent: "Tsim Sha Tsui" }],
+            click: () => emit("click", { detail: 0 }),
+        };
+        const emit = (type, values) => {
+            let stopped = false;
+            listeners.get("document:" + type)?.({
+                target: row, pointerType: "touch", pointerId: 1, isPrimary: true, button: 0,
+                detail: 1, clientX: 100, clientY: 120,
+                stopImmediatePropagation: () => { stopped = true; },
+                stopPropagation: () => { stopped = true; }, ...values,
+            });
+            if (!stopped && type === "click") row.dispatched++;
+            return stopped;
+        };
+        return { row, emit };
+    }, mountRoute() {
+        mountedRoute = { animate, setAttribute: sheet.setAttribute, removeAttribute: sheet.removeAttribute };
+        for (const callback of observers.get(root)) callback();
     }, runTimeouts() {
         for (const callback of pendingTimeouts.splice(0)) callback();
     }, emit(type, payload) {
         listeners.get(type)({ type, isPrimary: true, button: 0, pointerId: 1, clientX: 0, clientY: 0, target, ...payload });
-    }, clickRouteRow() {
-        const row = {
-            getBoundingClientRect: () => ({ left: 0, top: nearbyTop, width: 400, height: 130 }),
-            getAttribute: (name) => name === "data-morph-src" ? "route" : name === "data-morph-key" ? "nearby-row" : null,
-        };
-        row.closest = (selector) => selector === "[data-morph-src]" ? row
-            : selector === ".nearby-sheet" ? nearbySheet
-            : null;
-        listeners.get("document:click")({ target: row });
-    }, mountRoute() {
-        routeMounted = true;
     }, clickSearchPill() {
         const pill = { getBoundingClientRect: () => ({ left: 80, top: 700, width: 240, height: 60 }) };
         listeners.get("document:click")({
@@ -177,15 +221,90 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         prewarmSearch = null;
         for (const callback of observers.get(sheet)) callback();
     }, nextFrame() {
-        for (const callback of frames.splice(0)) callback();
+        this.runFrame();
     }, runFrame(time) {
-        for (const callback of frames.splice(0)) callback(time);
+        const pending = [...frames.values()];
+        frames.clear();
+        for (const callback of pending) callback(time);
     }, emitScroll() {
         listeners.get("scroll:capture")({ target: sheet });
     }, emitTouch(type, y) {
         listeners.get(type)({ type, target, touches: [{ clientY: y }] });
     } };
 }
+
+test("a Search tap paints before dispatch and transfers the running clock to Route", async () => {
+    const h = setup("search");
+    const { row, emit } = h.searchRouteRow();
+    assert.equal(emit("pointerdown"), true);
+    assert.equal(emit("pointerup"), true);
+    assert.equal(emit("mousedown"), true);
+    assert.equal(emit("mouseup"), true);
+    assert.ok(row.pressed.has("data-route-opening"));
+    assert.equal(h.previews.size, 1);
+    const preview = [...h.previews][0];
+    assert.deepEqual(preview.children[0].children.map(label => label.textContent), ["1", "KMB · Tsim Sha Tsui"]);
+    emit("click");
+    emit("click");
+    h.runFrame();
+    assert.equal(row.dispatched, 0);
+    h.runFrame();
+    assert.equal(row.dispatched, 1);
+    h.setTime(120);
+    h.mountRoute();
+    assert.equal(h.previews.size, 0);
+    assert.equal(row.pressed.size, 0);
+    assert.equal(h.animations[0].cancelled, true);
+    assert.equal(h.animations[1].currentTime, 120);
+    assert.equal(h.animations[1].keyframes, h.animations[0].keyframes);
+    assert.equal(h.dataset.morphActive, "route");
+    h.animations[1].finish();
+    await h.animations[1].finished;
+    assert.equal(h.dataset.morphDone, "route");
+    assert.equal(h.dataset.morphActive, "");
+});
+
+test("a late Route mount cannot restart a finished Search entrance", () => {
+    const h = setup("search");
+    const { row, emit } = h.searchRouteRow();
+    emit("click");
+    h.runFrame();
+    h.runFrame();
+    assert.equal(row.dispatched, 1);
+    h.setTime(420);
+    h.mountRoute();
+    assert.equal(h.previews.size, 0);
+    assert.equal(h.animations.length, 1);
+    assert.equal(h.dataset.morphDone, "route");
+    assert.equal(h.dataset.morphActive, "");
+});
+test("a drag or Back does not dispatch a Search route, and a failed open removes the preview", () => {
+    const h = setup("search");
+    const { row, emit } = h.searchRouteRow();
+    emit("pointerdown");
+    emit("pointermove", { clientY: 180 });
+    emit("pointerup");
+    emit("click");
+    assert.equal(row.dispatched, 0);
+    assert.equal(h.previews.size, 0);
+
+    emit("pointerdown");
+    emit("pointerup");
+    emit("click");
+    assert.equal(h.window.__hkCancelSearchRoutePreview(), true);
+    h.runFrame();
+    h.runFrame();
+    assert.equal(row.dispatched, 0);
+    assert.equal(h.previews.size, 0);
+
+    emit("click", { detail: 0 });
+    h.runFrame();
+    h.runFrame();
+    assert.equal(row.dispatched, 1);
+    h.runTimeouts();
+    assert.equal(h.previews.size, 0);
+    assert.equal(row.pressed.size, 0);
+});
 
 test("native Back leaves the Home animation alone when Search owns the close", () => {
     for (const searchAnim of ["a", "b"]) {
@@ -196,6 +315,8 @@ test("native Back leaves the Home animation alone when Search owns the close", (
 
     const under = setup("search", { searchUnder: true });
     under.emitWindow("hk-back");
+    assert.ok(!under.bodyClassAdds.includes("spring-back"));
+    under.emitWindow("hk-spring-back");
     assert.ok(under.bodyClassAdds.includes("spring-back"));
 });
 
@@ -209,11 +330,9 @@ test("the search pill tap anchors the transition to the visible nearby sheet", (
     assert.equal(full.rootStyle.get("--search-home-top"), "0px");
 });
 
-test("route open targets the home sheet visible height, not its full content height", () => {
+test("route return targets the home sheet visible height, not its full content height", () => {
     const env = setup("route", { nearbyTop: 553.6 });
-    env.clickRouteRow();
-    env.mountRoute();
-    env.nextFrame();
+    env.window.__hkMorphFlipCancel("hold");
     env.runFrame(160);
 
     const offset = Number(env.nearbySheet.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1]);
@@ -284,6 +403,35 @@ test("close morphs write discrete element-local clip paths", () => {
     }
     assert.ok(Math.abs(Number(env.sheet.style.opacity) - 0.2) < 0.01);
     assert.equal(env.sheet.lastEvent, "hk-morph-close-done");
+});
+
+test("close morph starts at the committed gesture position", () => {
+    const env = setup("route");
+    env.sheet.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
+
+    env.window.__hkMorphCloseMainThread(env.sheet, 240, { left: 0, top: 69.48 });
+    assert.equal(env.sheet.style.translate, "0px 59.480000000000004px");
+    env.runFrame(-16);
+    assert.equal(env.sheet.style.translate, "0px 59.480000000000004px");
+    assert.equal(env.sheet.style.clipPath, "inset(0px 0px 0px 0px round 0px)");
+    env.runFrame(120);
+    assert.ok(parseFloat(env.sheet.style.translate.split(" ")[1]) < 59.48);
+    env.runFrame(240);
+    assert.equal(env.sheet.style.translate, "0px 0px");
+});
+
+test("restarting close cancels stale frames and a removed target cannot report done", () => {
+    const env = setup("route");
+    env.sheet.getBoundingClientRect = () => ({ left: 0, top: 10, right: 400, bottom: 810 });
+    env.window.__hkMorphCloseMainThread(env.sheet, 60);
+    env.window.__hkMorphCloseMainThread(env.sheet, 240);
+    env.runFrame(120);
+    assert.equal(env.sheet.lastEvent, undefined);
+    const mid = env.sheet.style.clipPath;
+    env.sheet.isConnected = false;
+    env.runFrame(240);
+    assert.equal(env.sheet.style.clipPath, mid);
+    assert.equal(env.sheet.lastEvent, undefined);
 });
 
 test("the search sheet keeps the drag offset for the closing animation", () => {

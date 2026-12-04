@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
 
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const map = readFileSync(`${__dirname}/map.js`, 'utf8');
@@ -31,8 +32,7 @@ test('joint bus detail surfaces keep the diagonal Citybus blue and KMB red split
 
 test('home keep-alive backing cannot time out before the route exit flips', () => {
   assert.doesNotMatch(app, /Delay::new\(Duration::from_millis\(650\)\)[\s\S]{0,120}MORPH_HOME_UNDER/);
-  assert.match(css, /html\[data-morph-done="route"\] \.home-overlay\.morph-under \{[\s\S]*?opacity: 0;/);
-  assert.match(css, /html\[data-morph-done="route"\] \.home-overlay\.morph-under\.home-returning \{[\s\S]*?visibility: visible;[\s\S]*?opacity: 1;/);
+  assert.match(css, /\.app-shell:has\(> :is\(\.route-detail:not\(\[data-return-home\]\), \.destination-picker, \.journey-screen\)\)\s*> \.home-overlay\.morph-under:not\(\.home-returning\),\s*\.app-shell:has\(> \.search-screen\.search-fresh\) > \.home-overlay \{\s*visibility: hidden;\s*opacity: 0;/);
   assert.match(css, /\.home-overlay\.morph-under \*:not\(\.eta-digit\)/);
   assert.match(css, /\.route-detail\[data-dismissed\],[\s\S]*?transition: transform 260ms cubic-bezier\(0\.215, 0\.61, 0\.355, 1\)/);
   assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 620 : 40\)/);
@@ -112,6 +112,40 @@ test('android builds always target Android 17 API 37', () => {
   assert.match(androidOverrides, /targetSdk = 37/);
 });
 
+test('Android installs the range interceptor after Wry initializes its client', () => {
+  assert.match(bridge, /webView\.post\s*\{\s*try\s*\{\s*val delegate = webView\.webViewClient\s*webView\.webViewClient = RangeAssetWebViewClient\(activity, delegate\)\s*bridge\.nativeRangeHttpEnabled = true/);
+});
+
+test('a rejected Android range fetch falls back to the native byte reader', async () => {
+  const window = { addEventListener() {} };
+  const requests = [];
+  const fetch = async (url) => {
+    requests.push(url);
+    if (requests.length === 1) {
+      return { ok: true, arrayBuffer: async () => Uint8Array.of(1).buffer };
+    }
+    throw new TypeError('Failed to fetch');
+  };
+  runInNewContext(
+    map.replace('window.hkMap = {', 'window.createRange = createNativeAssetRange; window.hkMap = {'),
+    { window, fetch, atob, document: { documentElement: {} }, MutationObserver: class { observe() {} } },
+  );
+  const reads = [];
+  const read = window.createRange({
+    hasNativeRangeHttp: () => true,
+    readAssetRange: (...args) => { reads.push(args); return 'Ag=='; },
+  });
+  assert.deepEqual([...new Uint8Array(await read('/tiles.pmtiles', 7, 1))], [1]);
+  assert.deepEqual(reads, []);
+  assert.deepEqual([...new Uint8Array(await read('/tiles.pmtiles', 8, 1))], [2]);
+  assert.deepEqual([...new Uint8Array(await read('/tiles.pmtiles', 9, 1))], [2]);
+  assert.deepEqual(requests, [
+    'https://hk-local.asset/tiles.pmtiles?o=7&l=1',
+    'https://hk-local.asset/tiles.pmtiles?o=8&l=1',
+  ]);
+  assert.deepEqual(reads, [['tiles.pmtiles', 8, 1], ['tiles.pmtiles', 9, 1]]);
+});
+
 test('startup defers non-home work and nearby ETA fanout is globally capped', () => {
   assert.match(app, /search-index-refresh/);
   assert.match(app, /Delay::new\(Duration::from_secs\(12\)\)\.await;/);
@@ -133,21 +167,23 @@ test('web runtime avoids invalid font and map paint resources', () => {
   assert.match(map, /id: "hk-nav-accuracy-outline"[\s\S]*"line-opacity": 0\.3/);
 });
 
-test('bundled route shapes resolve before the expensive road estimate fallback', () => {
-  const bundled = app.indexOf('let bundled_shape = match &route');
-  const estimate = app.indexOf('api::roadnet::estimate_path(&stop_ll)');
-  assert.ok(bundled >= 0 && estimate > bundled);
-  assert.match(app, /if bundled_shape\.is_none\(\)\s*&& matches!\(route, RouteSelection::Bus\(_\) \| RouteSelection::Gmb \{ \.\. \}\)/);
+test('bundled route shapes use O(1) route-geom.bin with pre-projected stops and no runtime roadnet', () => {
+  const shape = readFileSync(`${__dirname}/../src/api/shape.rs`, 'utf8');
+  assert.match(shape, /include_bytes!\("\.\.\/\.\.\/data\/route-geom\.bin"\)/);
+  assert.match(app, /let bundled_route = match &route/);
+  assert.doesNotMatch(app, /api::roadnet::estimate_path/);
+  assert.match(map, /Number\.isFinite\(feature\?\.properties\?\.distanceAlong\)/);
+  assert.match(bridge, /class RangeAssetWebViewClient/);
+  assert.match(bridge, /fun hasNativeRangeHttp\(\): Boolean/);
 });
 
 test('road geometry replaces route stops and camera fit in one bridge commit', () => {
-  assert.match(map, /setRouteStopsFit\(coordinates, colour, features, focus\)/);
+  assert.match(map, /setRouteStopsFit\(coordinates, colour, features, focus, provisional = false\)/);
   assert.match(map, /rawStops = featureCollection\(features \|\| \[\]\);[\s\S]{0,360}applyStops\(\);\s*if \(loaded\)/);
-  assert.match(map, /if \(wide \|\| focus \|\| !selectedStop\) \{[\s\S]*?applyPendingFit\(\);/);
+  assert.match(map, /if \(\(wide \|\| focus \|\| !selectedStop\) && !passiveCameraBlocked\(\)\) \{[\s\S]*?queueFit\(coordinates, focus, "layout", true\);/);
   assert.doesNotMatch(app, /document\.documentElement\.dataset\.morphDone = "";\s*const m = window\.__hkMorphStack/);
-  assert.match(app, /map::set_route_stops_fit\(&coordinates, &colour, &map_stops, focus\);/);
+  assert.match(app, /map::set_route_stops_fit\(\s*&coordinates,\s*&colour,\s*&map_stops,\s*focus,\s*provisional,?\s*\);/);
   assert.doesNotMatch(app, /map::set_route\(&coordinates, &colour, false\);\s*map::fit_route_wide\(&coordinates\);/);
-  assert.match(app, /map::set_route\(&estimate, &colour, false\);\s*map::fit_route_wide\(&estimate\);/);
 });
 
 test('android key back is owned by the app back handler instead of wry history navigation', () => {
@@ -159,7 +195,7 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(map, /commitNativeBack[\s\S]*route-detail[\s\S]*journey-screen[\s\S]*return/);
   assert.match(map, /nativeDetailBack = true/);
   assert.match(map, /popstate[\s\S]*!nativeDetailBack[\s\S]*commitBack/);
-  assert.match(map, /if \(progress <= 0\) return;/);
+  assert.match(map, /if \(progress <= 0 && !backSearchShell\) return;/);
   assert.match(sheet, /inlineOffset\(f\.sheet\)[\s\S]*inlineOffset\(sheet\)/);
   assert.match(sheet, /transition[\s\S]*transform \$\{duration\}ms \$\{easeOutCubic\}[\s\S]*important/);
   assert.match(sheet, /f\.motionActive && sheet[\s\S]*getComputedStyle\(sheet\)\.transform/);
@@ -174,4 +210,13 @@ test('android key back is owned by the app back handler instead of wry history n
   assert.match(app, /let _ = evaluation\.recv::<MapEvent>\(\)\.await;/);
   assert.match(app, /fn pop_route_stop[\s\S]*hk-back-stepped/);
   assert.match(app, /addEventListener\("hk-back-stepped"[\s\S]*__hkNativeBackPending = false/);
+});
+
+test('returning from ETA/route to Home never resizes map-root or flashes WebGL canvas opacity', () => {
+  const mapRootRule = css.match(/\.map-root\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.ok(mapRootRule, 'missing .map-root rule');
+  assert.doesNotMatch(mapRootRule, /padding-bottom:\s*var\(--nearby-sheet-radius/);
+  assert.doesNotMatch(map, /canvas\.style\.opacity\s*=\s*"0\.999"/);
+  assert.match(map, /preserveDrawingBuffer:\s*true/);
+  assert.match(map, /canvas\.clientWidth !== container\.clientWidth/);
 });

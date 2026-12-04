@@ -56,63 +56,183 @@ type ShapeCacheMap = std::collections::HashMap<String, Vec<(f64, f64)>>;
 static SHAPE_CACHE: std::sync::LazyLock<std::sync::Mutex<ShapeCacheMap>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-/// A bundled Community-GTFS route entry: the shape kept Google-encoded (a
-/// few kilobytes per route instead of a decoded `Vec` held for the whole
-/// session) plus the median scheduled seconds of each stop-to-stop segment
-/// where the GTFS stop sequence lined up with the catalog one.
-struct BundledRoute {
-    encoded: String,
-    segment_secs: Vec<Option<u32>>,
+/// A pre-extracted, pre-projected route geometry record decoded on demand from
+/// `data/route-geom.bin` (`HKRG2` format, built offline by
+/// `tools/build-route-geom.py`).
+pub(crate) struct BundledRouteData {
+    /// Road/track-following polyline as `(lat, lon)` in WGS 84 degrees.
+    pub points: Vec<(f64, f64)>,
+    /// Pre-projected catalog stops in stop-sequence order:
+    /// `(distance_along_m, snapped_lat, snapped_lon)`.
+    pub projected_stops: Vec<(f64, f64, f64)>,
+    /// Median scheduled seconds per stop-to-stop segment (GTFS routes).
+    pub segment_secs: Vec<Option<u32>>,
+    pub stop_to_stop_fallback: bool,
 }
 
-/// Shapes from the Hong Kong Community GTFS feed (feed.justusewheels.com) —
-/// the same geometry the Wheels tracker reports `progress` against — keyed
-/// on the catalog route key (`"KMB|1|I|1"`, `"CTB|103|O|1"` or
-/// `"GMB|2000410|1|"`). Built offline by `tools/build-route-shapes.py`.
-static ROUTE_SHAPES: std::sync::LazyLock<std::collections::HashMap<String, BundledRoute>> =
-    std::sync::LazyLock::new(|| {
-        let packed: std::collections::HashMap<String, (String, Vec<Option<u32>>)> =
-            super::catalog::unpack(include_bytes!("../../data/route-shapes.json.gz"));
-        packed
-            .into_iter()
-            .map(|(key, (encoded, segment_secs))| {
-                (
-                    key,
-                    BundledRoute {
-                        encoded,
-                        segment_secs,
-                    },
-                )
-            })
-            .collect()
-    });
+pub(crate) fn packed_stops_match(
+    stops: impl ExactSizeIterator<Item = (f64, f64)>,
+    projected: &[(f64, f64, f64)],
+) -> bool {
+    const MAX_STOP_PROJECTION_M: f64 = 100.0;
+    stops.len() == projected.len()
+        && stops
+            .zip(projected)
+            .all(|(stop, &(_, lat, lon))| haversine_m(stop, (lat, lon)) <= MAX_STOP_PROJECTION_M)
+}
 
-fn bundled_entry(
+/// Zero-startup-cost O(1)-indexed binary pack of all Hong Kong bus, GMB, and
+/// Light Rail route geometries + pre-projected stops. Lives in static
+/// read-only memory (`mmap`); looking up one route binary-searches the sorted
+/// index and inflates only that route (~30 µs, 0 heap for unused routes).
+static ROUTE_GEOM_BIN: &[u8] = include_bytes!("../../data/route-geom.bin");
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        bytes.get(off..off + 4)?.try_into().ok()?,
+    ))
+}
+
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        bytes.get(off..off + 2)?.try_into().ok()?,
+    ))
+}
+
+fn read_uvarint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let (mut result, mut shift) = (0u64, 0u32);
+    loop {
+        let b = *bytes.get(*pos)?;
+        *pos += 1;
+        result |= u64::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return Some(result);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
+fn read_svarint(bytes: &[u8], pos: &mut usize) -> Option<i64> {
+    let zz = read_uvarint(bytes, pos)?;
+    Some(((zz >> 1) as i64) ^ -((zz & 1) as i64))
+}
+
+fn lookup_geom_record(key: &str) -> Option<(u16, &'static [u8])> {
+    let bin = ROUTE_GEOM_BIN;
+    if bin.len() < 16 || &bin[0..8] != b"HKRG2\0\0\0" {
+        return None;
+    }
+    let count = read_u32_le(bin, 8)? as usize;
+    let keys_len = read_u32_le(bin, 12)? as usize;
+    let index_base = 16usize;
+    let keys_base = index_base.checked_add(count.checked_mul(16)?)?;
+    let keys_blob = bin.get(keys_base..keys_base.checked_add(keys_len)?)?;
+
+    let target = key.as_bytes();
+    let mut lo = 0usize;
+    let mut hi = count;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let off = index_base + mid * 16;
+        let koff = read_u32_le(bin, off)? as usize;
+        let klen = read_u16_le(bin, off + 4)? as usize;
+        let entry_key = keys_blob.get(koff..koff.checked_add(klen)?)?;
+        match entry_key.cmp(target) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => {
+                let flags = read_u16_le(bin, off + 6)?;
+                let doff = read_u32_le(bin, off + 8)? as usize;
+                let dlen = read_u32_le(bin, off + 12)? as usize;
+                let payload = bin.get(doff..doff.checked_add(dlen)?)?;
+                return Some((flags, payload));
+            }
+        }
+    }
+    None
+}
+
+fn decode_geom_payload(flags: u16, payload: &[u8]) -> Option<BundledRouteData> {
+    use std::io::Read;
+    let raw_owned;
+    let buf: &[u8] = if (flags & 1) != 0 {
+        let mut out = Vec::with_capacity(payload.len() * 3);
+        flate2::read::DeflateDecoder::new(payload)
+            .read_to_end(&mut out)
+            .ok()?;
+        raw_owned = out;
+        &raw_owned
+    } else {
+        payload
+    };
+
+    let mut pos = 0usize;
+    let pt_count = read_uvarint(buf, &mut pos)? as usize;
+    let mut points = Vec::with_capacity(pt_count);
+    let (mut lat, mut lon) = (0i64, 0i64);
+    for _ in 0..pt_count {
+        lat += read_svarint(buf, &mut pos)?;
+        lon += read_svarint(buf, &mut pos)?;
+        points.push((lat as f64 / 1e5, lon as f64 / 1e5));
+    }
+
+    let stop_count = read_uvarint(buf, &mut pos)? as usize;
+    let mut projected_stops = Vec::with_capacity(stop_count);
+    let mut dist_dm = 0u64;
+    let (mut slat, mut slon) = (0i64, 0i64);
+    for _ in 0..stop_count {
+        dist_dm += read_uvarint(buf, &mut pos)?;
+        slat += read_svarint(buf, &mut pos)?;
+        slon += read_svarint(buf, &mut pos)?;
+        projected_stops.push((dist_dm as f64 / 10.0, slat as f64 / 1e5, slon as f64 / 1e5));
+    }
+
+    let seg_count = read_uvarint(buf, &mut pos)? as usize;
+    let mut segment_secs = Vec::with_capacity(seg_count);
+    for _ in 0..seg_count {
+        let s = read_uvarint(buf, &mut pos)? as u32;
+        segment_secs.push((s > 0).then_some(s));
+    }
+
+    Some(BundledRouteData {
+        points,
+        projected_stops,
+        segment_secs,
+        stop_to_stop_fallback: (flags >> 1) & 7 == 4,
+    })
+}
+
+/// Decodes the pre-extracted polyline, pre-projected stops, and scheduled
+/// segment seconds for a single route from `data/route-geom.bin` in O(1).
+pub(crate) fn bundled_route(
     operator: &str,
     route: &str,
     bound: &str,
     service_type: &str,
-) -> Option<&'static BundledRoute> {
-    ROUTE_SHAPES.get(&format!(
+) -> Option<BundledRouteData> {
+    let key = format!(
         "{}|{}|{}|{}",
         operator.to_ascii_uppercase(),
         route,
         bound,
         service_type
-    ))
+    );
+    let (flags, payload) = lookup_geom_record(&key)?;
+    decode_geom_payload(flags, payload)
 }
 
-/// The bundled GTFS polyline for a route, decoded on each call (microseconds
-/// for a route's few hundred points) so the map only holds the ~4 MB of
-/// encoded strings. `None` when the community feed lacks the route — the
-/// caller then falls back to the Transport Department fetch.
+/// The bundled polyline for a route, decoded on demand in microseconds with
+/// zero startup decompression cost.
 pub(crate) fn bundled_shape(
     operator: &str,
     route: &str,
     bound: &str,
     service_type: &str,
 ) -> Option<Vec<(f64, f64)>> {
-    bundled_entry(operator, route, bound, service_type).map(|entry| decode_polyline(&entry.encoded))
+    bundled_route(operator, route, bound, service_type).map(|entry| entry.points)
 }
 
 /// Median scheduled seconds per stop-to-stop segment of a bundled route, in
@@ -123,8 +243,9 @@ pub(crate) fn bundled_segment_secs(
     route: &str,
     bound: &str,
     service_type: &str,
-) -> Option<&'static [Option<u32>]> {
-    bundled_entry(operator, route, bound, service_type).map(|entry| entry.segment_secs.as_slice())
+) -> Option<Vec<Option<u32>>> {
+    let secs = bundled_route(operator, route, bound, service_type)?.segment_secs;
+    (!secs.is_empty()).then_some(secs)
 }
 
 /// Google encoded-polyline decode, 1e5 precision — the inverse of the
@@ -757,13 +878,127 @@ mod tests {
     #[test]
     fn bundled_shapes_resolve_for_known_routes() {
         // KMB 1 inbound is in the community GTFS; a made-up key is not.
-        let shape = bundled_shape("kmb", "1", "I", "1").expect("KMB 1 I bundled");
-        assert!(shape.len() > 50);
+        let data = bundled_route("kmb", "1", "I", "1").expect("KMB 1 I bundled");
+        assert!(data.points.len() > 50);
+        assert!(data.projected_stops.len() > 10);
+        // Pre-projected stop distances are monotonic along the route.
+        assert!(data
+            .projected_stops
+            .windows(2)
+            .all(|pair| pair[1].0 >= pair[0].0));
         assert!(bundled_shape("kmb", "NO_SUCH_ROUTE", "I", "1").is_none());
         // Scheduled seconds arrive in catalog stop order, one slot short of
         // the stop count.
         let secs = bundled_segment_secs("kmb", "1", "I", "1").unwrap();
         assert!(!secs.is_empty() && secs.iter().any(|sec| sec.is_some()));
+        // Light Rail routes are now also bundled offline in route-geom.bin.
+        let lrt = bundled_route("lrt", "505", "1", "").expect("LRT 505 bundled");
+        assert_eq!(lrt.points.len(), lrt.projected_stops.len());
+        assert!(lrt.projected_stops.len() >= 10);
+    }
+
+    #[test]
+    fn bundled_light_rail_connects_catalog_stations_in_order() {
+        use crate::api::rail_data::{light_rail_stops_on_route, LIGHT_RAIL_ROUTES};
+
+        for route in LIGHT_RAIL_ROUTES {
+            for direction in route.directions {
+                let stations = light_rail_stops_on_route(route.route, direction.direction);
+                let bound = direction.direction.to_string();
+                let bundled = bundled_route("lrt", route.route, &bound, "").unwrap();
+                assert_eq!(bundled.points.len(), stations.len());
+                assert!(packed_stops_match(
+                    stations.iter().map(|station| (station.lat, station.lon)),
+                    &bundled.projected_stops,
+                ));
+                for ((point, &(_, lat, lon)), station) in bundled
+                    .points
+                    .iter()
+                    .zip(&bundled.projected_stops)
+                    .zip(stations)
+                {
+                    assert_eq!(*point, (lat, lon));
+                    assert!(haversine_m(*point, (station.lat, station.lon)) < 1.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_n796_outbound_ends_at_the_last_boarding_pin() {
+        let bundled = bundled_route("ctb", "N796", "O", "1").unwrap();
+        let &(distance, lat, lon) = bundled.projected_stops.last().unwrap();
+        assert_eq!(bundled.points.last(), Some(&(lat, lon)));
+        let line_length = cumulative_distances(&bundled.points);
+        assert!((line_length.last().unwrap() - distance).abs() < 100.0);
+    }
+
+    #[test]
+    fn bundled_106p_inbound_distances_land_on_boarding_pins() {
+        let bundled = bundled_route("ctb", "106P", "I", "1").unwrap();
+        assert!(!bundled.stop_to_stop_fallback);
+        let distances = cumulative_distances(&bundled.points);
+        for (along, lat, lon) in bundled.projected_stops {
+            let on_line = point_at_distance(&bundled.points, &distances, along);
+            let error = haversine_m(on_line, (lat, lon));
+            assert!(
+                error <= 2.0,
+                "boarding pin is {error:.2} m off its distance"
+            );
+        }
+    }
+
+    #[test]
+    fn packed_stops_reject_distant_pins_and_keep_matching_pins() {
+        let stops = [(22.300, 114.170), (22.301, 114.170)];
+        let mut projected = [(0.0, 22.300, 114.170), (120.0, 22.301, 114.170)];
+        assert!(packed_stops_match(stops.into_iter(), &projected));
+        projected[1].1 = 22.302;
+        assert!(!packed_stops_match(stops.into_iter(), &projected));
+        projected[1].1 = 22.304;
+        assert!(!packed_stops_match(stops.into_iter(), &projected));
+        assert!(!packed_stops_match(stops.into_iter(), &projected[..1]));
+    }
+
+    #[test]
+    fn bundled_na21_outbound_pins_match_catalog() {
+        use crate::api::catalog::{self, Operator};
+        let stops: Vec<_> = catalog::route_stops(Operator::Ctb, "NA21", "O", "1")
+            .unwrap()
+            .map(|(_, stop)| (stop.lat, stop.lon))
+            .collect();
+        let bundled = bundled_route("ctb", "NA21", "O", "1").unwrap();
+        assert!(packed_stops_match(
+            stops.into_iter(),
+            &bundled.projected_stops
+        ));
+    }
+
+    #[test]
+    fn bundled_94a_inbound_pins_are_distinct() {
+        let data = bundled_route("ctb", "94A", "I", "1").unwrap();
+        let pins = &data.projected_stops;
+        assert!(haversine_m((pins[0].1, pins[0].2), (pins[1].1, pins[1].2)) > 2.0);
+    }
+
+    #[test]
+    fn replacement_geometry_keeps_boarding_pins_within_100_metres() {
+        use crate::api::catalog::{self, Operator};
+        for (operator, agency, route, bound) in [
+            (Operator::Ctb, "ctb", "702A", "I"),
+            (Operator::Ctb, "ctb", "702A", "O"),
+            (Operator::Kmb, "kmb", "40B", "O"),
+        ] {
+            let stops: Vec<_> = catalog::route_stops(operator, route, bound, "1")
+                .unwrap()
+                .map(|(_, stop)| (stop.lat, stop.lon))
+                .collect();
+            let bundled = bundled_route(agency, route, bound, "1").unwrap();
+            assert!(packed_stops_match(
+                stops.into_iter(),
+                &bundled.projected_stops
+            ));
+        }
     }
 
     #[test]

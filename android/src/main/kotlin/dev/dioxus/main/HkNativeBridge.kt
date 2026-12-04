@@ -15,12 +15,18 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 
 class HkNativeBridge private constructor(
     private val activity: AppCompatActivity,
@@ -84,9 +90,13 @@ class HkNativeBridge private constructor(
     }
 
     var onMapReady: (() -> Unit)? = null
+    @Volatile private var nativeRangeHttpEnabled = false
 
     @JavascriptInterface
     fun mapReady() = onMain { onMapReady?.invoke() }
+
+    @JavascriptInterface
+    fun hasNativeRangeHttp(): Boolean = nativeRangeHttpEnabled
 
     // Byte-range read straight from the APK asset (pmtiles/fonts.pak ship
     // uncompressed so openFd gives a real fd — skip() is an O(1) lseek).
@@ -626,10 +636,179 @@ class HkNativeBridge private constructor(
             // Local debug packaging enables it separately in MainActivity.
             if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
             val bridge = HkNativeBridge(activity, webView)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Wry installs its client after onWebViewCreate returns.
+                webView.post {
+                    try {
+                        val delegate = webView.webViewClient
+                        webView.webViewClient = RangeAssetWebViewClient(activity, delegate)
+                        bridge.nativeRangeHttpEnabled = true
+                    } catch (_: Throwable) {
+                        bridge.nativeRangeHttpEnabled = false
+                    }
+                }
+            }
             bridge.registerThermalListener()
             activity.lifecycle.addObserver(bridge)
             webView.addJavascriptInterface(bridge, "HkAndroid")
             return bridge
         }
     }
+}
+
+private class BoundedAssetInputStream(
+    private val afd: android.content.res.AssetFileDescriptor,
+    stream: InputStream,
+    private var remaining: Long,
+) : FilterInputStream(stream) {
+    override fun read(): Int {
+        if (remaining <= 0) return -1
+        val value = super.read()
+        if (value >= 0) remaining--
+        return value
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (remaining <= 0) return -1
+        val toRead = minOf(len.toLong(), remaining).toInt()
+        val n = super.read(b, off, toRead)
+        if (n > 0) remaining -= n
+        return n
+    }
+
+    override fun close() {
+        try {
+            super.close()
+        } finally {
+            afd.close()
+        }
+    }
+}
+
+/**
+ * Intercepts `https://hk-local.asset/<filename>?o=<offset>&l=<length>` (and
+ * HTTP `Range` requests) on WebView's background IO thread pool, streaming raw
+ * bytes straight from the uncompressed APK AssetFileDescriptor with zero Base64
+ * encoding and zero UI-thread blocking. All other requests delegate verbatim
+ * to Wry's WebViewClient.
+ */
+private class RangeAssetWebViewClient(
+    private val activity: AppCompatActivity,
+    private val delegate: WebViewClient,
+) : WebViewClient() {
+    override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest,
+    ): WebResourceResponse? {
+        val uri = request.url
+        if (uri?.host == "hk-local.asset") {
+            return handleLocalRange(request, uri)
+        }
+        return delegate.shouldInterceptRequest(view, request)
+    }
+
+    private fun handleLocalRange(request: WebResourceRequest, uri: Uri): WebResourceResponse {
+        val corsHeaders = mutableMapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Access-Control-Allow-Methods" to "GET, OPTIONS",
+            "Access-Control-Allow-Headers" to "Range",
+            "Accept-Ranges" to "bytes",
+        )
+        if (request.method.equals("OPTIONS", ignoreCase = true)) {
+            return WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                204,
+                "No Content",
+                corsHeaders,
+                ByteArrayInputStream(ByteArray(0)),
+            )
+        }
+        val file = uri.lastPathSegment?.substringBefore('?') ?: ""
+        if (file.isEmpty() || file.contains("..")) {
+            return WebResourceResponse("text/plain", "utf-8", 400, "Bad Request", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+        }
+        var offset = uri.getQueryParameter("o")?.toLongOrNull() ?: 0L
+        var length = uri.getQueryParameter("l")?.toLongOrNull() ?: -1L
+        val rangeHeader = request.requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+            ?.value
+        val isRangeHeader = rangeHeader != null && rangeHeader.startsWith("bytes=")
+        if (isRangeHeader && length < 0) {
+            val parts = rangeHeader!!.removePrefix("bytes=").substringBefore(',').split('-')
+            val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+            val end = parts.getOrNull(1)?.toLongOrNull()
+            offset = start
+            if (end != null && end >= start) {
+                length = end - start + 1
+            }
+        }
+        if (offset < 0 || length > 64L * 1024 * 1024) {
+            return WebResourceResponse("text/plain", "utf-8", 416, "Range Not Satisfiable", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+        }
+        return try {
+            val afd = activity.assets.openFd(file)
+            val total = afd.length
+            if (offset >= total) {
+                afd.close()
+                return WebResourceResponse("text/plain", "utf-8", 416, "Range Not Satisfiable", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+            }
+            val actualLen = if (length < 0) (total - offset) else minOf(length, total - offset)
+            val stream = afd.createInputStream()
+            stream.channel.position(afd.startOffset + offset)
+            corsHeaders["Content-Length"] = actualLen.toString()
+            val statusCode = if (isRangeHeader) 206 else 200
+            val reason = if (isRangeHeader) "Partial Content" else "OK"
+            if (isRangeHeader) {
+                corsHeaders["Content-Range"] = "bytes $offset-${offset + actualLen - 1}/$total"
+            }
+            WebResourceResponse(
+                "application/octet-stream",
+                null,
+                statusCode,
+                reason,
+                corsHeaders,
+                BoundedAssetInputStream(afd, stream, actualLen),
+            )
+        } catch (_: Throwable) {
+            WebResourceResponse("text/plain", "utf-8", 404, "Not Found", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+        }
+    }
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+        delegate.shouldOverrideUrlLoading(view, request)
+
+    override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) =
+        delegate.onPageStarted(view, url, favicon)
+
+    override fun onPageFinished(view: WebView, url: String?) =
+        delegate.onPageFinished(view, url)
+
+    override fun onReceivedError(
+        view: WebView,
+        request: WebResourceRequest,
+        error: android.webkit.WebResourceError,
+    ) = delegate.onReceivedError(view, request, error)
+
+    override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+    ) = delegate.onReceivedHttpError(view, request, errorResponse)
+
+    override fun onReceivedSslError(
+        view: WebView,
+        handler: android.webkit.SslErrorHandler,
+        error: android.net.http.SslError,
+    ) = delegate.onReceivedSslError(view, handler, error)
+
+    override fun onRenderProcessGone(
+        view: WebView,
+        detail: android.webkit.RenderProcessGoneDetail,
+    ): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            delegate.onRenderProcessGone(view, detail)
+        } else {
+            false
+        }
 }

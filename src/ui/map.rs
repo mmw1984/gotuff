@@ -213,8 +213,9 @@ pub fn set_route_stops_fit(
     colour: &str,
     stops: &[MapStop],
     focus: Option<[f64; 2]>,
+    provisional: bool,
 ) {
-    let payload = serde_json::json!([coordinates, colour, stops, focus]);
+    let payload = serde_json::json!([coordinates, colour, stops, focus, provisional]);
     invoke(&format!("setRouteStopsFit(...{payload})"));
 }
 
@@ -382,11 +383,9 @@ pub fn fit_route(coordinates: &[[f64; 2]], focus: Option<[f64; 2]>) {
     invoke(&format!("fit(...{payload})"));
 }
 
-pub fn fit_route_wide(coordinates: &[[f64; 2]]) {
-    let Ok(payload) = serde_json::to_string(coordinates) else {
-        return;
-    };
-    invoke(&format!("fitWide({payload})"));
+pub fn fit_results(coordinates: &[[f64; 2]]) {
+    let payload = serde_json::json!(coordinates);
+    invoke(&format!(r#"fit({payload}, null, "layout")"#));
 }
 
 pub fn set_user_location(lat: f64, lon: f64, center: bool) {

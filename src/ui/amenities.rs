@@ -436,7 +436,7 @@ pub fn AmenityScreen(
                     .map(|p| [p.lon, p.lat]),
             );
             if !coords.is_empty() {
-                map::fit_route(&coords, None);
+                map::fit_results(&coords);
             }
         }
     }));
