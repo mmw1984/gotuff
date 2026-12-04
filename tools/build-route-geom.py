@@ -24,7 +24,7 @@ Binary format (HKRG2):
   Index (route_count * 16B, sorted by UTF-8 key):
     key_off       u32
     key_len       u16
-    flags         u16  bit0=deflate, bits1..3=source (0=GTFS,1=CSDI,2=RoadGraph,3=Rail)
+    flags         u16  bit0=deflate, bits1..3=source (0=GTFS,1=CSDI,2=RoadGraph,3=Rail,4=StopToStop)
     data_off      u32
     data_len      u32
   Keys blob (keys_blob_len bytes): concatenated UTF-8 keys
@@ -41,13 +41,13 @@ Binary format (HKRG2):
       uvarint secs (0 = None, >0 = Some(secs))
 """
 
+import argparse
 import csv
 import gzip
 import heapq
 import json
 import math
 import struct
-import sys
 import urllib.request
 import zlib
 from collections import defaultdict
@@ -55,10 +55,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 DATA = REPO / "data"
-ASSETS = REPO / "assets"
 
 EARTH_RADIUS_M = 6_371_008.8
 STOP_MATCH_TOLERANCE_M = 30.0
+MAX_STOP_PROJECTION_M = 150.0
 QUANT = 1e5
 
 CSDI_BUS_URL = "https://portal.csdi.gov.hk/server/rest/services/common/td_rcd_1638844988873_41214/MapServer/0/query"
@@ -253,7 +253,6 @@ def orient_polyline(pts, stop_coords):
 def score_candidate(pts, stop_coords):
     if len(pts) < 2 or not stop_coords:
         return float("inf")
-    pts = orient_polyline(pts, stop_coords)
     # Sample up to 6 evenly spaced stops + endpoints
     n = len(stop_coords)
     sample_idx = sorted(set([0, n - 1] + [int(i * (n - 1) / 5) for i in range(1, 5)]))
@@ -264,6 +263,34 @@ def score_candidate(pts, stop_coords):
         best = min(haversine_m(s, p) for p in pts[::max(1, len(pts) // 80)])
         score += best
     return score
+
+
+def checked_projection(pts, stops):
+    if len(pts) < 2:
+        return None
+    projected = project_stops_onto_shape(pts, cumulative_distances(pts), stops)
+    if any(
+        haversine_m(stop, tuple(round(coord * QUANT) / QUANT for coord in snap))
+        > MAX_STOP_PROJECTION_M
+        for stop, (_, snap) in zip(stops, projected)
+    ):
+        return None
+    return projected
+
+
+def best_candidate(candidates, stops):
+    if not stops:
+        return None
+    oriented = [orient_polyline(pts, stops) for pts in candidates]
+    for pts in sorted(oriented, key=lambda pts: score_candidate(pts, stops)):
+        projected = checked_projection(pts, stops)
+        if projected is not None:
+            return pts, projected
+    return None
+
+
+def stop_to_stop(stops):
+    return stops, list(zip(cumulative_distances(stops), stops))
 
 
 class RoadGraph:
@@ -411,19 +438,126 @@ def encode_route_payload(pts, projected_stops, seg_secs):
     return comp.compress(bytes(buf)) + comp.flush()
 
 
-def main():
+def route_stop_coordinates():
     stops_list, seqs = json.load(gzip.open(DATA / "route-stops.json.gz"))
-    index = json.load(gzip.open(DATA / "route-index.json.gz"))
-    gtfs_shapes = json.load(gzip.open(DATA / "route-shapes.json.gz"))
-
     stop_coords_by_idx = [(float(s[3]), float(s[4])) for s in stops_list]
-    seq_by_key = {}
-    for op, rid, direction, svc, stop_seq in seqs:
-        key = f"{op}|{rid}|{direction}|{svc}"
-        seq_by_key[key] = [stop_coords_by_idx[idx] for _, idx in stop_seq]
+    return {
+        f"{op}|{rid}|{direction}|{svc}": [stop_coords_by_idx[idx] for _, idx in stop_seq]
+        for op, rid, direction, svc, stop_seq in seqs
+    }
 
-    csdi_bus = fetch_arcgis_all(CSDI_BUS_URL, Path("/tmp/csdi_bus.geojson.gz"))
-    csdi_gmb = fetch_arcgis_all(CSDI_GMB_URL, Path("/tmp/csdi_gmb.geojson.gz"))
+
+def light_rail_stop_coordinates():
+    with open(DATA / "lrt_stop_coords.csv", encoding="utf-8-sig") as f:
+        lrt_coords = {
+            row["code"].strip(): (float(row["lat"]), float(row["lon"]))
+            for row in csv.DictReader(f)
+        }
+    lrt_routes = defaultdict(list)
+    with open(DATA / "light_rail_routes_and_stops.csv", encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            key = f"LRT|{row['Line Code'].strip()}|{row['Direction'].strip()}|"
+            stop = lrt_coords.get(row["Stop ID"].strip())
+            if stop is not None:
+                lrt_routes[key].append((int(row["Sequence"]), stop))
+    routes = {}
+    for key, items in lrt_routes.items():
+        coords = []
+        for _, stop in sorted(items, key=lambda item: item[0]):
+            if not coords or coords[-1] != stop:
+                coords.append(stop)
+        if len(coords) >= 2:
+            routes[key] = coords
+    return routes
+
+
+def packed_projections(path):
+    raw = path.read_bytes()
+    if raw[:8] != b"HKRG2\x00\x00\x00":
+        raise ValueError("Invalid geometry pack header")
+    count, _ = struct.unpack_from("<II", raw, 8)
+    keys_start = 16 + count * 16
+    for i in range(count):
+        key_off, key_len, flags, data_off, data_len = struct.unpack_from("<IHHII", raw, 16 + i * 16)
+        key = raw[keys_start + key_off:keys_start + key_off + key_len].decode()
+        data = raw[data_off:data_off + data_len]
+        if flags & 1:
+            data = zlib.decompress(data, wbits=-15)
+        pos = 0
+
+        def uint():
+            nonlocal pos
+            value = shift = 0
+            while True:
+                byte = data[pos]
+                pos += 1
+                value |= (byte & 127) << shift
+                if byte < 128:
+                    return value
+                shift += 7
+
+        def sint():
+            value = uint()
+            return (value >> 1) ^ -(value & 1)
+
+        for _ in range(2 * uint()):
+            uint()
+        stops = []
+        lat = lon = 0
+        for _ in range(uint()):
+            uint()
+            lat += sint()
+            lon += sint()
+            stops.append((lat / QUANT, lon / QUANT))
+        yield key, stops
+
+
+def validate_pack(path, stops_by_key):
+    ranked = []
+    count = total_stops = missing = mismatched = violations = 0
+    for key, snapped in packed_projections(path):
+        count += 1
+        stops = stops_by_key.get(key)
+        if not stops and not snapped:
+            missing += 1
+            continue
+        if stops is None or len(stops) != len(snapped):
+            print(f"{key}: incompatible stop counts ({len(stops or [])} vs {len(snapped)})")
+            mismatched += 1
+            continue
+        total_stops += len(stops)
+        offset, i = max((haversine_m(stop, snap), idx)
+                        for idx, (stop, snap) in enumerate(zip(stops, snapped)))
+        ranked.append((offset, key, i + 1))
+        violations += offset > MAX_STOP_PROJECTION_M
+    print(f"{path}: {count} routes, {total_stops} stops checked, {missing} routes without stops, "
+          f"{mismatched} count mismatches, {violations} routes over {MAX_STOP_PROJECTION_M:g} m")
+    for offset, key, ordinal in sorted(ranked, reverse=True)[:10]:
+        print(f"  {offset:8.2f} m  {key}  stop {ordinal}")
+    return not (mismatched or violations)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gtfs-shapes", type=Path)
+    parser.add_argument("--road-graph", type=Path)
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--output", type=Path, default=DATA / "route-geom.bin")
+    parser.add_argument("--check", type=Path, metavar="PACK")
+    args = parser.parse_args()
+    seq_by_key = route_stop_coordinates()
+    lrt_routes = light_rail_stop_coordinates()
+    stops_by_key = seq_by_key | lrt_routes
+    if args.check is not None:
+        return 0 if validate_pack(args.check, stops_by_key) else 1
+    if not all((args.gtfs_shapes, args.road_graph, args.cache_dir)):
+        parser.error("building requires --gtfs-shapes, --road-graph and --cache-dir")
+    index = json.load(gzip.open(DATA / "route-index.json.gz"))
+    gtfs_shapes = json.load(gzip.open(args.gtfs_shapes))
+    args.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    csdi_bus = fetch_arcgis_all(CSDI_BUS_URL, args.cache_dir / "csdi_bus.geojson.gz")
+    csdi_gmb = fetch_arcgis_all(CSDI_GMB_URL, args.cache_dir / "csdi_gmb.geojson.gz")
 
     bus_by_name = defaultdict(list)
     for f in csdi_bus:
@@ -452,16 +586,14 @@ def main():
         gmb_by_name[(rname, "*")].append(pts)
 
     road_graph = None
-    road_graph_path = ASSETS / "datasets" / "road-graph.bin.gz"
-
     def get_road_graph():
         nonlocal road_graph
-        if road_graph is None and road_graph_path.exists():
+        if road_graph is None:
             print("Loading road-graph.bin.gz for build-time fallback...")
-            road_graph = RoadGraph(road_graph_path)
+            road_graph = RoadGraph(args.road_graph)
         return road_graph
 
-    entries = {}  # key -> (source_code, pts, stop_coords, seg_secs)
+    entries = {}  # key -> (source_code, pts, projected_stops, seg_secs)
     counts = defaultdict(int)
 
     for row in index:
@@ -476,55 +608,63 @@ def main():
         stop_coords = seq_by_key.get(key, [])
 
         # Priority 1: Community GTFS
+        seg_secs = []
         if key in gtfs_shapes:
             enc, seg_secs = gtfs_shapes[key]
+            seg_secs = seg_secs or []
             pts = decode_polyline(enc)
-            if len(pts) >= 2:
-                entries[key] = (0, pts, stop_coords, seg_secs or [])
+            projected = checked_projection(pts, stop_coords)
+            if projected is not None:
+                entries[key] = (0, pts, projected, seg_secs)
                 counts["gtfs"] += 1
                 continue
 
         # Priority 2: Official CSDI
-        cands = []
         if op == "GMB":
-            cands = (
-                gmb_by_id.get((rid, seq), [])
-                or gmb_by_id.get((rid, "*"), [])
-                or gmb_by_name.get((num, seq), [])
-                or gmb_by_name.get((num, "*"), [])
+            groups = (
+                gmb_by_id.get((rid, seq), []),
+                gmb_by_id.get((rid, "*"), []),
+                gmb_by_name.get((num, seq), []),
+                gmb_by_name.get((num, "*"), []),
             )
         else:
             want_seq = "1" if bound == "O" else "2"
             co_codes = {"KMB": ("KMB", "LWB", "KMB+CTB", "KMB+NWFB"), "CTB": ("CTB", "NWFB", "KMB+CTB", "KMB+NWFB")}[op]
             all_for_route = bus_by_name.get(num.upper(), [])
             # Prefer matching company + seq, then matching company, then any matching route
-            for predicate in (
-                lambda co, s: any(c in co for c in co_codes) and s == want_seq,
-                lambda co, s: any(c in co for c in co_codes),
-                lambda co, s: s == want_seq,
-                lambda co, s: True,
-            ):
-                matched = [pts for co, s, pts in all_for_route if predicate(co, s)]
-                if matched:
-                    cands = matched
-                    break
-
-        if cands:
-            best_pts = min(cands, key=lambda pts: score_candidate(pts, stop_coords))
-            best_pts = orient_polyline(best_pts, stop_coords)
-            entries[key] = (1, best_pts, stop_coords, [])
-            counts["csdi"] += 1
+            groups = (
+                [pts for co, s, pts in all_for_route if predicate(co, s)]
+                for predicate in (
+                    lambda co, s: any(c in co for c in co_codes) and s == want_seq,
+                    lambda co, s: any(c in co for c in co_codes),
+                    lambda co, s: s == want_seq,
+                    lambda co, s: True,
+                )
+            )
+        tried = set()
+        for group in groups:
+            candidates = [pts for pts in group if id(pts) not in tried]
+            tried.update(map(id, candidates))
+            if match := best_candidate(candidates, stop_coords):
+                pts, projected = match
+                entries[key] = (1, pts, projected, seg_secs)
+                counts["csdi"] += 1
+                break
+        if key in entries:
             continue
 
         # Priority 3: Build-time road graph fallback
         if len(stop_coords) >= 2:
-            rg = get_road_graph()
-            if rg is not None:
-                est = rg.estimate_path(stop_coords)
-                if len(est) >= 2:
-                    entries[key] = (2, est, stop_coords, [])
-                    counts["roadgraph"] += 1
-                    continue
+            est = get_road_graph().estimate_path(stop_coords)
+            projected = checked_projection(est, stop_coords)
+            if projected is not None:
+                entries[key] = (2, est, projected, seg_secs)
+                counts["roadgraph"] += 1
+            else:
+                pts, projected = stop_to_stop(stop_coords)
+                entries[key] = (4, pts, projected, seg_secs)
+                counts["stop_to_stop"] += 1
+            continue
 
         counts["skipped"] += 1
 
@@ -532,37 +672,16 @@ def main():
     for key, (enc, seg_secs) in gtfs_shapes.items():
         if key not in entries:
             pts = decode_polyline(enc)
-            if len(pts) >= 2:
-                entries[key] = (0, pts, seq_by_key.get(key, []), seg_secs or [])
+            projected = checked_projection(pts, seq_by_key.get(key, []))
+            if projected is not None:
+                entries[key] = (0, pts, projected, seg_secs or [])
                 counts["gtfs_extra"] += 1
 
     # Priority 4: Light Rail routes (routed on build-time road graph / stop coords)
-    lrt_coords = {}
-    with open(DATA / "lrt_stop_coords.csv", encoding="utf-8-sig") as f:
-        for row in csv.DictReader(f):
-            lrt_coords[row["code"].strip()] = (float(row["lat"]), float(row["lon"]))
-    lrt_routes = defaultdict(list)
-    with open(DATA / "light_rail_routes_and_stops.csv", encoding="utf-8-sig") as f:
-        for row in csv.DictReader(f):
-            code = row["Line Code"].strip()
-            direction = row["Direction"].strip()
-            stop_id = row["Stop ID"].strip()
-            seq = int(row["Sequence"])
-            if stop_id in lrt_coords:
-                lrt_routes[(code, direction)].append((seq, lrt_coords[stop_id]))
-    for (code, direction), items in sorted(lrt_routes.items()):
-        items.sort(key=lambda x: x[0])
-        # Collapse consecutive duplicates (matches rail_data.rs)
-        coords = []
-        for _, pt in items:
-            if not coords or coords[-1] != pt:
-                coords.append(pt)
-        if len(coords) < 2:
-            continue
+    for key, coords in lrt_routes.items():
         rg = get_road_graph()
         pts = rg.estimate_path(coords) if rg is not None else coords
-        key = f"LRT|{code}|{direction}|"
-        entries[key] = (3, pts, coords, [])
+        entries[key] = (3, pts, project_stops_onto_shape(pts, cumulative_distances(pts), coords), [])
         counts["lrt"] += 1
 
     print(f"Prepared {len(entries)} routes: {dict(counts)}")
@@ -572,9 +691,7 @@ def main():
     encoded_records = []
     keys_blob = bytearray()
     for i, key in enumerate(sorted_keys):
-        src_code, pts, stop_coords, seg_secs = entries[key]
-        dists = cumulative_distances(pts)
-        projected = project_stops_onto_shape(pts, dists, stop_coords) if stop_coords else []
+        src_code, pts, projected, seg_secs = entries[key]
         payload = encode_route_payload(pts, projected, seg_secs)
         kb = key.encode("utf-8")
         koff = len(keys_blob)
@@ -588,7 +705,7 @@ def main():
     index_size = len(encoded_records) * 16
     data_start = header_size + index_size + len(keys_blob)
 
-    out_path = DATA / "route-geom.bin"
+    out_path = args.output
     with open(out_path, "wb") as f:
         f.write(b"HKRG2\x00\x00\x00")
         f.write(struct.pack("<II", len(encoded_records), len(keys_blob)))
@@ -607,4 +724,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

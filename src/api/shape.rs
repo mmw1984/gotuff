@@ -69,6 +69,17 @@ pub(crate) struct BundledRouteData {
     pub segment_secs: Vec<Option<u32>>,
 }
 
+pub(crate) fn packed_stops_match(
+    stops: impl ExactSizeIterator<Item = (f64, f64)>,
+    projected: &[(f64, f64, f64)],
+) -> bool {
+    const MAX_STOP_PROJECTION_M: f64 = 150.0;
+    stops.len() == projected.len()
+        && stops
+            .zip(projected)
+            .all(|(stop, &(_, lat, lon))| haversine_m(stop, (lat, lon)) <= MAX_STOP_PROJECTION_M)
+}
+
 /// Zero-startup-cost O(1)-indexed binary pack of all Hong Kong bus, GMB, and
 /// Light Rail route geometries + pre-projected stops. Lives in static
 /// read-only memory (`mmap`); looking up one route binary-searches the sorted
@@ -882,6 +893,30 @@ mod tests {
         let lrt = bundled_route("lrt", "505", "1", "").expect("LRT 505 bundled");
         assert!(lrt.points.len() > 50);
         assert!(lrt.projected_stops.len() >= 10);
+    }
+
+    #[test]
+    fn packed_stops_reject_distant_pins_and_keep_matching_pins() {
+        let stops = [(22.300, 114.170), (22.301, 114.170)];
+        let mut projected = [(0.0, 22.300, 114.170), (120.0, 22.301, 114.170)];
+        assert!(packed_stops_match(stops.into_iter(), &projected));
+        projected[1].1 = 22.304;
+        assert!(!packed_stops_match(stops.into_iter(), &projected));
+        assert!(!packed_stops_match(stops.into_iter(), &projected[..1]));
+    }
+
+    #[test]
+    fn bundled_na21_outbound_pins_match_catalog() {
+        use crate::api::catalog::{self, Operator};
+        let stops: Vec<_> = catalog::route_stops(Operator::Ctb, "NA21", "O", "1")
+            .unwrap()
+            .map(|(_, stop)| (stop.lat, stop.lon))
+            .collect();
+        let bundled = bundled_route("ctb", "NA21", "O", "1").unwrap();
+        assert!(packed_stops_match(
+            stops.into_iter(),
+            &bundled.projected_stops
+        ));
     }
 
     #[test]

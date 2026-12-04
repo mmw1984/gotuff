@@ -5837,6 +5837,14 @@ fn RouteDetail(
                         _ => {}
                     }
                     let (shape, preprojected) = match bundled_route {
+                        Some(data)
+                            if !api::shape::packed_stops_match(
+                                map_stops.iter().map(|stop| (stop.lat, stop.lon)),
+                                &data.projected_stops,
+                            ) =>
+                        {
+                            (None, None)
+                        }
                         Some(data) if data.points.len() >= 2 => {
                             (Some(data.points), Some(data.projected_stops))
                         }
@@ -5882,9 +5890,7 @@ fn RouteDetail(
                         .map(|(lat, lon)| [*lon, *lat])
                         .collect::<Vec<_>>();
                     let mut map_stops = map_stops;
-                    if let Some(projected) =
-                        preprojected.filter(|stops| stops.len() == map_stops.len())
-                    {
+                    if let Some(projected) = preprojected {
                         for (stop, (distance, lat, lon)) in
                             map_stops.iter_mut().zip(projected.into_iter())
                         {
