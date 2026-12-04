@@ -67,6 +67,7 @@ pub(crate) struct BundledRouteData {
     pub projected_stops: Vec<(f64, f64, f64)>,
     /// Median scheduled seconds per stop-to-stop segment (GTFS routes).
     pub segment_secs: Vec<Option<u32>>,
+    pub stop_to_stop_fallback: bool,
 }
 
 pub(crate) fn packed_stops_match(
@@ -200,6 +201,7 @@ fn decode_geom_payload(flags: u16, payload: &[u8]) -> Option<BundledRouteData> {
         points,
         projected_stops,
         segment_secs,
+        stop_to_stop_fallback: (flags >> 1) & 7 == 4,
     })
 }
 

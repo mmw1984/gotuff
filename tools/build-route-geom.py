@@ -391,7 +391,7 @@ class RoadGraph:
                 if seg:
                     break
             if not seg:
-                seg = [stops[i], stops[i + 1]]
+                return []
             for pt in seg:
                 if not out or out[-1] != pt:
                     out.append(pt)
@@ -526,7 +526,8 @@ def validate_pack(path, stops_by_key):
     ranked = []
     count = total_stops = missing = mismatched = violations = 0
     tails = 0
-    for key, _, points, snapped, terminal_distance in packed_geometry(path):
+    fallbacks = invalid_fallbacks = 0
+    for key, source, points, snapped, terminal_distance in packed_geometry(path):
         count += 1
         stops = stops_by_key.get(key)
         if not stops and not snapped:
@@ -541,6 +542,11 @@ def validate_pack(path, stops_by_key):
                         for idx, (stop, snap) in enumerate(zip(stops, snapped)))
         ranked.append((offset, key, i + 1))
         violations += offset > MAX_STOP_PROJECTION_M
+        if source == 4:
+            fallbacks += 1
+            invalid_fallbacks += points != snapped
+        elif not key.startswith("LRT|") and points == snapped:
+            invalid_fallbacks += 1
         # The final vertex must be the last pin. Allow for rounding of
         # individual vertices when comparing the decoded cumulative distance.
         if (not points or points[-1] != snapped[-1]
@@ -548,10 +554,11 @@ def validate_pack(path, stops_by_key):
             tails += 1
     print(f"{path}: {count} routes, {total_stops} stops checked, {missing} routes without stops, "
           f"{mismatched} count mismatches, {violations} routes over {MAX_STOP_PROJECTION_M:g} m, "
-          f"{tails} terminal geometry mismatches")
+          f"{tails} terminal geometry mismatches, {fallbacks} bus fallbacks, "
+          f"{invalid_fallbacks} fallback flag mismatches")
     for offset, key, ordinal in sorted(ranked, reverse=True)[:10]:
         print(f"  {offset:8.2f} m  {key}  stop {ordinal}")
-    return not (mismatched or violations or tails)
+    return not (mismatched or violations or tails or invalid_fallbacks)
 
 
 def main():

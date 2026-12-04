@@ -5836,18 +5836,20 @@ fn RouteDetail(
                         }
                         _ => {}
                     }
-                    let (shape, preprojected) = match bundled_route {
+                    let (shape, preprojected, provisional) = match bundled_route {
                         Some(data)
                             if !api::shape::packed_stops_match(
                                 map_stops.iter().map(|stop| (stop.lat, stop.lon)),
                                 &data.projected_stops,
                             ) =>
                         {
-                            (None, None)
+                            (None, None, true)
                         }
-                        Some(data) if data.points.len() >= 2 => {
-                            (Some(data.points), Some(data.projected_stops))
-                        }
+                        Some(data) if data.points.len() >= 2 => (
+                            Some(data.points),
+                            Some(data.projected_stops),
+                            data.stop_to_stop_fallback,
+                        ),
                         _ => {
                             let fetched = match &route {
                                 RouteSelection::Bus(bus) => {
@@ -5878,7 +5880,7 @@ fn RouteDetail(
                                 }
                                 RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
                             };
-                            (fetched, None)
+                            (fetched, None, false)
                         }
                     };
                     let Some(shape) = shape else {
@@ -5918,7 +5920,7 @@ fn RouteDetail(
                                 api::shape::point_at_distance(&shape, &distances, distance);
                         }
                     }
-                    map::set_route_stops_fit(&coordinates, &colour, &map_stops, focus);
+                    map::set_route_stops_fit(&coordinates, &colour, &map_stops, focus, provisional);
                     projected_map_stops.set(map_stops);
                 });
                 map_task.set(Some(task));

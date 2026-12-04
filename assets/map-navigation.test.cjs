@@ -25,6 +25,7 @@ function harness(timers = {}) {
     window.routePadding = routePadding;
     window.panCamera = () => claimCamera("gesture");
     window.focusStop = () => claimCamera("selection");
+    window.isRouteProvisional = () => routeProvisional;
     window.setMapLoaded = (ready) => { loaded = ready; if (ready) applyPendingFit(); };
     loaded = true;
     map = {
@@ -204,6 +205,16 @@ test('reduced motion zeroes the route and recenter camera durations', () => {
   window.hkMap.recenter();
   assert.equal(camera.easeOptions.duration, 0);
   assert.notEqual(camera.easeOptions.essential, true);
+});
+
+test('a packed stop-to-stop line stays provisional for live markers', () => {
+  const { window } = harness();
+  window.setMapLoaded(false);
+  const line = [[114.17, 22.3], [114.18, 22.31]];
+  window.hkMap.setRouteStopsFit(line, '#123456', [], null, true);
+  assert.equal(window.isRouteProvisional(), true);
+  window.hkMap.setRouteStopsFit(line, '#123456', [], null);
+  assert.equal(window.isRouteProvisional(), false);
 });
 
 test('route bottom padding follows the journey sheet when present', () => {

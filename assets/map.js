@@ -2898,8 +2898,8 @@
     // Route detail's real geometry arrives after the first provisional paint.
     // Replace line, snapped stops and camera request in one bridge call so the
     // map cannot show a frame where only one of the three has advanced.
-    setRouteStopsFit(coordinates, colour, features, focus) {
-      routeProvisional = false;
+    setRouteStopsFit(coordinates, colour, features, focus, provisional = false) {
+      routeProvisional = provisional;
       routeColour = colour || "#0053B9";
       route = {
         type: "FeatureCollection",

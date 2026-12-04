@@ -213,8 +213,9 @@ pub fn set_route_stops_fit(
     colour: &str,
     stops: &[MapStop],
     focus: Option<[f64; 2]>,
+    provisional: bool,
 ) {
-    let payload = serde_json::json!([coordinates, colour, stops, focus]);
+    let payload = serde_json::json!([coordinates, colour, stops, focus, provisional]);
     invoke(&format!("setRouteStopsFit(...{payload})"));
 }
 
