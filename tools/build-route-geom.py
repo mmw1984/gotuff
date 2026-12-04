@@ -265,17 +265,23 @@ def score_candidate(pts, stop_coords):
     return score
 
 
-def checked_projection(pts, stops):
-    if len(pts) < 2:
+def checked_geometry(pts, stops):
+    if len(pts) < 2 or len(stops) < 2:
         return None
-    projected = project_stops_onto_shape(pts, cumulative_distances(pts), stops)
+    dists = cumulative_distances(pts)
+    projected = project_stops_onto_shape(pts, dists, stops)
     if any(
         haversine_m(stop, tuple(round(coord * QUANT) / QUANT for coord in snap))
         > MAX_STOP_PROJECTION_M
         for stop, (_, snap) in zip(stops, projected)
     ):
         return None
-    return projected
+    last_distance, last_pin = projected[-1]
+    if last_distance <= 0:
+        return None
+    trimmed = [pt for pt, dist in zip(pts, dists) if dist < last_distance]
+    trimmed.append(last_pin)
+    return trimmed, projected
 
 
 def best_candidate(candidates, stops):
@@ -283,9 +289,8 @@ def best_candidate(candidates, stops):
         return None
     oriented = [orient_polyline(pts, stops) for pts in candidates]
     for pts in sorted(oriented, key=lambda pts: score_candidate(pts, stops)):
-        projected = checked_projection(pts, stops)
-        if projected is not None:
-            return pts, projected
+        if geometry := checked_geometry(pts, stops):
+            return geometry
     return None
 
 
@@ -471,7 +476,7 @@ def light_rail_stop_coordinates():
     return routes
 
 
-def packed_projections(path):
+def packed_geometry(path):
     raw = path.read_bytes()
     if raw[:8] != b"HKRG2\x00\x00\x00":
         raise ValueError("Invalid geometry pack header")
@@ -500,22 +505,28 @@ def packed_projections(path):
             value = uint()
             return (value >> 1) ^ -(value & 1)
 
-        for _ in range(2 * uint()):
-            uint()
-        stops = []
+        points = []
         lat = lon = 0
         for _ in range(uint()):
-            uint()
+            lat += sint()
+            lon += sint()
+            points.append((lat / QUANT, lon / QUANT))
+        stops = []
+        lat = lon = 0
+        distance_dm = 0
+        for _ in range(uint()):
+            distance_dm += uint()
             lat += sint()
             lon += sint()
             stops.append((lat / QUANT, lon / QUANT))
-        yield key, stops
+        yield key, (flags >> 1) & 7, points, stops, distance_dm / 10
 
 
 def validate_pack(path, stops_by_key):
     ranked = []
     count = total_stops = missing = mismatched = violations = 0
-    for key, snapped in packed_projections(path):
+    tails = 0
+    for key, _, points, snapped, terminal_distance in packed_geometry(path):
         count += 1
         stops = stops_by_key.get(key)
         if not stops and not snapped:
@@ -530,11 +541,17 @@ def validate_pack(path, stops_by_key):
                         for idx, (stop, snap) in enumerate(zip(stops, snapped)))
         ranked.append((offset, key, i + 1))
         violations += offset > MAX_STOP_PROJECTION_M
+        # The final vertex must be the last pin. Allow for rounding of
+        # individual vertices when comparing the decoded cumulative distance.
+        if (not points or points[-1] != snapped[-1]
+                or cumulative_distances(points)[-1] - terminal_distance > 1.6 * len(points)):
+            tails += 1
     print(f"{path}: {count} routes, {total_stops} stops checked, {missing} routes without stops, "
-          f"{mismatched} count mismatches, {violations} routes over {MAX_STOP_PROJECTION_M:g} m")
+          f"{mismatched} count mismatches, {violations} routes over {MAX_STOP_PROJECTION_M:g} m, "
+          f"{tails} terminal geometry mismatches")
     for offset, key, ordinal in sorted(ranked, reverse=True)[:10]:
         print(f"  {offset:8.2f} m  {key}  stop {ordinal}")
-    return not (mismatched or violations)
+    return not (mismatched or violations or tails)
 
 
 def main():
@@ -613,8 +630,8 @@ def main():
             enc, seg_secs = gtfs_shapes[key]
             seg_secs = seg_secs or []
             pts = decode_polyline(enc)
-            projected = checked_projection(pts, stop_coords)
-            if projected is not None:
+            if geometry := checked_geometry(pts, stop_coords):
+                pts, projected = geometry
                 entries[key] = (0, pts, projected, seg_secs)
                 counts["gtfs"] += 1
                 continue
@@ -656,9 +673,9 @@ def main():
         # Priority 3: Build-time road graph fallback
         if len(stop_coords) >= 2:
             est = get_road_graph().estimate_path(stop_coords)
-            projected = checked_projection(est, stop_coords)
-            if projected is not None:
-                entries[key] = (2, est, projected, seg_secs)
+            if geometry := checked_geometry(est, stop_coords):
+                pts, projected = geometry
+                entries[key] = (2, pts, projected, seg_secs)
                 counts["roadgraph"] += 1
             else:
                 pts, projected = stop_to_stop(stop_coords)
@@ -672,8 +689,8 @@ def main():
     for key, (enc, seg_secs) in gtfs_shapes.items():
         if key not in entries:
             pts = decode_polyline(enc)
-            projected = checked_projection(pts, seq_by_key.get(key, []))
-            if projected is not None:
+            if geometry := checked_geometry(pts, seq_by_key.get(key, [])):
+                pts, projected = geometry
                 entries[key] = (0, pts, projected, seg_secs or [])
                 counts["gtfs_extra"] += 1
 
