@@ -58,7 +58,7 @@ DATA = REPO / "data"
 
 EARTH_RADIUS_M = 6_371_008.8
 STOP_MATCH_TOLERANCE_M = 30.0
-MAX_STOP_PROJECTION_M = 150.0
+MAX_STOP_PROJECTION_M = 100.0
 QUANT = 1e5
 
 CSDI_BUS_URL = "https://portal.csdi.gov.hk/server/rest/services/common/td_rcd_1638844988873_41214/MapServer/0/query"

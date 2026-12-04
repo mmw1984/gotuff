@@ -74,7 +74,7 @@ pub(crate) fn packed_stops_match(
     stops: impl ExactSizeIterator<Item = (f64, f64)>,
     projected: &[(f64, f64, f64)],
 ) -> bool {
-    const MAX_STOP_PROJECTION_M: f64 = 150.0;
+    const MAX_STOP_PROJECTION_M: f64 = 100.0;
     stops.len() == projected.len()
         && stops
             .zip(projected)
@@ -938,6 +938,8 @@ mod tests {
         let stops = [(22.300, 114.170), (22.301, 114.170)];
         let mut projected = [(0.0, 22.300, 114.170), (120.0, 22.301, 114.170)];
         assert!(packed_stops_match(stops.into_iter(), &projected));
+        projected[1].1 = 22.302;
+        assert!(!packed_stops_match(stops.into_iter(), &projected));
         projected[1].1 = 22.304;
         assert!(!packed_stops_match(stops.into_iter(), &projected));
         assert!(!packed_stops_match(stops.into_iter(), &projected[..1]));
@@ -962,6 +964,26 @@ mod tests {
         let data = bundled_route("ctb", "94A", "I", "1").unwrap();
         let pins = &data.projected_stops;
         assert!(haversine_m((pins[0].1, pins[0].2), (pins[1].1, pins[1].2)) > 2.0);
+    }
+
+    #[test]
+    fn replacement_geometry_keeps_boarding_pins_within_100_metres() {
+        use crate::api::catalog::{self, Operator};
+        for (operator, agency, route, bound) in [
+            (Operator::Ctb, "ctb", "702A", "I"),
+            (Operator::Ctb, "ctb", "702A", "O"),
+            (Operator::Kmb, "kmb", "40B", "O"),
+        ] {
+            let stops: Vec<_> = catalog::route_stops(operator, route, bound, "1")
+                .unwrap()
+                .map(|(_, stop)| (stop.lat, stop.lon))
+                .collect();
+            let bundled = bundled_route(agency, route, bound, "1").unwrap();
+            assert!(packed_stops_match(
+                stops.into_iter(),
+                &bundled.projected_stops
+            ));
+        }
     }
 
     #[test]
