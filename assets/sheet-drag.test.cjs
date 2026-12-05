@@ -243,7 +243,8 @@ test("a Search tap paints before dispatch and transfers the running clock to Rou
     assert.ok(row.pressed.has("data-route-opening"));
     assert.equal(h.previews.size, 1);
     const preview = [...h.previews][0];
-    assert.deepEqual(preview.children[0].children.map(label => label.textContent), ["1", "KMB · Tsim Sha Tsui"]);
+    assert.deepEqual(preview.children[0].children.map(label => label.textContent), ["1", undefined]);
+    assert.equal(preview.children[0].children[1].className, "route-entry-preview-loading");
     emit("click");
     emit("click");
     h.runFrame();

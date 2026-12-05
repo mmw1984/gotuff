@@ -23,6 +23,24 @@
   let journeyRide = EMPTY;
   let journeyWalk = EMPTY;
   let routeColour = "#0053B9";
+  let routeGeometryStateToken = 0;
+  function publishRouteGeometryState(state) {
+    const dataset = document.documentElement?.dataset;
+    if (!dataset) return;
+    routeGeometryStateToken += 1;
+    if (state) dataset.routeGeometryState = state;
+    else delete dataset.routeGeometryState;
+    if (state !== "loading") return;
+    // A stop-to-stop fallback can be the final geometry when neither the
+    // bundled pack nor the operator API has a road-following shape. Do not
+    // leave the loading affordance spinning forever in that case.
+    const token = routeGeometryStateToken;
+    setTimeout(() => {
+      if (token === routeGeometryStateToken && dataset.routeGeometryState === "loading") {
+        delete dataset.routeGeometryState;
+      }
+    }, 4000);
+  }
   // True while `route` still holds the straight stop-to-stop placeholder
   // drawn before the real road-following shape arrives — live markers stay
   // hidden in that window so they can never appear off the route line.
@@ -140,6 +158,7 @@
   let liveRetryTimers = new Map();
   let liveAnimationFrame = null;
   let liveAnimationFrameTime = 0;
+  let etaVehicleSignature = "";
   let liveSuspended = false;
   let liveTransitionSuspended = false;
   let liveTransitionTimer = 0;
@@ -592,6 +611,16 @@
 
   let pendingRouteRepaint;
   let bypassedRouteEntrance;
+  let repaintKickToken = 0;
+  let repaintKickTimers = [];
+  function scheduleShellRepaintKicks() {
+    repaintKickToken += 1;
+    const token = repaintKickToken;
+    for (const timer of repaintKickTimers) window.clearTimeout?.(timer);
+    repaintKickTimers = [40, 250, 900].map((delay) => window.setTimeout(() => {
+      if (token === repaintKickToken) kickRepaint();
+    }, delay));
+  }
   function kickRepaint() {
     if (!loaded) return;
     const route = document.querySelector(".route-detail");
@@ -675,7 +704,7 @@
     // after those evals have had time to commit, without resizing the canvas
     // or toggling opacity.
     if (loaded) {
-      [40, 250, 900].forEach((delay) => window.setTimeout(kickRepaint, delay));
+      scheduleShellRepaintKicks();
     }
     wasHome = home;
     wasDetail = detail;
@@ -1193,11 +1222,20 @@
     if (!arc) return;
     const value = Number(progress);
     if (Number.isFinite(value) && value > 0) {
-      const degrees = Math.min(1, value) * 360;
-      arc.style.background = `conic-gradient(${colour} 0deg ${degrees}deg, transparent ${degrees}deg 360deg)`;
-      arc.style.display = "block";
-    } else {
+      // The conic-gradient string invalidates paint on every write. Integer
+      // degrees are visually identical for these 32px badges and skip most
+      // writes while a vehicle crawls along its segment.
+      const degrees = Math.round(Math.min(1, value) * 360);
+      if (element._liveArcDegrees !== degrees || element._liveArcHidden) {
+        arc.style.background = `conic-gradient(${colour} 0deg ${degrees}deg, transparent ${degrees}deg 360deg)`;
+        arc.style.display = "block";
+        element._liveArcDegrees = degrees;
+        element._liveArcHidden = false;
+      }
+    } else if (!element._liveArcHidden) {
       arc.style.display = "none";
+      element._liveArcDegrees = null;
+      element._liveArcHidden = true;
     }
   }
 
@@ -1275,6 +1313,22 @@
     return position;
   }
 
+  function livePositionVisible(position) {
+    if (!map?.getBounds) return true;
+    const bounds = map.getBounds();
+    if (!bounds) return true;
+    const west = bounds.getWest();
+    const east = bounds.getEast();
+    const south = bounds.getSouth();
+    const north = bounds.getNorth();
+    const lonMargin = Math.max(0.002, (east - west) * 0.15);
+    const latMargin = Math.max(0.002, (north - south) * 0.15);
+    return position[0] >= west - lonMargin &&
+      position[0] <= east + lonMargin &&
+      position[1] >= south - latMargin &&
+      position[1] <= north + latMargin;
+  }
+
   function updateLiveBusPositions(frameTime) {
     liveAnimationFrame = null;
     if (!liveConfig || !loaded || liveSuspended || liveTransitionSuspended) {
@@ -1315,7 +1369,7 @@
       // With no route geometry the only position interpolatePosition can
       // offer is a straight stop-to-stop chord — a marker floating off the
       // map lines. No marker is strictly better than a wrong one.
-      if (!position || routeProvisional || routeCoordinates.length < 2) {
+      if (!position || routeProvisional || routeCoordinates.length < 2 || !livePositionVisible(position)) {
         removeLiveMarker(key);
         continue;
       }
@@ -1519,6 +1573,7 @@
 
   function clearLiveBuses() {
     liveConfig = null;
+    etaVehicleSignature = "";
     liveSuspended = false;
     liveTransitionSuspended = false;
     window.clearTimeout?.(liveTransitionTimer);
@@ -1615,13 +1670,18 @@
       type: "geojson",
       data: route,
       buffer: 256,
-      tolerance: 0.25,
+      tolerance: 0.5,
+      // geojson-vt otherwise tiles long route shapes through z18. z15 keeps
+      // zoomed-out geometry intact while higher zooms cheaply overzoom these
+      // tiles; the route fit already caps at z15.
+      maxzoom: 15,
     });
     map.addSource("hk-home-track", {
       type: "geojson",
       data: homeTrack,
       buffer: 256,
-      tolerance: 0.25,
+      tolerance: 0.5,
+      maxzoom: 15,
     });
     map.addSource("hk-home-stops", { type: "geojson", data: homeStops });
     map.addSource("hk-walk", { type: "geojson", data: walkFeatures() });
@@ -1629,7 +1689,8 @@
       type: "geojson",
       data: journeyRide,
       buffer: 256,
-      tolerance: 0.25,
+      tolerance: 0.5,
+      maxzoom: 15,
     });
     map.addSource("hk-journey-walk", { type: "geojson", data: journeyWalk });
     // Registered here rather than on demand: setData on a missing source
@@ -2865,6 +2926,7 @@
     },
     setRoute(coordinates, colour, provisional) {
       routeProvisional = !!provisional;
+      publishRouteGeometryState(routeProvisional ? "loading" : "ready");
       routeColour = colour || "#0053B9";
       route = {
         type: "FeatureCollection",
@@ -2895,6 +2957,7 @@
     },
     setTrack(lines, colour) {
       routeProvisional = false;
+      publishRouteGeometryState("ready");
       routeColour = colour || "#005a33";
       route = {
         type: "FeatureCollection",
@@ -2957,6 +3020,7 @@
     // map cannot show a frame where only one of the three has advanced.
     setRouteStopsFit(coordinates, colour, features, focus, provisional = false) {
       routeProvisional = provisional;
+      publishRouteGeometryState(routeProvisional ? "loading" : "ready");
       routeColour = colour || "#0053B9";
       route = {
         type: "FeatureCollection",
@@ -3062,8 +3126,39 @@
         colour: config.colour || liveConfig?.colour || null,
         kind: liveConfig?.kind || "",
       };
+      // The inference loop republishes every 30s even when the underlying ETA
+      // set is unchanged. Avoid a WebView eval → JSON parse → marker blend
+      // cycle for those no-op pushes; existing markers keep interpolating.
+      const vehicles = Array.isArray(config.vehicles) ? config.vehicles : [];
+      const signature = JSON.stringify([
+        liveConfig.route,
+        liveConfig.direction,
+        liveConfig.colour,
+        vehicles.map((vehicle) => [
+          vehicle.id,
+          vehicle.last_stop_id,
+          vehicle.next_stop_id,
+          Math.round(Number(vehicle.predicted_arrival_at_next_stop) || 0),
+          Math.round((Number(vehicle.progress) || 0) * 1000),
+        ]),
+      ]);
+      if (signature === etaVehicleSignature) {
+        // The payload is unchanged, but its publication still proves the ETA
+        // inference loop is alive. Refresh liveness without rebuilding the
+        // marker state; otherwise an unchanged projection goes stale after
+        // three minutes and can never come back while the signature matches.
+        const now = Date.now() / 1000;
+        for (const vehicle of vehicles) {
+          const existing = liveBuses.get(`eta:${String(vehicle.id || "")}`);
+          if (!existing) continue;
+          const published = Number(vehicle.last_seen_timestamp);
+          existing.last_seen_timestamp = Number.isFinite(published) ? published : now;
+        }
+        return;
+      }
+      etaVehicleSignature = signature;
       handleLiveMessage("eta", {
-        data: JSON.stringify({ active_buses: config.vehicles || [] }),
+        data: JSON.stringify({ active_buses: vehicles }),
       });
     },
     selectStop(id, center = true) {
@@ -3145,6 +3240,7 @@
       // geometry on screen — live markers must stay suppressed, never
       // resurrected by a stale inferred-arrivals push.
       routeProvisional = true;
+      publishRouteGeometryState(null);
       selectedStop = null;
       pinRenderToken += 1;
       pinMarkers.forEach((marker) => marker.remove());

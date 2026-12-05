@@ -27,12 +27,16 @@ test('joint bus detail surfaces keep the diagonal Citybus blue and KMB red split
   assert.match(app, /route-arrival-card joint/);
   assert.match(app, /linear-gradient\(to bottom right, #0053B9 0%, #0053B9 49\.5%, #EE171F 50\.5%, #EE171F 100%\)/);
   assert.match(css, /\.result-number\.joint \{[\s\S]*?linear-gradient\(to bottom right, #0053b9 0%, #0053b9 49\.5%, #ee171f 50\.5%, #ee171f 100%\)/);
-  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?linear-gradient\(135deg, #0053b9 0%, #0053b9 30%, #ee171f 70%, #ee171f 100%\)/);
+  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?background: #ee171f;/);
 });
 
 test('home keep-alive backing cannot time out before the route exit flips', () => {
   assert.doesNotMatch(app, /Delay::new\(Duration::from_millis\(650\)\)[\s\S]{0,120}MORPH_HOME_UNDER/);
-  assert.match(css, /\.app-shell:has\(> :is\(\.route-detail:not\(\[data-return-home\]\), \.destination-picker, \.journey-screen\)\)\s*> \.home-overlay\.morph-under:not\(\.home-returning\),\s*\.app-shell:has\(> \.search-screen\.search-fresh\) > \.home-overlay \{\s*visibility: hidden;\s*opacity: 0;/);
+  assert.match(css, /\.app-shell:has\(> :is\(\.route-detail:not\(\[data-return-home\]\), \.destination-picker, \.journey-screen\)\)\s*> \.home-overlay\.morph-under:not\(\.home-returning\) \{\s*visibility: hidden;\s*opacity: 0;/);
+  assert.doesNotMatch(css, /\.app-shell:has\(> \.search-screen\.search-fresh\) > \.home-overlay/);
+  assert.match(css, /search-under-route-fade 380ms/);
+  assert.match(css, /data-route-geometry-state="loading"[\s\S]*route-map-loading-spin/);
+  assert.match(css, /\.route-entry-preview-loading::before/);
   assert.match(css, /\.home-overlay\.morph-under \*:not\(\.eta-digit\)/);
   assert.match(css, /\.route-detail\[data-dismissed\],[\s\S]*?transition: transform 260ms cubic-bezier\(0\.215, 0\.61, 0\.355, 1\)/);
   assert.match(app, /hasExitMotion[\s\S]*setTimeout\(finish, hasExitMotion \? 620 : 40\)/);
@@ -65,6 +69,14 @@ test('live tracker sockets and interpolation suspend in the background', () => {
   assert.match(map, /if \(tier === 1\) return 33;/);
   assert.match(map, /frameNow - liveAnimationFrameTime < frameInterval/);
   assert.match(map, /document\.documentElement\?\.dataset\?\.perfTier/);
+  assert.match(map, /function livePositionVisible\(position\)/);
+  assert.match(map, /!livePositionVisible\(position\)/);
+  assert.match(map, /element\._liveArcDegrees !== degrees/);
+  assert.match(map, /etaVehicleSignature/);
+  assert.match(map, /existing\.last_seen_timestamp = Number\.isFinite\(published\) \? published : now/);
+  assert.match(map, /scheduleShellRepaintKicks\(\);/);
+  assert.match(map, /map\.addSource\("hk-route",[\s\S]*?maxzoom: 15/);
+  assert.match(map, /map\.addSource\("hk-journey-ride",[\s\S]*?maxzoom: 15/);
 });
 
 test('settings persist animation, performance and thermal preferences', () => {
@@ -78,9 +90,23 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /config\.thermalOptimization !== false/);
   assert.match(app, /role: "switch",\s*aria_label: text\(lang, Text::ThermalOptimizationSetting\),\s*aria_checked: thermal_optimization\(\),/);
   assert.doesNotMatch(app, /aria_pressed: thermal_optimization\(\),/);
-  assert.match(app, /rawHeadroom >= 0\.45/);
-  assert.match(app, /rawHeadroom >= 0\.65/);
-  assert.match(app, /rawHeadroom >= 0\.85/);
+  assert.match(app, /thresholdAt\(1, 0\.45\)/);
+  assert.match(app, /thresholdAt\(2, 0\.65\)/);
+  assert.match(app, /thresholdAt\(3, 0\.85\)/);
+  assert.match(app, /rawHeadroom >= lightHeadroom/);
+  assert.match(app, /rawHeadroom >= moderateHeadroom/);
+  assert.match(app, /rawHeadroom >= severeHeadroom/);
+  assert.match(app, /cpuHeadroom/);
+  assert.match(app, /gpuHeadroom/);
+  assert.match(app, /__hkPerfTierController/);
+  assert.match(app, /__hkLongTaskObserver/);
+  assert.match(app, /\['longtask', 'long-animation-frame'\]/);
+  assert.match(app, /entryTypes: frameEntryTypes/);
+  assert.match(app, /entry\.startTime < itemEnd && entryEnd > item\.start/);
+  assert.match(app, /Math\.min\(3, baseTier \+ framePressureTier\)/);
+  assert.match(bridge, /fun thermalThresholds\(\): String/);
+  assert.match(bridge, /OnThermalHeadroomChangedListener/);
+  assert.match(bridge, /SystemHealthManager/);
   assert.match(app, /const tiers = \['high', 'balanced', 'low', 'critical'\]/);
   assert.doesNotMatch(app, /headroom < 0\.5/);
   assert.match(bridge, /if \(headroom\.isNaN\(\)\) -1\.0/);
@@ -154,6 +180,10 @@ test('startup defers non-home work and nearby ETA fanout is globally capped', ()
   assert.match(nearby, /ETA_GLOBAL_IN_FLIGHT: usize = 6/);
   assert.match(nearby, /ETA_REQUEST_TIMEOUT: std::time::Duration/);
   assert.match(nearby, /schedule::service_window\(row, &stop\.stop\)/);
+  assert.match(app, /should_commit_location/);
+  assert.match(app, /haversine_distance\(slat, slon, lat, lon\) > 50\.0/);
+  assert.match(app, /matches!\(\*screen\.peek\(\), Screen::Favourites\)[\s\S]*?favourite_revision \+= 1/);
+  assert.match(app, /"location-denied" =>[\s\S]*?last_device_location_commit = None/);
   assert.match(nearby, /gmb_service_minutes\(&etas, &service\)\.is_some\(\)\s*\|\|/);
   assert.doesNotMatch(nearby, /operator_timeout\(/);
   const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];
@@ -223,5 +253,5 @@ test('returning from ETA/route to Home never resizes map-root or flashes WebGL c
   assert.match(map, /liveTransitionSuspended/);
   assert.match(map, /canvas\.clientWidth !== container\.clientWidth/);
   assert.match(map, /hk-journey-walk[^\n]*setData\(EMPTY\);[\s\S]{0,320}kickRepaint\(\);/);
-  assert.match(map, /\[40, 250, 900\]\.forEach/);
+  assert.match(map, /repaintKickTimers = \[40, 250, 900\]\.map/);
 });

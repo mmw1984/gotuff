@@ -526,10 +526,13 @@
         label.style.background = row.style.getPropertyValue("--route-color");
         for (const selector of [".result-number", ".result-detail"]) {
             const span = document.createElement("span");
-            span.textContent = selector === ".result-detail"
-                ? [...row.querySelectorAll(".result-detail strong, .result-direction")]
-                    .map(part => part.textContent.trim()).filter(Boolean).join(" · ")
-                : row.querySelector(selector)?.textContent ?? "";
+            if (selector === ".result-detail") {
+                // The transition should promise that the route is loading,
+                // not keep the old search row's destination text on screen.
+                span.className = "route-entry-preview-loading";
+            } else {
+                span.textContent = row.querySelector(selector)?.textContent ?? "";
+            }
             label.append(span);
         }
         surface.append(label);

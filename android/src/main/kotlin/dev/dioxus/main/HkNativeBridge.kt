@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.health.SystemHealthManager
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -41,6 +42,8 @@ class HkNativeBridge private constructor(
     private var closed = false
     private var powerManager: PowerManager? = null
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+    private var thermalHeadroomListener: PowerManager.OnThermalHeadroomChangedListener? = null
+    private var systemHealthManager: SystemHealthManager? = null
     private var pending: RoutePin? = null
     private var requesting = false
     private var requestingLocationPermission = false
@@ -184,6 +187,61 @@ class HkNativeBridge private constructor(
         val power = powerManager ?: activity.getSystemService(PowerManager::class.java)
         val headroom = power?.getThermalHeadroom(10)?.toDouble() ?: return -1.0
         return if (headroom.isNaN()) -1.0 else headroom
+    }
+
+    // API 36 exposes OEM-calibrated headroom values at which each thermal
+    // status starts. Returning JSON keeps the JS bridge forward-compatible.
+    @JavascriptInterface
+    fun thermalThresholds(): String {
+        if (Build.VERSION.SDK_INT < 36) return "{}"
+        val power = powerManager ?: activity.getSystemService(PowerManager::class.java)
+        val thresholds = try {
+            power?.thermalHeadroomThresholds
+        } catch (_: Throwable) {
+            null
+        } ?: return "{}"
+        val json = JSONObject()
+        for ((status, threshold) in thresholds) {
+            if (threshold.isFinite()) json.put(status.toString(), threshold.toDouble())
+        }
+        return json.toString()
+    }
+
+    private fun systemHealth(): SystemHealthManager? {
+        if (Build.VERSION.SDK_INT < 36) return null
+        systemHealthManager?.let { return it }
+        val manager = try {
+            activity.getSystemService(SystemHealthManager::class.java)
+        } catch (_: Throwable) {
+            null
+        }
+        systemHealthManager = manager
+        return manager
+    }
+
+    // CPU/GPU headroom are 0..100 capacity estimates on Android 16+. Negative
+    // means unsupported/unavailable. These are deliberately pull-only signals;
+    // the web layer samples them with its existing infrequent perf refresh.
+    @JavascriptInterface
+    fun cpuHeadroom(): Double {
+        val manager = systemHealth() ?: return -1.0
+        val value = try {
+            manager.getCpuHeadroom(null)
+        } catch (_: Throwable) {
+            Float.NaN
+        }
+        return if (value.isNaN()) -1.0 else value.toDouble()
+    }
+
+    @JavascriptInterface
+    fun gpuHeadroom(): Double {
+        val manager = systemHealth() ?: return -1.0
+        val value = try {
+            manager.getGpuHeadroom(null)
+        } catch (_: Throwable) {
+            Float.NaN
+        }
+        return if (value.isNaN()) -1.0 else value.toDouble()
     }
 
     @JavascriptInterface
@@ -583,6 +641,20 @@ class HkNativeBridge private constructor(
         }
         power.addThermalStatusListener(activity.mainExecutor, listener)
         thermalListener = listener
+        if (Build.VERSION.SDK_INT >= 36) {
+            val headroomListener = PowerManager.OnThermalHeadroomChangedListener { _, _, _, _ ->
+                // The callback means either current/forecast headroom or the
+                // OEM thresholds changed materially. The web layer pulls the
+                // exact values through the bridge, keeping one update path.
+                emitThermalStatus(power.currentThermalStatus)
+            }
+            try {
+                power.addThermalHeadroomListener(activity.mainExecutor, headroomListener)
+                thermalHeadroomListener = headroomListener
+            } catch (_: Throwable) {
+                thermalHeadroomListener = null
+            }
+        }
     }
 
     override fun onStart(owner: LifecycleOwner) {
@@ -612,7 +684,11 @@ class HkNativeBridge private constructor(
         if (Build.VERSION.SDK_INT >= 29) {
             thermalListener?.let { powerManager?.removeThermalStatusListener(it) }
         }
+        if (Build.VERSION.SDK_INT >= 36) {
+            thermalHeadroomListener?.let { powerManager?.removeThermalHeadroomListener(it) }
+        }
         thermalListener = null
+        thermalHeadroomListener = null
         main.removeCallbacksAndMessages(null)
         back.close()
         permission.unregister()
