@@ -1252,12 +1252,14 @@ pub fn variant_operating_within(variant: &str, max_minutes: u16) -> Option<bool>
     let hkt = now_utc + chrono::Duration::hours(8);
     let today = hkt.date_naive();
     let now = (hkt.time().num_seconds_from_midnight() / 60) as u16;
-    // If the route has no departures at all on today's or yesterday's service
-    // day, treat it as unscheduled (None) rather than out of service.
-    let has_any = !pack().next_departures(index, today, 0, 1).is_empty()
-        || !pack()
-            .next_departures(index, today - chrono::Duration::days(1), 0, 1)
-            .is_empty();
+    // Check all 7 days of the week so a weekday-only or Sunday-only route on
+    // its off-day is recognized as scheduled (returning Some(false)) rather
+    // than treated as an unscheduled mode (None).
+    let has_any = (0..7_i64).any(|offset| {
+        !pack()
+            .next_departures(index, today - chrono::Duration::days(offset), 0, 1)
+            .is_empty()
+    });
     if !has_any {
         return None;
     }
