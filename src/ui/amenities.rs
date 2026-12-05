@@ -279,10 +279,14 @@ impl AmenityFilter {
             Self::All => true,
             Self::WaterCold => fountain.temperature.iter().any(|c| c == "2"),
             Self::WaterHot => fountain.temperature.iter().any(|c| c == "1"),
-            Self::Water24h => fountain
-                .opening_hours()
-                .iter()
-                .any(|(_, start, end)| *start == "00:00" && (*end == "23:59" || *end == "24:00")),
+            Self::Water24h => {
+                let hours = fountain.opening_hours();
+                hours.len() == 7
+                    && hours.iter().all(|(_, start, end)| {
+                        matches!(start.trim(), "0:00" | "00:00")
+                            && matches!(end.trim(), "23:59" | "24:00")
+                    })
+            }
             _ => true,
         }
     }
@@ -1401,13 +1405,28 @@ mod tests {
         assert!(AmenityFilter::ToiletAccessible.matches_toilet(&group));
         assert!(!AmenityFilter::ToiletNursery.matches_toilet(&group));
 
-        let fountain: Fountain = serde_json::from_str(
+        let single_day_24h: Fountain = serde_json::from_str(
             r#"{"id":"w1","temperature":["2"],"opening_hr":{"0-start":"00:00","0-end":"23:59"}}"#,
         )
         .expect("fountain");
-        assert!(AmenityFilter::WaterCold.matches_water(&fountain));
-        assert!(!AmenityFilter::WaterHot.matches_water(&fountain));
-        assert!(AmenityFilter::Water24h.matches_water(&fountain));
+        assert!(AmenityFilter::WaterCold.matches_water(&single_day_24h));
+        assert!(!AmenityFilter::WaterHot.matches_water(&single_day_24h));
+        assert!(!AmenityFilter::Water24h.matches_water(&single_day_24h));
+
+        let full_week_24h: Fountain = serde_json::from_str(
+            r#"{"id":"w2","temperature":["1"],"opening_hr":{
+                "0-start":"0:00","0-end":"23:59",
+                "1-start":"00:00","1-end":"23:59",
+                "2-start":"0:00","2-end":"24:00",
+                "3-start":"00:00","3-end":"23:59",
+                "4-start":"00:00","4-end":"23:59",
+                "5-start":"00:00","5-end":"23:59",
+                "6-start":"0:00","6-end":"23:59"
+            }}"#,
+        )
+        .expect("fountain");
+        assert!(AmenityFilter::WaterHot.matches_water(&full_week_24h));
+        assert!(AmenityFilter::Water24h.matches_water(&full_week_24h));
     }
 
     #[test]
