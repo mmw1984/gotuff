@@ -140,6 +140,35 @@ button:disabled {
   right: calc(max(env(safe-area-inset-right, 0px), var(--sar, 0px)) + 74px);
 }
 
+html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after {
+  position: absolute;
+  z-index: 2;
+  top: 20dvh;
+  left: 50%;
+  width: 30px;
+  height: 30px;
+  box-sizing: border-box;
+  border: 3px solid rgba(23, 36, 38, 0.14);
+  border-top-color: rgba(23, 36, 38, 0.72);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.58);
+  box-shadow: 0 2px 14px rgba(23, 36, 38, 0.14);
+  content: "";
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: route-map-loading-spin 850ms linear infinite;
+}
+
+@keyframes route-map-loading-spin {
+  to { transform: translateX(-50%) rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after {
+    animation: none;
+  }
+}
+
 .app-shell:has(> .sheet-backdrop > .station-sheet) .map-root {
   z-index: auto;
 }
@@ -1052,8 +1081,7 @@ button:disabled {
 /* The transparent map region must not show the scrolled Home backing.
    Keep its DOM and scroll position for Back without painting it on entry. */
 .app-shell:has(> :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen))
-  > .home-overlay.morph-under:not(.home-returning),
-.app-shell:has(> .search-screen.search-fresh) > .home-overlay {
+  > .home-overlay.morph-under:not(.home-returning) {
   visibility: hidden;
   opacity: 0;
 }
@@ -2047,6 +2075,32 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.route-entry-preview-loading {
+  position: relative;
+  flex: 1;
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.route-entry-preview-loading::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 44%;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.92);
+  content: "";
+  animation: route-entry-loading 900ms ease-in-out infinite;
+}
+
+@keyframes route-entry-loading {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(260%); }
 }
 
 .result-number {
@@ -6174,6 +6228,13 @@ html[data-morph-active="route"]:not([data-morph-origin-key^="search-"]) .route-d
    beneath the now opaque route page. */
 html[data-morph-active="route"][data-morph-origin-key^="search-"] .search-screen.search-under {
   visibility: visible;
+  animation: search-under-route-fade 380ms ease-out both;
+}
+
+@keyframes search-under-route-fade {
+  0% { opacity: 1; }
+  55% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 /* The floating header beside a morphing journey screen just fades — a

@@ -23,6 +23,24 @@
   let journeyRide = EMPTY;
   let journeyWalk = EMPTY;
   let routeColour = "#0053B9";
+  let routeGeometryStateToken = 0;
+  function publishRouteGeometryState(state) {
+    const dataset = document.documentElement?.dataset;
+    if (!dataset) return;
+    routeGeometryStateToken += 1;
+    if (state) dataset.routeGeometryState = state;
+    else delete dataset.routeGeometryState;
+    if (state !== "loading") return;
+    // A stop-to-stop fallback can be the final geometry when neither the
+    // bundled pack nor the operator API has a road-following shape. Do not
+    // leave the loading affordance spinning forever in that case.
+    const token = routeGeometryStateToken;
+    setTimeout(() => {
+      if (token === routeGeometryStateToken && dataset.routeGeometryState === "loading") {
+        delete dataset.routeGeometryState;
+      }
+    }, 4000);
+  }
   // True while `route` still holds the straight stop-to-stop placeholder
   // drawn before the real road-following shape arrives — live markers stay
   // hidden in that window so they can never appear off the route line.
@@ -2908,6 +2926,7 @@
     },
     setRoute(coordinates, colour, provisional) {
       routeProvisional = !!provisional;
+      publishRouteGeometryState(routeProvisional ? "loading" : "ready");
       routeColour = colour || "#0053B9";
       route = {
         type: "FeatureCollection",
@@ -2938,6 +2957,7 @@
     },
     setTrack(lines, colour) {
       routeProvisional = false;
+      publishRouteGeometryState("ready");
       routeColour = colour || "#005a33";
       route = {
         type: "FeatureCollection",
@@ -3000,6 +3020,7 @@
     // map cannot show a frame where only one of the three has advanced.
     setRouteStopsFit(coordinates, colour, features, focus, provisional = false) {
       routeProvisional = provisional;
+      publishRouteGeometryState(routeProvisional ? "loading" : "ready");
       routeColour = colour || "#0053B9";
       route = {
         type: "FeatureCollection",
@@ -3219,6 +3240,7 @@
       // geometry on screen — live markers must stay suppressed, never
       // resurrected by a stale inferred-arrivals push.
       routeProvisional = true;
+      publishRouteGeometryState(null);
       selectedStop = null;
       pinRenderToken += 1;
       pinMarkers.forEach((marker) => marker.remove());
