@@ -1777,7 +1777,9 @@ pub fn App() -> Element {
                                 const now = Date.now();
                                 const times = window.__hkLongTaskTimes || [];
                                 for (const entry of list.getEntries()) {
-                                    if (entry.duration >= 80) times.push({ at: now, duration: entry.duration });
+                                    if (entry.duration < 80) continue;
+                                    const duplicate = times.some((item) => Math.abs(item.start - entry.startTime) < 5);
+                                    if (!duplicate) times.push({ at: now, start: entry.startTime, duration: entry.duration });
                                 }
                                 window.__hkLongTaskTimes = times.filter((item) => now - item.at < 5000);
                                 if (window.__hkLongTaskTimes.length >= 2) {
@@ -1788,7 +1790,11 @@ pub fn App() -> Element {
                                     window.__hkUpdatePerfMode?.();
                                 }
                             });
-                            window.__hkLongTaskObserver.observe({ type: 'longtask', buffered: false });
+                            const frameEntryTypes = ['longtask', 'long-animation-frame']
+                                .filter((type) => PerformanceObserver.supportedEntryTypes?.includes(type));
+                            if (frameEntryTypes.length) {
+                                window.__hkLongTaskObserver.observe({ entryTypes: frameEntryTypes, buffered: false });
+                            }
                         }
                     } catch {}
                     window.__hkUpdatePerfMode = () => {

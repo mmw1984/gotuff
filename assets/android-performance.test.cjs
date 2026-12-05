@@ -96,6 +96,8 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /gpuHeadroom/);
   assert.match(app, /__hkPerfTierController/);
   assert.match(app, /__hkLongTaskObserver/);
+  assert.match(app, /\['longtask', 'long-animation-frame'\]/);
+  assert.match(app, /entryTypes: frameEntryTypes/);
   assert.match(bridge, /fun thermalThresholds\(\): String/);
   assert.match(bridge, /OnThermalHeadroomChangedListener/);
   assert.match(bridge, /SystemHealthManager/);
