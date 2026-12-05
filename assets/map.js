@@ -1653,9 +1653,9 @@
       data: route,
       buffer: 256,
       tolerance: 0.5,
-      // geojson-vt otherwise tiles long route shapes through z18 on the UI
-      // thread. z15 keeps zoomed-out geometry intact while higher zooms
-      // cheaply overzoom these tiles; the route fit already caps at z15.
+      // geojson-vt otherwise tiles long route shapes through z18. z15 keeps
+      // zoomed-out geometry intact while higher zooms cheaply overzoom these
+      // tiles; the route fit already caps at z15.
       maxzoom: 15,
     });
     map.addSource("hk-home-track", {
@@ -3132,7 +3132,6 @@
           if (!existing) continue;
           const published = Number(vehicle.last_seen_timestamp);
           existing.last_seen_timestamp = Number.isFinite(published) ? published : now;
-          existing._received_at = now;
         }
         return;
       }
