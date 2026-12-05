@@ -1626,6 +1626,11 @@ pub fn App() -> Element {
                 "location-denied" => {
                     device_location_available.set(false);
                     device_location.set((22.2976, 114.1722));
+                    // The fallback overwrites the committed fix. Clear the
+                    // throttle state so the first successful retry always
+                    // repopulates nearby/journey state, even when it is close
+                    // to the fix committed before the temporary error.
+                    last_device_location_commit = None;
                     let mut telemetry = nav_telemetry.write();
                     telemetry.denied = true;
                     telemetry.fresh = false;
