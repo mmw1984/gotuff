@@ -10201,13 +10201,18 @@ fn JourneyDetailScreen(
                                         .first()
                                         .copied();
                                         // Hide out-of-service / overnight routes (e.g. N21 during
-                                        // daytime) that have no upcoming departure within 90 min.
-                                        let operating = next.is_some_and(|mins| mins <= 90)
-                                            || matches!(
-                                                pattern.operator,
-                                                api::journey::Operator::Tram
-                                                    | api::journey::Operator::PeakTram
-                                            );
+                                        // daytime) when the timetable proves no departure within
+                                        // 90 min, while keeping unscheduled modes and operating
+                                        // cross-operator alternatives.
+                                        let operating = match next {
+                                            Some(mins) => mins <= 90,
+                                            None => {
+                                                api::journey::variant_operating_within(
+                                                    &pattern.variant,
+                                                    90,
+                                                ) != Some(false)
+                                            }
+                                        };
                                         if !operating {
                                             return None;
                                         }
