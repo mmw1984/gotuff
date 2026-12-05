@@ -1281,7 +1281,9 @@ pub fn App() -> Element {
     use_future(move || async move {
         loop {
             Delay::new(Duration::from_secs(30)).await;
-            favourite_revision += 1;
+            if *APP_FOREGROUND.peek() && matches!(*screen.peek(), Screen::Favourites) {
+                favourite_revision += 1;
+            }
         }
     });
 
@@ -1538,6 +1540,7 @@ pub fn App() -> Element {
         );
         let mut centered_once = false;
         let mut last_location_saved: Option<(f64, f64, Instant)> = None;
+        let mut last_device_location_commit: Option<(f64, f64, Instant)> = None;
         // Startup gets the same recenter window as the locate button: the
         // last-known position paints instantly, then each fresher fix
         // (network → GPS) pulls the camera onto the real position.
@@ -1547,7 +1550,20 @@ pub fn App() -> Element {
                 "location" => {
                     if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
                         device_location_available.set(true);
-                        device_location.set((lat, lon));
+                        // GPS watches can emit once per second even when the
+                        // user is stationary. Nearby/journey state only needs
+                        // neighbourhood accuracy; committing every jittery fix
+                        // restarts the nearby effect and its network loop.
+                        // Navigation still receives the precise telemetry below.
+                        let should_commit_location =
+                            last_device_location_commit.is_none_or(|(slat, slon, at)| {
+                                api::nearby::haversine_distance(slat, slon, lat, lon) > 50.0
+                                    || at.elapsed() > Duration::from_secs(60)
+                            });
+                        if should_commit_location {
+                            device_location.set((lat, lon));
+                            last_device_location_commit = Some((lat, lon, Instant::now()));
+                        }
                         // Persist a coarse last-known fix so the next cold
                         // start renders the right neighbourhood instantly.
                         let should_save = last_location_saved.is_none_or(|(slat, slon, at)| {
@@ -1610,6 +1626,11 @@ pub fn App() -> Element {
                 "location-denied" => {
                     device_location_available.set(false);
                     device_location.set((22.2976, 114.1722));
+                    // The fallback overwrites the committed fix. Clear the
+                    // throttle state so the first successful retry always
+                    // repopulates nearby/journey state, even when it is close
+                    // to the fix committed before the temporary error.
+                    last_device_location_commit = None;
                     let mut telemetry = nav_telemetry.write();
                     telemetry.denied = true;
                     telemetry.fresh = false;
@@ -1749,6 +1770,40 @@ pub fn App() -> Element {
                 document.documentElement.dataset.searchAnim = window.__hkPerfConfig.searchAnim;
                 localStorage.setItem('hk-search-anim', window.__hkPerfConfig.searchAnim);
                 if (!window.__hkUpdatePerfMode) {
+                    try {
+                        if (!window.__hkLongTaskObserver && typeof PerformanceObserver === 'function') {
+                            window.__hkLongTaskTimes = [];
+                            window.__hkLongTaskObserver = new PerformanceObserver((list) => {
+                                const now = Date.now();
+                                const times = window.__hkLongTaskTimes || [];
+                                for (const entry of list.getEntries()) {
+                                    if (entry.duration < 80) continue;
+                                    const entryEnd = entry.startTime + entry.duration;
+                                    // longtask and long-animation-frame can describe the same stall with
+                                    // different start offsets. Merge overlapping ranges so one busy frame
+                                    // counts once instead of immediately satisfying the two-stall threshold.
+                                    const duplicate = times.some((item) => {
+                                        const itemEnd = item.start + item.duration;
+                                        return entry.startTime < itemEnd && entryEnd > item.start;
+                                    });
+                                    if (!duplicate) times.push({ at: now, start: entry.startTime, duration: entry.duration });
+                                }
+                                window.__hkLongTaskTimes = times.filter((item) => now - item.at < 5000);
+                                if (window.__hkLongTaskTimes.length >= 2) {
+                                    const severe = window.__hkLongTaskTimes.length >= 4 ||
+                                        window.__hkLongTaskTimes.some((item) => item.duration >= 250);
+                                    window.__hkFramePressureTier = severe ? 2 : 1;
+                                    window.__hkFramePressureUntil = now + 15000;
+                                    window.__hkUpdatePerfMode?.();
+                                }
+                            });
+                            const frameEntryTypes = ['longtask', 'long-animation-frame']
+                                .filter((type) => PerformanceObserver.supportedEntryTypes?.includes(type));
+                            if (frameEntryTypes.length) {
+                                window.__hkLongTaskObserver.observe({ entryTypes: frameEntryTypes, buffered: false });
+                            }
+                        }
+                    } catch {}
                     window.__hkUpdatePerfMode = () => {
                         const config = window.__hkPerfConfig || {};
                         const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
@@ -1758,26 +1813,88 @@ pub fn App() -> Element {
                         const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
                         const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? -1);
                         const headroomAvailable = Number.isFinite(rawHeadroom) && rawHeadroom >= 0;
+                        let deviceThresholds = {};
+                        try {
+                            deviceThresholds = JSON.parse(window.HkAndroid?.thermalThresholds?.() || '{}') || {};
+                        } catch {
+                            deviceThresholds = {};
+                        }
+                        const thresholdAt = (status, fallback) => {
+                            const value = Number(deviceThresholds?.[status]);
+                            return Number.isFinite(value) && value > 0 ? value : fallback;
+                        };
+                        const lightHeadroom = thresholdAt(1, 0.45);
+                        const moderateHeadroom = thresholdAt(2, 0.65);
+                        const severeHeadroom = thresholdAt(3, 0.85);
+                        const cpuHeadroom = Number(window.HkAndroid?.cpuHeadroom?.() ?? -1);
+                        const gpuHeadroom = Number(window.HkAndroid?.gpuHeadroom?.() ?? -1);
+                        const resourceHeadrooms = [cpuHeadroom, gpuHeadroom]
+                            .filter((value) => Number.isFinite(value) && value >= 0);
+                        const lowestResourceHeadroom = resourceHeadrooms.length
+                            ? Math.min(...resourceHeadrooms)
+                            : -1;
                         // Android's headroom is the thermal envelope in use: 1.0
                         // is severe throttling, so high values mean heat pressure.
-                        // Use stepped degradation rather than a binary switch: light
-                        // heat trims only perpetual motion, moderate heat simplifies
-                        // transitions, and severe heat drops to near-instant changes.
+                        // Android 16 supplies OEM-calibrated thresholds where
+                        // available; the constants remain the cross-version fallback.
                         let thermalTier = 0;
                         if (config.thermalOptimization !== false) {
-                            if (thermal >= 3 || (headroomAvailable && rawHeadroom >= 0.85)) {
+                            if (thermal >= 3 || (headroomAvailable && rawHeadroom >= severeHeadroom)) {
                                 thermalTier = 3;
-                            } else if (thermal >= 2 || (headroomAvailable && rawHeadroom >= 0.65)) {
+                            } else if (thermal >= 2 || (headroomAvailable && rawHeadroom >= moderateHeadroom)) {
                                 thermalTier = 2;
-                            } else if (thermal >= 1 || (headroomAvailable && rawHeadroom >= 0.45)) {
+                            } else if (thermal >= 1 || (headroomAvailable && rawHeadroom >= lightHeadroom)) {
                                 thermalTier = 1;
+                            }
+                        }
+                        let resourceTier = 0;
+                        if (lowestResourceHeadroom >= 0) {
+                            if (lowestResourceHeadroom < 5) {
+                                resourceTier = 3;
+                            } else if (lowestResourceHeadroom < 15) {
+                                resourceTier = 2;
+                            } else if (lowestResourceHeadroom < 30) {
+                                resourceTier = 1;
                             }
                         }
                         const hardwareTier =
                             memory <= 3 || cores <= 2 ? 2 :
                             memory <= 6 || cores <= 4 || saveData ? 1 :
                             0;
-                        const automaticTier = Math.max(hardwareTier, thermalTier);
+                        const framePressureTier = Number(window.__hkFramePressureUntil || 0) > Date.now()
+                            ? Number(window.__hkFramePressureTier || 0)
+                            : 0;
+                        // Frame pressure is a boost on top of the hardware/thermal
+                        // baseline, not an absolute tier: repeated stalls on a
+                        // device already in low tier must still reach critical.
+                        const baseTier = Math.max(hardwareTier, thermalTier, resourceTier);
+                        const measuredTier = Math.min(3, baseTier + framePressureTier);
+                        const controller = window.__hkPerfTierController || (
+                            window.__hkPerfTierController = {
+                                tier: measuredTier,
+                                candidate: measuredTier,
+                                since: Date.now()
+                            }
+                        );
+                        // Degrade quickly when pressure appears, but only recover
+                        // after the cheaper target has stayed stable. This avoids
+                        // resolution/marker/detail oscillation near a threshold.
+                        if (measuredTier > controller.tier) {
+                            controller.tier = measuredTier;
+                            controller.candidate = measuredTier;
+                            controller.since = Date.now();
+                        } else if (measuredTier < controller.tier) {
+                            if (controller.candidate !== measuredTier) {
+                                controller.candidate = measuredTier;
+                                controller.since = Date.now();
+                            } else if (Date.now() - controller.since >= 20000) {
+                                controller.tier = measuredTier;
+                            }
+                        } else {
+                            controller.candidate = measuredTier;
+                            controller.since = Date.now();
+                        }
+                        const automaticTier = controller.tier;
                         const tier = config.performanceMode === 'on'
                             ? Math.max(1, automaticTier)
                             : config.performanceMode === 'off'
@@ -1790,7 +1907,9 @@ pub fn App() -> Element {
                         const perfState = {
                             tier,
                             thermal,
-                            headroom: headroomAvailable ? rawHeadroom : -1
+                            headroom: headroomAvailable ? rawHeadroom : -1,
+                            cpuHeadroom,
+                            gpuHeadroom
                         };
                         window.__hkLastPerfState = perfState;
                         window.dispatchEvent(new CustomEvent('hk-perf-state', {
@@ -3417,14 +3536,20 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
         if (window.__hkMorphCloseMainThread?.(morphEl, undefined, gestureRect)) frameDrivenNode = morphEl;
     }}
     document.body.classList.add("{reveal}");
-    if (routeSearchReturn && el.getAnimations) {{
-        const exit = el.getAnimations().find((animation) => animation.transitionProperty === "transform");
-        dioxus.send({{ id: "", kind: exit ? "wait" : "now" }});
-        if (exit) {{
+    if (routeSearchReturn) {{
+        const shellStyle = el.parentElement ? getComputedStyle(el.parentElement) : null;
+        const durationMs = shellStyle
+            ? parseFloat(shellStyle.getPropertyValue("--route-search-duration")) || 0
+            : 0;
+        const waitMs = Math.min(620, durationMs + 80);
+        const exit = el.getAnimations?.().find((animation) => animation.transitionProperty === "transform");
+        dioxus.send({{ id: "", kind: waitMs > 20 ? "wait" : "now" }});
+        if (waitMs > 20) {{
             let fallback;
             try {{
-                await Promise.race([exit.finished.catch(() => {{}}),
-                    new Promise((resolve) => {{ fallback = setTimeout(resolve, 620); }})]);
+                const timeout = new Promise((resolve) => {{ fallback = setTimeout(resolve, waitMs); }});
+                if (exit) await Promise.race([exit.finished.catch(() => {{}}), timeout]);
+                else await timeout;
             }} finally {{
                 clearTimeout(fallback);
             }}
@@ -5463,10 +5588,18 @@ fn RouteDetail(
     let mut refresh_task = use_signal(|| None::<Task>);
     let mut expanded = use_signal(|| false);
     let mut earlier_expanded = use_signal(|| false);
-    let mut timeline_limit = use_signal(|| 24_usize);
+    let mut timeline_limit = use_signal(|| 12_usize);
     use_effect(move || {
         spawn(async move {
-            Delay::new(Duration::from_millis(430)).await;
+            // The compact sheet only shows a handful of stops. Appending the
+            // rest in small post-transition batches avoids one large DOM/layout
+            // invalidation landing on the last frames of the entrance motion.
+            Delay::new(Duration::from_millis(650)).await;
+            for _ in 0..12 {
+                let next = timeline_limit().saturating_add(12);
+                timeline_limit.set(next);
+                Delay::new(Duration::from_millis(90)).await;
+            }
             timeline_limit.set(usize::MAX);
         });
     });
@@ -5715,7 +5848,10 @@ fn RouteDetail(
                                     animation.id === "route-entry-adopted" ||
                                     ["morph-open", "screen-push-in", "route-column-in"].includes(animation.animationName)
                                 );
-                                if (entrance) await entrance.finished.catch(() => {});
+                                if (entrance) await Promise.race([
+                                    entrance.finished.catch(() => {}),
+                                    new Promise((resolve) => setTimeout(resolve, 700)),
+                                ]);
                                 return true;"#,
                         )
                         .join::<bool>()

@@ -140,6 +140,35 @@ button:disabled {
   right: calc(max(env(safe-area-inset-right, 0px), var(--sar, 0px)) + 74px);
 }
 
+html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after {
+  position: absolute;
+  z-index: 2;
+  top: 20dvh;
+  left: 50%;
+  width: 30px;
+  height: 30px;
+  box-sizing: border-box;
+  border: 3px solid rgba(23, 36, 38, 0.14);
+  border-top-color: rgba(23, 36, 38, 0.72);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.58);
+  box-shadow: 0 2px 14px rgba(23, 36, 38, 0.14);
+  content: "";
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: route-map-loading-spin 850ms linear infinite;
+}
+
+@keyframes route-map-loading-spin {
+  to { transform: translateX(-50%) rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after {
+    animation: none;
+  }
+}
+
 .app-shell:has(> .sheet-backdrop > .station-sheet) .map-root {
   z-index: auto;
 }
@@ -1052,8 +1081,7 @@ button:disabled {
 /* The transparent map region must not show the scrolled Home backing.
    Keep its DOM and scroll position for Back without painting it on entry. */
 .app-shell:has(> :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen))
-  > .home-overlay.morph-under:not(.home-returning),
-.app-shell:has(> .search-screen.search-fresh) > .home-overlay {
+  > .home-overlay.morph-under:not(.home-returning) {
   visibility: hidden;
   opacity: 0;
 }
@@ -2049,6 +2077,32 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   text-overflow: ellipsis;
 }
 
+.route-entry-preview-loading {
+  position: relative;
+  flex: 1;
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.route-entry-preview-loading::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 44%;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.92);
+  content: "";
+  animation: route-entry-loading 900ms ease-in-out infinite;
+}
+
+@keyframes route-entry-loading {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(260%); }
+}
+
 .result-number {
   flex: 0 0 auto;
   min-width: 70px;
@@ -2806,6 +2860,9 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-
 
 .route-detail[data-dismissed],
 .journey-screen[data-dismissed] {
+  /* Re-entering the base push-in while dismissed makes Home exits replay the
+     opening motion. Real morph exits re-enable their own animation below. */
+  animation: none;
   transform: translateY(105%) !important;
   /* Same clock/easing as sheet-drag.js' parked Home return: the outgoing
      route and incoming Home sheet are two halves of one sheet swap, not a
@@ -3692,6 +3749,8 @@ body.nav-exiting .amenity-screen.under-spot {
 
 .timeline-stop {
   position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 51px;
   display: flex;
   width: 100%;
   min-height: 51px;
@@ -6169,6 +6228,12 @@ html[data-morph-active="route"]:not([data-morph-origin-key^="search-"]) .route-d
    beneath the now opaque route page. */
 html[data-morph-active="route"][data-morph-origin-key^="search-"] .search-screen.search-under {
   visibility: visible;
+  animation: search-under-route-fade 380ms ease-out both;
+}
+
+@keyframes search-under-route-fade {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 /* The floating header beside a morphing journey screen just fades — a
@@ -6448,6 +6513,15 @@ html[data-perf="critical"] .search-screen.search-closing {
   pointer-events: auto;
 }
 
+/* The global low-tier animation freeze must not pin the opaque Search page
+   behind a route opening. Opacity-only fades are cheap and prevent stale
+   results from occupying the transparent map area on thermally constrained
+   devices too. */
+html:is([data-perf="low"], [data-perf="critical"])[data-morph-active="route"][data-morph-origin-key^="search-"]
+  .search-screen.search-under {
+  animation: search-under-route-fade 180ms ease-out both !important;
+}
+
 html[data-search-anim="b"][data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .route-keypad,
 html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh, .search-closing) .route-keypad {
   background: var(--search-pill-fill);
@@ -6461,7 +6535,13 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
   animation: none !important;
 }
 
-html[data-perf="critical"] .eta-digit {
+:is(html[data-perf="low"], html[data-perf="critical"]) .eta-digit,
+:is(html[data-perf="low"], html[data-perf="critical"]) .wrc-card,
+:is(html[data-perf="low"], html[data-perf="critical"]) .live-source-chip,
+:is(html[data-perf="low"], html[data-perf="critical"]) .route-map-label,
+:is(html[data-perf="low"], html[data-perf="critical"]) .route-map-tools,
+:is(html[data-perf="low"], html[data-perf="critical"]) .map-tool.close,
+:is(html[data-perf="low"], html[data-perf="critical"]) .map-pin-pop {
   animation: none !important;
 }
 
@@ -7414,7 +7494,7 @@ html[data-route-design="unified"] .route-arrival-card {
 }
 
 .route-arrival-card.joint .wrc-card {
-  background: linear-gradient(135deg, #0053b9 0%, #0053b9 30%, #ee171f 70%, #ee171f 100%);
+  background: #ee171f;
 }
 
 .route-arrival-card.joint .wrc-eta-agency {

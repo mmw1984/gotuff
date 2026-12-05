@@ -77,6 +77,46 @@
         };
     };
     const morphCloseEase = cubicBezier(0.4, 0, 0.7, 0.3);
+    // Dioxus' delegated animationend path can send each completion back into
+    // Rust as a WebView IPC task in the middle of a page transition. Handle
+    // the route-entry morph bookkeeping locally, then stop entry/decorative
+    // completions at window capture; the visual animation itself is unchanged.
+    const completeMorphAnimation = (event) => {
+        const el = event.target;
+        const target = el.matches?.(".route-detail")
+            ? "route"
+            : el.matches?.(".journey-screen.detail-screen")
+              ? "detail"
+              : el.matches?.(".journey-screen")
+                ? "journey"
+                : el.matches?.(".destination-picker")
+                  ? "picker"
+                  : el.matches?.(".amenity-spot")
+                    ? "amenity"
+                    : el.matches?.(".station-sheet")
+                      ? "station"
+                      : document.documentElement.dataset.morphActive || "";
+        document.documentElement.dataset.morphDone = target;
+        document.documentElement.dataset.morphActive = "";
+    };
+    window.addEventListener(
+        "animationend",
+        (event) => {
+            const routeEntry = event.target?.matches?.(".route-detail") &&
+                ["morph-open", "route-column-in", "screen-push-in"].includes(event.animationName) &&
+                !event.target.hasAttribute("data-dismissed") &&
+                !event.target.hasAttribute("data-closing");
+            if (routeEntry) {
+                completeMorphAnimation(event);
+                event.stopPropagation();
+                return;
+            }
+            if (event.target?.matches?.(".eta-digit, .map-pin-pop, .wrc-card, .live-source-chip, .route-map-label, .route-map-tools, .map-tool.close")) {
+                event.stopPropagation();
+            }
+        },
+        true,
+    );
     // WebKit composites CSS clip-path keyframes and drops interpolated
     // corners/frames on iOS. Drive the short close morph with discrete rAF
     // style writes instead: the same geometry, but painted by the main thread.
@@ -183,22 +223,7 @@
                 )
             )
                 return;
-            const el = event.target;
-            const target = el.matches?.(".route-detail")
-                ? "route"
-                : el.matches?.(".journey-screen.detail-screen")
-                  ? "detail"
-                  : el.matches?.(".journey-screen")
-                    ? "journey"
-                    : el.matches?.(".destination-picker")
-                      ? "picker"
-                      : el.matches?.(".amenity-spot")
-                        ? "amenity"
-                        : el.matches?.(".station-sheet")
-                          ? "station"
-                          : document.documentElement.dataset.morphActive || "";
-            document.documentElement.dataset.morphDone = target;
-            document.documentElement.dataset.morphActive = "";
+            completeMorphAnimation(event);
         },
         true,
     );
@@ -501,10 +526,13 @@
         label.style.background = row.style.getPropertyValue("--route-color");
         for (const selector of [".result-number", ".result-detail"]) {
             const span = document.createElement("span");
-            span.textContent = selector === ".result-detail"
-                ? [...row.querySelectorAll(".result-detail strong, .result-direction")]
-                    .map(part => part.textContent.trim()).filter(Boolean).join(" · ")
-                : row.querySelector(selector)?.textContent ?? "";
+            if (selector === ".result-detail") {
+                // The transition should promise that the route is loading,
+                // not keep the old search row's destination text on screen.
+                span.className = "route-entry-preview-loading";
+            } else {
+                span.textContent = row.querySelector(selector)?.textContent ?? "";
+            }
             label.append(span);
         }
         surface.append(label);
@@ -527,6 +555,7 @@
     const settleRouteEntry = (entry) => {
         if (routeEntry !== entry) return;
         routeEntry = null;
+        clearTimeout(entry.timeout);
         const state = document.documentElement.dataset;
         if (state.morphOriginKey === entry.key) {
             state.morphDone = "route";
@@ -557,6 +586,14 @@
         animation.id = "route-entry-adopted";
         animation.currentTime = elapsed;
         const entry = (routeEntry = { animation, key, route });
+        // WebView compositor jank can leave a WAAPI finished promise unsettled
+        // even after the visual entrance has landed. Never keep morph-active
+        // latched on that promise: while latched, Search stays painted under
+        // Route and the transparent map area reads as a blank white pane.
+        entry.timeout = setTimeout(
+            () => settleRouteEntry(entry),
+            Math.max(120, preview.timing.duration - elapsed + 160),
+        );
         animation.finished.then(() => settleRouteEntry(entry), () => settleRouteEntry(entry));
         stopRoutePreview();
     };
