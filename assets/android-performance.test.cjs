@@ -69,6 +69,7 @@ test('live tracker sockets and interpolation suspend in the background', () => {
   assert.match(map, /!livePositionVisible\(position\)/);
   assert.match(map, /element\._liveArcDegrees !== degrees/);
   assert.match(map, /etaVehicleSignature/);
+  assert.match(map, /existing\.last_seen_timestamp = Number\.isFinite\(published\) \? published : now/);
   assert.match(map, /scheduleShellRepaintKicks\(\);/);
 });
 

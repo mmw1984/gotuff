@@ -3115,7 +3115,21 @@
           Math.round((Number(vehicle.progress) || 0) * 1000),
         ]),
       ]);
-      if (signature === etaVehicleSignature) return;
+      if (signature === etaVehicleSignature) {
+        // The payload is unchanged, but its publication still proves the ETA
+        // inference loop is alive. Refresh liveness without rebuilding the
+        // marker state; otherwise an unchanged projection goes stale after
+        // three minutes and can never come back while the signature matches.
+        const now = Date.now() / 1000;
+        for (const vehicle of vehicles) {
+          const existing = liveBuses.get(`eta:${String(vehicle.id || "")}`);
+          if (!existing) continue;
+          const published = Number(vehicle.last_seen_timestamp);
+          existing.last_seen_timestamp = Number.isFinite(published) ? published : now;
+          existing._received_at = now;
+        }
+        return;
+      }
       etaVehicleSignature = signature;
       handleLiveMessage("eta", {
         data: JSON.stringify({ active_buses: vehicles }),
