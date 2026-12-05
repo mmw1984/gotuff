@@ -652,15 +652,23 @@
       !container.clientWidth ||
       canvas.clientWidth !== container.clientWidth ||
       canvas.clientHeight !== container.clientHeight;
-    if (sizeChanged) {
-      map.resize();
+    try {
+      if (sizeChanged) {
+        map.resize();
+      }
+      // triggerRepaint only asks for a frame; on Android WebView the map can
+      // have no frame scheduled after a page flip, leaving the grey canvas
+      // backing visible. redraw() performs the render immediately without
+      // toggling canvas opacity (which forced WebView layer re-compositing flashes).
+      if (!map.isStyleLoaded || map.isStyleLoaded()) {
+        map.redraw?.();
+      }
+      map.triggerRepaint?.();
+    } catch {
+      // Transient MapLibre style/layer state during rapid screen flips can
+      // throw inside synchronous redraw(); the next frame or scheduled kick
+      // will repaint cleanly once the style settles.
     }
-    // triggerRepaint only asks for a frame; on Android WebView the map can
-    // have no frame scheduled after a page flip, leaving the grey canvas
-    // backing visible. redraw() performs the render immediately without
-    // toggling canvas opacity (which forced WebView layer re-compositing flashes).
-    map.redraw?.();
-    map.triggerRepaint();
   }
 
   let wasHome = false;
@@ -1645,6 +1653,21 @@
       liveConfig &&
       liveConfig.route === next.route &&
       liveConfig.direction === next.direction;
+    const sameAgencies =
+      sameRoute && liveConfig.agencies.join(",") === next.agencies.join(",");
+    if (sameAgencies) {
+      liveConfig = {
+        ...next,
+        colour: liveConfig?.colour || null,
+      };
+      for (const agency of agencies) {
+        if (!liveSockets.has(agency)) {
+          connectLiveSocket(agency);
+        }
+      }
+      scheduleLiveAnimation();
+      return;
+    }
     const etaEntries = sameRoute
       ? [...liveBuses.entries()].filter(([key]) => key.startsWith("eta:"))
       : [];

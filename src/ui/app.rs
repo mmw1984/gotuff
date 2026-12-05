@@ -7741,16 +7741,29 @@ async fn fetch_route_etas(
                     catalog::route_stops(catalog::Operator::Ctb, &route.route, &ctb_direction, "1")
                         .and_then(|stops| {
                             let stops: Vec<(u32, &catalog::Stop)> = stops.collect();
-                            stops
-                                .iter()
-                                .find(|(seq, _)| seq.to_string() == stop.sequence)
+                            let by_coords = stop
+                                .lat
+                                .zip(stop.lon)
+                                .filter(|(lat, lon)| lat.is_finite() && lon.is_finite())
+                                .and_then(|(lat, lon)| {
+                                    stops
+                                        .iter()
+                                        .filter(|(_, s)| s.lat.is_finite() && s.lon.is_finite())
+                                        .min_by(|(_, a), (_, b)| {
+                                            let da = (a.lat - lat).hypot(a.lon - lon);
+                                            let db = (b.lat - lat).hypot(b.lon - lon);
+                                            da.total_cmp(&db)
+                                        })
+                                        .filter(|(_, s)| {
+                                            api::shape::haversine_m((lat, lon), (s.lat, s.lon))
+                                                <= 250.0
+                                        })
+                                });
+                            by_coords
                                 .or_else(|| {
-                                    let (lat, lon) = (stop.lat?, stop.lon?);
-                                    stops.iter().min_by(|(_, a), (_, b)| {
-                                        let da = (a.lat - lat).hypot(a.lon - lon);
-                                        let db = (b.lat - lat).hypot(b.lon - lon);
-                                        da.partial_cmp(&db).unwrap()
-                                    })
+                                    stops
+                                        .iter()
+                                        .find(|(seq, _)| seq.to_string() == stop.sequence)
                                 })
                                 .map(|(_, stop)| stop.id.clone())
                         });
@@ -7801,16 +7814,29 @@ async fn fetch_route_etas(
                     catalog::route_stops(catalog::Operator::Kmb, &route.route, kmb_direction, "1")
                         .and_then(|stops| {
                             let stops: Vec<(u32, &catalog::Stop)> = stops.collect();
-                            stops
-                                .iter()
-                                .find(|(seq, _)| seq.to_string() == stop.sequence)
+                            let by_coords = stop
+                                .lat
+                                .zip(stop.lon)
+                                .filter(|(lat, lon)| lat.is_finite() && lon.is_finite())
+                                .and_then(|(lat, lon)| {
+                                    stops
+                                        .iter()
+                                        .filter(|(_, s)| s.lat.is_finite() && s.lon.is_finite())
+                                        .min_by(|(_, a), (_, b)| {
+                                            let da = (a.lat - lat).hypot(a.lon - lon);
+                                            let db = (b.lat - lat).hypot(b.lon - lon);
+                                            da.total_cmp(&db)
+                                        })
+                                        .filter(|(_, s)| {
+                                            api::shape::haversine_m((lat, lon), (s.lat, s.lon))
+                                                <= 250.0
+                                        })
+                                });
+                            by_coords
                                 .or_else(|| {
-                                    let (lat, lon) = (stop.lat?, stop.lon?);
-                                    stops.iter().min_by(|(_, a), (_, b)| {
-                                        let da = (a.lat - lat).hypot(a.lon - lon);
-                                        let db = (b.lat - lat).hypot(b.lon - lon);
-                                        da.partial_cmp(&db).unwrap()
-                                    })
+                                    stops
+                                        .iter()
+                                        .find(|(seq, _)| seq.to_string() == stop.sequence)
                                 })
                                 .map(|(_, stop)| stop.id.clone())
                         });
@@ -8162,8 +8188,13 @@ fn clock_time(value: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+fn hkt_now() -> chrono::DateTime<chrono::FixedOffset> {
+    let hkt = chrono::FixedOffset::east_opt(8 * 3600).expect("valid HKT offset");
+    chrono::Utc::now().with_timezone(&hkt)
+}
+
 fn clock_from_minutes(minutes: i64) -> String {
-    (chrono::Local::now() + chrono::Duration::minutes(minutes))
+    (hkt_now() + chrono::Duration::minutes(minutes))
         .format("%-I:%M %p")
         .to_string()
 }
@@ -10354,10 +10385,9 @@ fn WalkNavigationScreen(
     let remaining_minutes = (plan.total_minutes * (1.0 - walked / path_len)).max(0.0);
     let percent = (walked / path_len * 100.0).clamp(0.0, 100.0);
     let progress = percent / 100.0;
-    let eta = (chrono::Local::now()
-        + chrono::Duration::seconds((remaining_minutes * 60.0).round() as i64))
-    .format("%H:%M")
-    .to_string();
+    let eta = (hkt_now() + chrono::Duration::seconds((remaining_minutes * 60.0).round() as i64))
+        .format("%H:%M")
+        .to_string();
     let fix = telemetry();
     let weak_gps = fix.accuracy.is_some_and(|accuracy| accuracy > 50.0);
     let instruction = plan
@@ -10540,11 +10570,16 @@ fn ManeuverIcon(maneuver: String) -> Element {
     }
 }
 
-/// Format scheduled departures (minutes past midnight) as HH:MM.
+/// Format upcoming departures (minutes from now) as HKT HH:MM.
 fn format_departures(departures: &[u16]) -> String {
+    let now = hkt_now();
     departures
         .iter()
-        .map(|minute| format!("{:02}:{:02}", minute / 60, minute % 60))
+        .map(|minutes| {
+            (now + chrono::Duration::minutes(i64::from(*minutes)))
+                .format("%H:%M")
+                .to_string()
+        })
         .collect::<Vec<_>>()
         .join(" · ")
 }

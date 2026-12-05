@@ -83,12 +83,24 @@ fn star(score: f64) -> String {
     if score <= 0.0 {
         "—".to_owned()
     } else {
-        // Five real stars: filled glyphs to the rounded score, empty for
-        // the remainder, with the numeric score kept alongside.
-        let filled = score.round().clamp(0.0, 5.0) as usize;
+        // Five real stars: only fill a star for each full point so 4.5 does
+        // not falsely display five full stars alongside the numeric score.
+        let filled = score.floor().clamp(0.0, 5.0) as usize;
         let stars = "★".repeat(filled) + &"☆".repeat(5 - filled);
         format!("{score:.1} {stars}")
     }
+}
+
+fn format_updated_at(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        let hkt = chrono::FixedOffset::east_opt(8 * 3600).expect("valid HKT offset");
+        return dt.with_timezone(&hkt).format("%Y-%m-%d %H:%M").to_string();
+    }
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return dt.format("%Y-%m-%d %H:%M").to_string();
+    }
+    trimmed.to_owned()
 }
 
 /// Toilet type code → icon asset for the Types chips and toilet cards.
@@ -374,8 +386,12 @@ pub fn AmenityScreen(
 
     // Mirror the filtered list onto the shared map — the screen sits over the
     // home map, so the nearest matching amenities show up as pins. On first
-    // load fit the camera to the pin cluster so the strip above the sheet
-    // actually shows them.
+    // load fit the camera to the nearest cluster so the strip above the sheet
+    // stays at a readable neighborhood zoom instead of spanning all of HK.
+    use_drop(|| {
+        map::set_pins(&[]);
+        map::recenter();
+    });
     let mut fitted_gen = use_signal(|| 0_u32);
     // use_reactive so `under` is a tracked dep — the effect must re-run
     // when Back reveals the finder (a plain prop read never resubscribes).
@@ -431,8 +447,8 @@ pub fn AmenityScreen(
             }
             coords.extend(
                 pins.iter()
-                    .take(80)
                     .filter(|p| p.lat > 22.1 && p.lat < 22.6 && p.lon > 113.8 && p.lon < 114.5)
+                    .take(12)
                     .map(|p| [p.lon, p.lat]),
             );
             if !coords.is_empty() {
@@ -623,13 +639,23 @@ fn ToiletGroupRow(
                     }
                     span { class: "amenity-sub",
                         if !category.is_empty() {
-                            "{category} · "
+                            span { class: "amenity-token", "{category}" }
                         }
-                        if !group.district.is_empty() {
-                            "{group.district} · "
+                        {
+                            let (d_zh, d_en) = amenities::toilet_district_label(&group.sub_area);
+                            let district = if !d_zh.is_empty() || !d_en.is_empty() {
+                                i18n::name(lang, d_zh, d_en)
+                            } else {
+                                group.district.as_str()
+                            };
+                            rsx! {
+                                if !district.is_empty() {
+                                    span { class: "amenity-token", "· {district}" }
+                                }
+                            }
                         }
                         for (zh, en, count) in &type_counts {
-                            "{i18n::name(lang, zh, en)}×{count} "
+                            span { class: "amenity-token", "{i18n::name(lang, zh, en)}×{count}" }
                         }
                     }
                     span { class: "amenity-sub address", "{address}" }
@@ -670,9 +696,9 @@ fn ToiletGroupDetail(group: ToiletGroup, lang: Lang, on_map: EventHandler<()>) -
     rsx! {
         div { class: "amenity-spot-detail",
             dl { class: "amenity-fields",
-                        FieldRow { label: "地址 Address", value: both(lang, &group.address.zh, &group.address.en) }
+                        FieldRow { label: i18n::name(lang, "地址", "Address"), value: both(lang, &group.address.zh, &group.address.en) }
                         if !group.description.zh.is_empty() || !group.description.en.is_empty() {
-                            FieldRow { label: "詳細位置 Exact location", value: both(lang, &group.description.zh, &group.description.en) }
+                            FieldRow { label: i18n::name(lang, "詳細位置", "Exact location"), value: both(lang, &group.description.zh, &group.description.en) }
                         }
                         {
                             let (a_zh, a_en) = amenities::toilet_area_label(&group.area);
@@ -687,34 +713,25 @@ fn ToiletGroupDetail(group: ToiletGroup, lang: Lang, on_map: EventHandler<()>) -
                             .collect();
                             rsx! {
                                 if !parts.is_empty() {
-                                    FieldRow { label: "地區 District", value: (parts.join(" · "), String::new()) }
+                                    FieldRow { label: i18n::name(lang, "地區", "District"), value: (parts.join(" · "), String::new()) }
                                 }
                             }
                         }
                         if !group.shareholder.is_empty() {
-                            FieldRow { label: "營運機構 Operator", value: (group.shareholder.clone(), String::new()) }
+                            FieldRow { label: i18n::name(lang, "營運機構", "Operator"), value: (group.shareholder.clone(), String::new()) }
                         }
                         if group.number_of_toilets > 0 {
-                            FieldRow { label: "廁所數量 Toilets", value: (format!("{}", group.number_of_toilets), String::new()) }
+                            FieldRow { label: i18n::name(lang, "廁所數量", "Toilets"), value: (format!("{}", group.number_of_toilets), String::new()) }
                         }
                         if !type_counts.is_empty() {
-                            FieldRowIcons { label: "廁所類型 Types", items: type_counts.iter()
+                            FieldRowIcons { label: i18n::name(lang, "廁所類型", "Types"), items: type_counts.iter()
                                 .map(|(kind_code, zh, en, count)| (toilet_kind_icon(kind_code), format!("{}×{}", i18n::name(lang, zh, en), count)))
                                 .collect() }
                         }
-                        {
-                            let status = if group.status == "published" {
-                                i18n::name(lang, "已刊登", "Published").to_owned()
-                            } else {
-                                group.status.clone()
-                            };
-                            rsx! {
-                                if !status.is_empty() {
-                                    FieldRow { label: "狀態 Status", value: (status, String::new()) }
-                                }
-                            }
+                        if !group.status.is_empty() && group.status != "published" {
+                            FieldRow { label: i18n::name(lang, "狀態", "Status"), value: (group.status.clone(), String::new()) }
                         }
-                        FieldRowChips { label: "評分 Rating", items: [
+                        FieldRowChips { label: i18n::name(lang, "評分", "Rating"), items: [
                             ("整體", "Overall", group.rating),
                             ("設施", "Facilities", group.facilities_rating),
                             ("舒適", "Comfort", group.comfort_rating),
@@ -776,7 +793,7 @@ fn ToiletGroupDetail(group: ToiletGroup, lang: Lang, on_map: EventHandler<()>) -
                         }
                     }
                     if !group.updated_at.is_empty() {
-                        div { class: "amenity-updated", "{i18n::updated_at(lang, &group.updated_at)}" }
+                        div { class: "amenity-updated", "{i18n::updated_at(lang, &format_updated_at(&group.updated_at))}" }
                     }
         }
     }
@@ -931,13 +948,13 @@ fn FountainRow(
                     }
                     span { class: "amenity-sub",
                         if !venue.is_empty() {
-                            "{venue} · "
+                            span { class: "amenity-token", "{venue}" }
                         }
                         if !charges.is_empty() {
-                            "{charges} · "
+                            span { class: "amenity-token", "· {charges}" }
                         }
                         for t in &temps {
-                            "{t} "
+                            span { class: "amenity-token", "{t}" }
                         }
                     }
                     span { class: "amenity-sub address", "{address}" }
@@ -988,30 +1005,30 @@ fn FountainDetail(fountain: Fountain, lang: Lang, on_map: EventHandler<()>) -> E
     rsx! {
         div { class: "amenity-spot-detail",
             dl { class: "amenity-fields",
-                FieldRow { label: "地址 Address", value: both(lang, &fountain.address_hk, &fountain.address_en) }
+                FieldRow { label: i18n::name(lang, "地址", "Address"), value: both(lang, &fountain.address_hk, &fountain.address_en) }
                         if !fountain.exact_location_hk.is_empty() || !fountain.exact_location_en.is_empty() {
-                            FieldRow { label: "詳細位置 Exact location", value: both(lang, &fountain.exact_location_hk, &fountain.exact_location_en) }
+                            FieldRow { label: i18n::name(lang, "詳細位置", "Exact location"), value: both(lang, &fountain.exact_location_hk, &fountain.exact_location_en) }
                         }
                         if !fountain.description_hk.is_empty() || !fountain.description_en.is_empty() {
-                            FieldRow { label: "描述 Description", value: both(lang, &fountain.description_hk, &fountain.description_en) }
+                            FieldRow { label: i18n::name(lang, "描述", "Description"), value: both(lang, &fountain.description_hk, &fountain.description_en) }
                         }
                         if !fountain.management_hk.is_empty() || !fountain.management_en.is_empty() {
-                            FieldRow { label: "管理 Management", value: both(lang, &fountain.management_hk, &fountain.management_en) }
+                            FieldRow { label: i18n::name(lang, "管理", "Management"), value: both(lang, &fountain.management_hk, &fountain.management_en) }
                         }
                         if !fountain.charges_charge.is_empty() {
-                            FieldRow { label: "收費詳情 Charges", value: (fountain.charges_charge.clone(), String::new()) }
+                            FieldRow { label: i18n::name(lang, "收費詳情", "Charges"), value: (fountain.charges_charge.clone(), String::new()) }
                         }
                         if !temps.is_empty() {
-                            FieldRow { label: "水溫 Water temperature", value: (temps.join(" "), String::new()) }
+                            FieldRow { label: i18n::name(lang, "水溫", "Water temperature"), value: (temps.join(" · "), String::new()) }
                         }
-                        if !fountain.area.is_empty() {
-                            FieldRow { label: "地區 Area", value: (fountain.area.clone(), String::new()) }
+                        if !fountain.area.is_empty() && !fountain.area.chars().all(|c| c.is_ascii_digit()) {
+                            FieldRow { label: i18n::name(lang, "地區", "Area"), value: (fountain.area.clone(), String::new()) }
                         }
                         if fountain.is_pending == "2" {
-                            FieldRow { label: "狀態 Status", value: (i18n::pending_verification(lang), String::new()) }
+                            FieldRow { label: i18n::name(lang, "狀態", "Status"), value: (i18n::pending_verification(lang), String::new()) }
                         }
-                        if !fountain.lat_lng.is_empty() {
-                            FieldRow { label: "座標 Coordinates", value: (fountain.lat_lng.clone(), String::new()) }
+                        if fountain.lat() != 0.0 || fountain.lon() != 0.0 {
+                            FieldRow { label: i18n::name(lang, "座標", "Coordinates"), value: (format!("{:.5}, {:.5}", fountain.lat(), fountain.lon()), String::new()) }
                         }
                     }
                     if !fountain.opening_hours().is_empty() {
@@ -1048,7 +1065,7 @@ fn FountainDetail(fountain: Fountain, lang: Lang, on_map: EventHandler<()>) -> E
                         }
                     }
                     if !fountain.last_update.is_empty() {
-                        div { class: "amenity-updated", "{i18n::updated_at(lang, &fountain.last_update)}" }
+                        div { class: "amenity-updated", "{i18n::updated_at(lang, &format_updated_at(&fountain.last_update))}" }
                     }
         }
     }
@@ -1185,13 +1202,10 @@ pub fn AmenitySpotScreen(
                 }
                 div { class: "nearby-sheet-handle" }
                 div { class: "amenity-spot-card", style: "--spot-colour:{colour}",
-                    strong { class: "amenity-spot-card-name", "{name}" }
-                    span { class: "amenity-spot-card-sub",
-                        if let Some(d) = &dist {
-                            "{d} · "
-                        }
-                        "{subtitle}"
+                    if let Some(d) = &dist {
+                        strong { class: "amenity-spot-card-name", "{d}" }
                     }
+                    span { class: "amenity-spot-card-sub", "{subtitle}" }
                 }
                 match &spot {
                     AmenitySpot::Toilet(group) => rsx! {
