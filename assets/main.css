@@ -3695,6 +3695,8 @@ body.nav-exiting .amenity-screen.under-spot {
 
 .timeline-stop {
   position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 51px;
   display: flex;
   width: 100%;
   min-height: 51px;
@@ -6464,7 +6466,13 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
   animation: none !important;
 }
 
-:is(html[data-perf="low"], html[data-perf="critical"]) .eta-digit {
+:is(html[data-perf="low"], html[data-perf="critical"]) .eta-digit,
+:is(html[data-perf="low"], html[data-perf="critical"]) .wrc-card,
+:is(html[data-perf="low"], html[data-perf="critical"]) .live-source-chip,
+:is(html[data-perf="low"], html[data-perf="critical"]) .route-map-label,
+:is(html[data-perf="low"], html[data-perf="critical"]) .route-map-tools,
+:is(html[data-perf="low"], html[data-perf="critical"]) .map-tool.close,
+:is(html[data-perf="low"], html[data-perf="critical"]) .map-pin-pop {
   animation: none !important;
 }
 

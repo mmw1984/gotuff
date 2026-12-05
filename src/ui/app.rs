@@ -5469,10 +5469,18 @@ fn RouteDetail(
     let mut refresh_task = use_signal(|| None::<Task>);
     let mut expanded = use_signal(|| false);
     let mut earlier_expanded = use_signal(|| false);
-    let mut timeline_limit = use_signal(|| 24_usize);
+    let mut timeline_limit = use_signal(|| 12_usize);
     use_effect(move || {
         spawn(async move {
-            Delay::new(Duration::from_millis(430)).await;
+            // The compact sheet only shows a handful of stops. Appending the
+            // rest in small post-transition batches avoids one large DOM/layout
+            // invalidation landing on the last frames of the entrance motion.
+            Delay::new(Duration::from_millis(650)).await;
+            for _ in 0..12 {
+                let next = timeline_limit().saturating_add(12);
+                timeline_limit.set(next);
+                Delay::new(Duration::from_millis(90)).await;
+            }
             timeline_limit.set(usize::MAX);
         });
     });

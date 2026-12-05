@@ -141,6 +141,8 @@
   let liveAnimationFrame = null;
   let liveAnimationFrameTime = 0;
   let liveSuspended = false;
+  let liveTransitionSuspended = false;
+  let liveTransitionTimer = 0;
 
   let perfTierCache = null;
   let perfTierCheckedAt = 0;
@@ -643,6 +645,7 @@
       !!document.querySelector(".route-detail") ||
       !!document.querySelector(".journey-screen");
     if (home === wasHome && detail === wasDetail) return;
+    pauseLiveBusesForTransition();
     if (!home && wasHome && loaded && !detail) resetCameraPadding();
     if (home && !wasHome && loaded) {
       const restored = homeCameraReturn;
@@ -1274,7 +1277,7 @@
 
   function updateLiveBusPositions(frameTime) {
     liveAnimationFrame = null;
-    if (!liveConfig || !loaded || liveSuspended) {
+    if (!liveConfig || !loaded || liveSuspended || liveTransitionSuspended) {
       liveAnimationFrame = null;
       return;
     }
@@ -1343,6 +1346,21 @@
       } else addLiveMarker(key, bus._agency, position, liveConfig.route, progress);
     }
     scheduleLiveAnimation();
+  }
+
+  function pauseLiveBusesForTransition() {
+    if (!liveBuses.size) return;
+    liveTransitionSuspended = true;
+    if (liveAnimationFrame !== null) {
+      window.cancelAnimationFrame(liveAnimationFrame);
+      liveAnimationFrame = null;
+    }
+    window.clearTimeout?.(liveTransitionTimer);
+    liveTransitionTimer = window.setTimeout(() => {
+      liveTransitionSuspended = false;
+      liveAnimationFrameTime = 0;
+      scheduleLiveAnimation();
+    }, 850);
   }
 
   function scheduleLiveAnimation() {
@@ -1502,6 +1520,8 @@
   function clearLiveBuses() {
     liveConfig = null;
     liveSuspended = false;
+    liveTransitionSuspended = false;
+    window.clearTimeout?.(liveTransitionTimer);
     if (liveAnimationFrame !== null) {
       window.cancelAnimationFrame(liveAnimationFrame);
       liveAnimationFrame = null;
@@ -2662,6 +2682,13 @@
         });
         __mark("map-created");
         window.__map = map;
+        const applyMapPixelRatio = () => {
+          const tier = perfTier();
+          const target = tier >= 3 ? 1 : tier >= 2 ? 1.5 : window.devicePixelRatio;
+          if (Math.abs((map.getPixelRatio?.() ?? window.devicePixelRatio) - target) > 0.01) map.setPixelRatio?.(target);
+        };
+        applyMapPixelRatio();
+        window.addEventListener("hk-perf-state", applyMapPixelRatio);
         // 3D buildings are navigation-only: the nav camera pitches to top-down
         // itself, so the two-finger tilt gesture stays off everywhere else.
         map.touchPitch?.disable();

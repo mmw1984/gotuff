@@ -141,7 +141,9 @@ test('home route exits reveal the retained Home before starting the slide', () =
   const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
   assert.match(sheetDrag, /window\.addEventListener\(\s*"animationend",[\s\S]*?routeEntry[\s\S]*?completeMorphAnimation\(event\);[\s\S]*?stopPropagation[\s\S]*?\.eta-digit, \.map-pin-pop, \.wrc-card, \.live-source-chip, \.route-map-label, \.route-map-tools, \.map-tool\.close[\s\S]*?stopPropagation/);
-  assert.match(css, /:is\(html\[data-perf="low"\], html\[data-perf="critical"\]\) \.eta-digit \{\s*animation: none !important;/);
+  assert.match(css, /:is\(html\[data-perf="low"\], html\[data-perf="critical"\]\) \.eta-digit,[\s\S]*?\.map-pin-pop \{\s*animation: none !important;/);
+  assert.match(css, /\.timeline-stop \{\s*position: relative;\s*content-visibility: auto;/);
+  assert.match(app, /use_signal\(\|\| 12_usize\)[\s\S]*?Duration::from_millis\(650\)[\s\S]*?saturating_add\(12\)/);
   assert.match(sheetDrag, /function|const currentSheetOffset/);
   assert.match(sheetDrag, /const from = currentSheetOffset\(f\);/);
   assert.doesNotMatch(sheetDrag, /rec\.holding = false;\s*requestAnimationFrame\(\(\) => window\.__hkMorphFlipCancel\(\)\);/);
