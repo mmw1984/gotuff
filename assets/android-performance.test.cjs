@@ -27,7 +27,7 @@ test('joint bus detail surfaces keep the diagonal Citybus blue and KMB red split
   assert.match(app, /route-arrival-card joint/);
   assert.match(app, /linear-gradient\(to bottom right, #0053B9 0%, #0053B9 49\.5%, #EE171F 50\.5%, #EE171F 100%\)/);
   assert.match(css, /\.result-number\.joint \{[\s\S]*?linear-gradient\(to bottom right, #0053b9 0%, #0053b9 49\.5%, #ee171f 50\.5%, #ee171f 100%\)/);
-  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?linear-gradient\(110deg,[\s\S]*?49\.4%[\s\S]*?50\.6%[\s\S]*?#ee171f 100%\)/);
+  assert.match(css, /\.route-arrival-card\.joint \.wrc-card \{[\s\S]*?background: #ee171f;/);
 });
 
 test('home keep-alive backing cannot time out before the route exit flips', () => {

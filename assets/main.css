@@ -7490,7 +7490,7 @@ html[data-route-design="unified"] .route-arrival-card {
 }
 
 .route-arrival-card.joint .wrc-card {
-  background: linear-gradient(110deg, #0053b9 0%, #0053b9 49.4%, rgba(255,255,255,0.82) 49.4%, rgba(255,255,255,0.82) 50.6%, #ee171f 50.6%, #ee171f 100%);
+  background: #ee171f;
 }
 
 .route-arrival-card.joint .wrc-eta-agency {
