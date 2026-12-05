@@ -1652,13 +1652,18 @@
       type: "geojson",
       data: route,
       buffer: 256,
-      tolerance: 0.25,
+      tolerance: 0.5,
+      // geojson-vt otherwise tiles long route shapes through z18 on the UI
+      // thread. z15 keeps zoomed-out geometry intact while higher zooms
+      // cheaply overzoom these tiles; the route fit already caps at z15.
+      maxzoom: 15,
     });
     map.addSource("hk-home-track", {
       type: "geojson",
       data: homeTrack,
       buffer: 256,
-      tolerance: 0.25,
+      tolerance: 0.5,
+      maxzoom: 15,
     });
     map.addSource("hk-home-stops", { type: "geojson", data: homeStops });
     map.addSource("hk-walk", { type: "geojson", data: walkFeatures() });
@@ -1666,7 +1671,8 @@
       type: "geojson",
       data: journeyRide,
       buffer: 256,
-      tolerance: 0.25,
+      tolerance: 0.5,
+      maxzoom: 15,
     });
     map.addSource("hk-journey-walk", { type: "geojson", data: journeyWalk });
     // Registered here rather than on demand: setData on a missing source

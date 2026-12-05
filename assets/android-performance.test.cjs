@@ -71,6 +71,8 @@ test('live tracker sockets and interpolation suspend in the background', () => {
   assert.match(map, /etaVehicleSignature/);
   assert.match(map, /existing\.last_seen_timestamp = Number\.isFinite\(published\) \? published : now/);
   assert.match(map, /scheduleShellRepaintKicks\(\);/);
+  assert.match(map, /map\.addSource\("hk-route",[\s\S]*?maxzoom: 15/);
+  assert.match(map, /map\.addSource\("hk-journey-ride",[\s\S]*?maxzoom: 15/);
 });
 
 test('settings persist animation, performance and thermal preferences', () => {
