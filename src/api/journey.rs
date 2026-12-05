@@ -1103,21 +1103,26 @@ fn departure_stop_index(
     alighting: &Stop,
     stops: usize,
 ) -> Option<usize> {
-    if pattern.operator != boarding.operator {
-        return None;
-    }
     let nearby_codes = |point: Coordinates, target: &Stop| -> HashSet<String> {
-        let mut codes: HashSet<String> = nearest_stops(point, 250.0, 12)
+        let mut codes: HashSet<String> = nearest_stops(point, 250.0, 24)
             .into_iter()
+            .filter(|(stop, _)| stop.operator == pattern.operator)
             .map(|(stop, _)| operator_stop_code(pattern.operator, stop.id.as_str()).to_owned())
             .collect();
-        codes.insert(operator_stop_code(pattern.operator, &target.id).to_owned());
+        if target.operator == pattern.operator {
+            codes.insert(operator_stop_code(pattern.operator, &target.id).to_owned());
+        }
         codes
     };
     let boarding_codes = nearby_codes(boarding.coordinates, boarding);
     let alighting_codes = nearby_codes(alighting.coordinates, alighting);
-    let boarding_target = operator_stop_code(pattern.operator, &boarding.id);
-    let alighting_target = operator_stop_code(pattern.operator, &alighting.id);
+    if boarding_codes.is_empty() || alighting_codes.is_empty() {
+        return None;
+    }
+    let boarding_target = (boarding.operator == pattern.operator)
+        .then(|| operator_stop_code(pattern.operator, &boarding.id));
+    let alighting_target = (alighting.operator == pattern.operator)
+        .then(|| operator_stop_code(pattern.operator, &alighting.id));
     let mut best: Option<(usize, usize, usize)> = None;
     for (board, boarding_id) in pattern.stop_ids.iter().enumerate() {
         let boarding_code = operator_stop_code(pattern.operator, boarding_id);
@@ -1133,8 +1138,8 @@ fn departure_stop_index(
             // Nearby stops are only fallbacks. When the exact boarding and
             // alighting pair exists later in a repeated-stop pattern, it must
             // win over an equally long pair that merely boards nearby.
-            let exact = usize::from(boarding_code == boarding_target)
-                + usize::from(alighting_code == alighting_target);
+            let exact = usize::from(boarding_target == Some(boarding_code))
+                + usize::from(alighting_target == Some(alighting_code));
             let better = best
                 .map(|(_, best_span, best_exact)| {
                     exact > best_exact
@@ -1235,6 +1240,40 @@ pub fn departures_for_leg(
         .take(limit)
         .filter_map(|departure| u16::try_from((departure.timestamp() - minute_start) / 60).ok())
         .collect()
+}
+
+/// Checks whether a variant's pack timetable has a scheduled departure within
+/// `max_minutes` of now. Returns `None` for unscheduled modes (e.g. trams)
+/// whose timetable is absent from the pack.
+pub fn variant_operating_within(variant: &str, max_minutes: u16) -> Option<bool> {
+    use chrono::Timelike;
+    let index = journey().ok()?.pattern_indices.get(variant).copied()?;
+    let now_utc = chrono::Utc::now();
+    let hkt = now_utc + chrono::Duration::hours(8);
+    let today = hkt.date_naive();
+    let now = (hkt.time().num_seconds_from_midnight() / 60) as u16;
+    // Check all 7 days of the week so a weekday-only or Sunday-only route on
+    // its off-day is recognized as scheduled (returning Some(false)) rather
+    // than treated as an unscheduled mode (None).
+    let has_any = (0..7_i64).any(|offset| {
+        !pack()
+            .next_departures(index, today - chrono::Duration::days(offset), 0, 1)
+            .is_empty()
+    });
+    if !has_any {
+        return None;
+    }
+    let soonest = [(today, 0_i32), (today - chrono::Duration::days(1), 1440)]
+        .into_iter()
+        .flat_map(|(date, day_offset)| {
+            let service_now = i32::from(now) + day_offset;
+            pack()
+                .next_departures(index, date, service_now.max(0) as u16, 1)
+                .into_iter()
+                .filter_map(move |dep| u16::try_from(i32::from(dep) - service_now).ok())
+        })
+        .min();
+    Some(soonest.is_some_and(|mins| mins <= max_minutes))
 }
 
 /// Minutes until upcoming terminus departures for diagnostics. Journey detail
@@ -1350,7 +1389,7 @@ pub fn sibling_routes(
             else {
                 return false;
             };
-            pattern.stop_ids[board..]
+            pattern.stop_ids[board + 1..]
                 .iter()
                 .any(|id| alighting_ids.contains(id.as_str()))
         })
