@@ -65,6 +65,11 @@ test('live tracker sockets and interpolation suspend in the background', () => {
   assert.match(map, /if \(tier === 1\) return 33;/);
   assert.match(map, /frameNow - liveAnimationFrameTime < frameInterval/);
   assert.match(map, /document\.documentElement\?\.dataset\?\.perfTier/);
+  assert.match(map, /function livePositionVisible\(position\)/);
+  assert.match(map, /!livePositionVisible\(position\)/);
+  assert.match(map, /element\._liveArcDegrees !== degrees/);
+  assert.match(map, /etaVehicleSignature/);
+  assert.match(map, /scheduleShellRepaintKicks\(\);/);
 });
 
 test('settings persist animation, performance and thermal preferences', () => {
@@ -78,9 +83,19 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /config\.thermalOptimization !== false/);
   assert.match(app, /role: "switch",\s*aria_label: text\(lang, Text::ThermalOptimizationSetting\),\s*aria_checked: thermal_optimization\(\),/);
   assert.doesNotMatch(app, /aria_pressed: thermal_optimization\(\),/);
-  assert.match(app, /rawHeadroom >= 0\.45/);
-  assert.match(app, /rawHeadroom >= 0\.65/);
-  assert.match(app, /rawHeadroom >= 0\.85/);
+  assert.match(app, /thresholdAt\(1, 0\.45\)/);
+  assert.match(app, /thresholdAt\(2, 0\.65\)/);
+  assert.match(app, /thresholdAt\(3, 0\.85\)/);
+  assert.match(app, /rawHeadroom >= lightHeadroom/);
+  assert.match(app, /rawHeadroom >= moderateHeadroom/);
+  assert.match(app, /rawHeadroom >= severeHeadroom/);
+  assert.match(app, /cpuHeadroom/);
+  assert.match(app, /gpuHeadroom/);
+  assert.match(app, /__hkPerfTierController/);
+  assert.match(app, /__hkLongTaskObserver/);
+  assert.match(bridge, /fun thermalThresholds\(\): String/);
+  assert.match(bridge, /OnThermalHeadroomChangedListener/);
+  assert.match(bridge, /SystemHealthManager/);
   assert.match(app, /const tiers = \['high', 'balanced', 'low', 'critical'\]/);
   assert.doesNotMatch(app, /headroom < 0\.5/);
   assert.match(bridge, /if \(headroom\.isNaN\(\)\) -1\.0/);
@@ -223,5 +238,5 @@ test('returning from ETA/route to Home never resizes map-root or flashes WebGL c
   assert.match(map, /liveTransitionSuspended/);
   assert.match(map, /canvas\.clientWidth !== container\.clientWidth/);
   assert.match(map, /hk-journey-walk[^\n]*setData\(EMPTY\);[\s\S]{0,320}kickRepaint\(\);/);
-  assert.match(map, /\[40, 250, 900\]\.forEach/);
+  assert.match(map, /repaintKickTimers = \[40, 250, 900\]\.map/);
 });

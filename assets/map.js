@@ -140,6 +140,7 @@
   let liveRetryTimers = new Map();
   let liveAnimationFrame = null;
   let liveAnimationFrameTime = 0;
+  let etaVehicleSignature = "";
   let liveSuspended = false;
   let liveTransitionSuspended = false;
   let liveTransitionTimer = 0;
@@ -592,6 +593,16 @@
 
   let pendingRouteRepaint;
   let bypassedRouteEntrance;
+  let repaintKickToken = 0;
+  let repaintKickTimers = [];
+  function scheduleShellRepaintKicks() {
+    repaintKickToken += 1;
+    const token = repaintKickToken;
+    for (const timer of repaintKickTimers) window.clearTimeout?.(timer);
+    repaintKickTimers = [40, 250, 900].map((delay) => window.setTimeout(() => {
+      if (token === repaintKickToken) kickRepaint();
+    }, delay));
+  }
   function kickRepaint() {
     if (!loaded) return;
     const route = document.querySelector(".route-detail");
@@ -675,7 +686,7 @@
     // after those evals have had time to commit, without resizing the canvas
     // or toggling opacity.
     if (loaded) {
-      [40, 250, 900].forEach((delay) => window.setTimeout(kickRepaint, delay));
+      scheduleShellRepaintKicks();
     }
     wasHome = home;
     wasDetail = detail;
@@ -1193,11 +1204,20 @@
     if (!arc) return;
     const value = Number(progress);
     if (Number.isFinite(value) && value > 0) {
-      const degrees = Math.min(1, value) * 360;
-      arc.style.background = `conic-gradient(${colour} 0deg ${degrees}deg, transparent ${degrees}deg 360deg)`;
-      arc.style.display = "block";
-    } else {
+      // The conic-gradient string invalidates paint on every write. Integer
+      // degrees are visually identical for these 32px badges and skip most
+      // writes while a vehicle crawls along its segment.
+      const degrees = Math.round(Math.min(1, value) * 360);
+      if (element._liveArcDegrees !== degrees || element._liveArcHidden) {
+        arc.style.background = `conic-gradient(${colour} 0deg ${degrees}deg, transparent ${degrees}deg 360deg)`;
+        arc.style.display = "block";
+        element._liveArcDegrees = degrees;
+        element._liveArcHidden = false;
+      }
+    } else if (!element._liveArcHidden) {
       arc.style.display = "none";
+      element._liveArcDegrees = null;
+      element._liveArcHidden = true;
     }
   }
 
@@ -1275,6 +1295,22 @@
     return position;
   }
 
+  function livePositionVisible(position) {
+    if (!map?.getBounds) return true;
+    const bounds = map.getBounds();
+    if (!bounds) return true;
+    const west = bounds.getWest();
+    const east = bounds.getEast();
+    const south = bounds.getSouth();
+    const north = bounds.getNorth();
+    const lonMargin = Math.max(0.002, (east - west) * 0.15);
+    const latMargin = Math.max(0.002, (north - south) * 0.15);
+    return position[0] >= west - lonMargin &&
+      position[0] <= east + lonMargin &&
+      position[1] >= south - latMargin &&
+      position[1] <= north + latMargin;
+  }
+
   function updateLiveBusPositions(frameTime) {
     liveAnimationFrame = null;
     if (!liveConfig || !loaded || liveSuspended || liveTransitionSuspended) {
@@ -1315,7 +1351,7 @@
       // With no route geometry the only position interpolatePosition can
       // offer is a straight stop-to-stop chord — a marker floating off the
       // map lines. No marker is strictly better than a wrong one.
-      if (!position || routeProvisional || routeCoordinates.length < 2) {
+      if (!position || routeProvisional || routeCoordinates.length < 2 || !livePositionVisible(position)) {
         removeLiveMarker(key);
         continue;
       }
@@ -1519,6 +1555,7 @@
 
   function clearLiveBuses() {
     liveConfig = null;
+    etaVehicleSignature = "";
     liveSuspended = false;
     liveTransitionSuspended = false;
     window.clearTimeout?.(liveTransitionTimer);
@@ -3062,8 +3099,26 @@
         colour: config.colour || liveConfig?.colour || null,
         kind: liveConfig?.kind || "",
       };
+      // The inference loop republishes every 30s even when the underlying ETA
+      // set is unchanged. Avoid a WebView eval → JSON parse → marker blend
+      // cycle for those no-op pushes; existing markers keep interpolating.
+      const vehicles = Array.isArray(config.vehicles) ? config.vehicles : [];
+      const signature = JSON.stringify([
+        liveConfig.route,
+        liveConfig.direction,
+        liveConfig.colour,
+        vehicles.map((vehicle) => [
+          vehicle.id,
+          vehicle.last_stop_id,
+          vehicle.next_stop_id,
+          Math.round(Number(vehicle.predicted_arrival_at_next_stop) || 0),
+          Math.round((Number(vehicle.progress) || 0) * 1000),
+        ]),
+      ]);
+      if (signature === etaVehicleSignature) return;
+      etaVehicleSignature = signature;
       handleLiveMessage("eta", {
-        data: JSON.stringify({ active_buses: config.vehicles || [] }),
+        data: JSON.stringify({ active_buses: vehicles }),
       });
     },
     selectStop(id, center = true) {

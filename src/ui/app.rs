@@ -1749,6 +1749,27 @@ pub fn App() -> Element {
                 document.documentElement.dataset.searchAnim = window.__hkPerfConfig.searchAnim;
                 localStorage.setItem('hk-search-anim', window.__hkPerfConfig.searchAnim);
                 if (!window.__hkUpdatePerfMode) {
+                    try {
+                        if (!window.__hkLongTaskObserver && typeof PerformanceObserver === 'function') {
+                            window.__hkLongTaskTimes = [];
+                            window.__hkLongTaskObserver = new PerformanceObserver((list) => {
+                                const now = Date.now();
+                                const times = window.__hkLongTaskTimes || [];
+                                for (const entry of list.getEntries()) {
+                                    if (entry.duration >= 80) times.push({ at: now, duration: entry.duration });
+                                }
+                                window.__hkLongTaskTimes = times.filter((item) => now - item.at < 5000);
+                                if (window.__hkLongTaskTimes.length >= 2) {
+                                    const severe = window.__hkLongTaskTimes.length >= 4 ||
+                                        window.__hkLongTaskTimes.some((item) => item.duration >= 250);
+                                    window.__hkFramePressureTier = severe ? 2 : 1;
+                                    window.__hkFramePressureUntil = now + 15000;
+                                    window.__hkUpdatePerfMode?.();
+                                }
+                            });
+                            window.__hkLongTaskObserver.observe({ type: 'longtask', buffered: false });
+                        }
+                    } catch {}
                     window.__hkUpdatePerfMode = () => {
                         const config = window.__hkPerfConfig || {};
                         const nativeMemory = Number(window.HkAndroid?.deviceMemoryGb?.() || 0);
@@ -1758,26 +1779,84 @@ pub fn App() -> Element {
                         const thermal = Number(window.HkAndroid?.thermalStatus?.() || 0);
                         const rawHeadroom = Number(window.HkAndroid?.thermalHeadroom?.() ?? -1);
                         const headroomAvailable = Number.isFinite(rawHeadroom) && rawHeadroom >= 0;
+                        let deviceThresholds = {};
+                        try {
+                            deviceThresholds = JSON.parse(window.HkAndroid?.thermalThresholds?.() || '{}') || {};
+                        } catch {
+                            deviceThresholds = {};
+                        }
+                        const thresholdAt = (status, fallback) => {
+                            const value = Number(deviceThresholds?.[status]);
+                            return Number.isFinite(value) && value > 0 ? value : fallback;
+                        };
+                        const lightHeadroom = thresholdAt(1, 0.45);
+                        const moderateHeadroom = thresholdAt(2, 0.65);
+                        const severeHeadroom = thresholdAt(3, 0.85);
+                        const cpuHeadroom = Number(window.HkAndroid?.cpuHeadroom?.() ?? -1);
+                        const gpuHeadroom = Number(window.HkAndroid?.gpuHeadroom?.() ?? -1);
+                        const resourceHeadrooms = [cpuHeadroom, gpuHeadroom]
+                            .filter((value) => Number.isFinite(value) && value >= 0);
+                        const lowestResourceHeadroom = resourceHeadrooms.length
+                            ? Math.min(...resourceHeadrooms)
+                            : -1;
                         // Android's headroom is the thermal envelope in use: 1.0
                         // is severe throttling, so high values mean heat pressure.
-                        // Use stepped degradation rather than a binary switch: light
-                        // heat trims only perpetual motion, moderate heat simplifies
-                        // transitions, and severe heat drops to near-instant changes.
+                        // Android 16 supplies OEM-calibrated thresholds where
+                        // available; the constants remain the cross-version fallback.
                         let thermalTier = 0;
                         if (config.thermalOptimization !== false) {
-                            if (thermal >= 3 || (headroomAvailable && rawHeadroom >= 0.85)) {
+                            if (thermal >= 3 || (headroomAvailable && rawHeadroom >= severeHeadroom)) {
                                 thermalTier = 3;
-                            } else if (thermal >= 2 || (headroomAvailable && rawHeadroom >= 0.65)) {
+                            } else if (thermal >= 2 || (headroomAvailable && rawHeadroom >= moderateHeadroom)) {
                                 thermalTier = 2;
-                            } else if (thermal >= 1 || (headroomAvailable && rawHeadroom >= 0.45)) {
+                            } else if (thermal >= 1 || (headroomAvailable && rawHeadroom >= lightHeadroom)) {
                                 thermalTier = 1;
+                            }
+                        }
+                        let resourceTier = 0;
+                        if (lowestResourceHeadroom >= 0) {
+                            if (lowestResourceHeadroom < 5) {
+                                resourceTier = 3;
+                            } else if (lowestResourceHeadroom < 15) {
+                                resourceTier = 2;
+                            } else if (lowestResourceHeadroom < 30) {
+                                resourceTier = 1;
                             }
                         }
                         const hardwareTier =
                             memory <= 3 || cores <= 2 ? 2 :
                             memory <= 6 || cores <= 4 || saveData ? 1 :
                             0;
-                        const automaticTier = Math.max(hardwareTier, thermalTier);
+                        const framePressureTier = Number(window.__hkFramePressureUntil || 0) > Date.now()
+                            ? Number(window.__hkFramePressureTier || 0)
+                            : 0;
+                        const measuredTier = Math.max(hardwareTier, thermalTier, resourceTier, framePressureTier);
+                        const controller = window.__hkPerfTierController || (
+                            window.__hkPerfTierController = {
+                                tier: measuredTier,
+                                candidate: measuredTier,
+                                since: Date.now()
+                            }
+                        );
+                        // Degrade quickly when pressure appears, but only recover
+                        // after the cheaper target has stayed stable. This avoids
+                        // resolution/marker/detail oscillation near a threshold.
+                        if (measuredTier > controller.tier) {
+                            controller.tier = measuredTier;
+                            controller.candidate = measuredTier;
+                            controller.since = Date.now();
+                        } else if (measuredTier < controller.tier) {
+                            if (controller.candidate !== measuredTier) {
+                                controller.candidate = measuredTier;
+                                controller.since = Date.now();
+                            } else if (Date.now() - controller.since >= 20000) {
+                                controller.tier = measuredTier;
+                            }
+                        } else {
+                            controller.candidate = measuredTier;
+                            controller.since = Date.now();
+                        }
+                        const automaticTier = controller.tier;
                         const tier = config.performanceMode === 'on'
                             ? Math.max(1, automaticTier)
                             : config.performanceMode === 'off'
@@ -1790,7 +1869,9 @@ pub fn App() -> Element {
                         const perfState = {
                             tier,
                             thermal,
-                            headroom: headroomAvailable ? rawHeadroom : -1
+                            headroom: headroomAvailable ? rawHeadroom : -1,
+                            cpuHeadroom,
+                            gpuHeadroom
                         };
                         window.__hkLastPerfState = perfState;
                         window.dispatchEvent(new CustomEvent('hk-perf-state', {
