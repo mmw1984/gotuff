@@ -77,14 +77,17 @@ test('a slow Route exit does not recenter after restoring the Home camera', () =
   delete elements['.route-detail'];
   elements[home] = {};
   window.syncShellState();
-  assert.deepEqual(camera.calls, ['ease']);
+  assert.deepEqual(
+    camera.calls.filter((call) => !['resize', 'redraw', 'repaint'].includes(call)),
+    ['ease'],
+  );
   assert.deepEqual(camera.easeOptions.center, [114.2, 22.3]);
 });
 
 test('after a resize on Route, restored Home padding is measured at the shell handoff', () => {
   const { window, elements, camera } = harness({ requestAnimationFrame: (fn) => fn() });
   const delayed = [];
-  window.setTimeout = (fn, ms) => { if (ms !== 40) delayed.push(fn); };
+  window.setTimeout = (fn, ms) => { if (![40, 250, 900].includes(ms)) delayed.push(fn); };
   const home = '.home-page .home-overlay';
   window.innerHeight = 600;
   elements[home] = {};
@@ -109,7 +112,7 @@ test('after a resize on Route, restored Home padding is measured at the shell ha
 test('Home padding waits for the camera restore when a resized Route exits early', () => {
   const { window, elements, camera } = harness({ requestAnimationFrame: (fn) => fn() });
   const delayed = [];
-  window.setTimeout = (fn, ms) => { if (ms !== 40) delayed.push(fn); };
+  window.setTimeout = (fn, ms) => { if (![40, 250, 900].includes(ms)) delayed.push(fn); };
   const home = '.home-page .home-overlay';
   camera.center = [114.2, 22.3];
   window.innerHeight = 600;

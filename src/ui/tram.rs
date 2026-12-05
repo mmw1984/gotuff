@@ -7,7 +7,11 @@ const NOTICE_KEY: &str = "hk-transit:tram-notice-dismissed";
 const IGNORE_KEY: &str = "hk-transit:tram-notice-ignored";
 
 fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    let hkt = chrono::FixedOffset::east_opt(8 * 3600).expect("valid HKT offset");
+    chrono::Utc::now()
+        .with_timezone(&hkt)
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 fn js_lit(value: &str) -> String {

@@ -3109,7 +3109,7 @@ body.nav-exiting .amenity-screen.under-spot {
 }
 
 .amenity-spot-detail {
-  padding: 0 9.7px;
+  padding: 0 9.7px calc(28px + max(env(safe-area-inset-bottom, 0px), var(--sab, 0px)));
 }
 
 .amenity-field-chips {
@@ -6743,10 +6743,14 @@ html[data-perf="critical"] .eta-digit {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 3px 6px;
   color: #697475;
   font-size: 12.5px;
   white-space: normal;
+}
+
+.amenity-token {
+  white-space: nowrap;
 }
 
 .amenity-type {
