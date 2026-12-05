@@ -1389,7 +1389,7 @@ pub fn sibling_routes(
             else {
                 return false;
             };
-            pattern.stop_ids[board..]
+            pattern.stop_ids[board + 1..]
                 .iter()
                 .any(|id| alighting_ids.contains(id.as_str()))
         })
