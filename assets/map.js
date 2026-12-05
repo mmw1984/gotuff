@@ -141,6 +141,8 @@
   let liveAnimationFrame = null;
   let liveAnimationFrameTime = 0;
   let liveSuspended = false;
+  let liveTransitionSuspended = false;
+  let liveTransitionTimer = 0;
 
   let perfTierCache = null;
   let perfTierCheckedAt = 0;
@@ -344,6 +346,17 @@
     }
     void panel.offsetWidth;
     shell.classList.remove("route-search-scrubbing");
+    // Drive the commit with ordinary transform/opacity transitions as well as
+    // the progress custom property. WebView compositor races can occasionally
+    // drop the var()-dependent transition; the direct important inline values
+    // give Back a real motion curve instead of an instant screen flip.
+    const shellStyle = typeof getComputedStyle === "function" ? getComputedStyle(shell) : null;
+    const compact = panel.offsetHeight * 0.43 || 320;
+    const duration = shellStyle?.getPropertyValue("--route-search-duration").trim() || "260ms";
+    const ease = shellStyle?.getPropertyValue("--route-search-ease").trim() || "cubic-bezier(0.215, 0.61, 0.355, 1)";
+    panel.style.setProperty("transition", `transform ${duration} ${ease}, opacity ${duration} ${ease}`, "important");
+    panel.style.setProperty("transform", `translateY(${compact * 0.55}px)`, "important");
+    panel.style.setProperty("opacity", "0", "important");
     setRouteSearchProgress(shell, 1);
     backExitObserver?.disconnect();
     backExitObserver = new MutationObserver(() => {
@@ -366,6 +379,7 @@
       backPanel.style.transition = "";
       backPanel.style.transform = "";
       backPanel.style.animation = "";
+      backPanel.style.opacity = "";
       backPanel.classList.remove("back-dragging");
       backPanel = null;
     }
@@ -577,6 +591,7 @@
   });
 
   let pendingRouteRepaint;
+  let bypassedRouteEntrance;
   function kickRepaint() {
     if (!loaded) return;
     const route = document.querySelector(".route-detail");
@@ -585,15 +600,17 @@
         playState === "running" && (id === "route-entry-adopted" ||
           ["morph-open", "screen-push-in", "route-column-in"].includes(animationName))
       );
-    if (entrance) {
+    if (entrance && entrance !== bypassedRouteEntrance) {
       if (pendingRouteRepaint !== entrance) {
         pendingRouteRepaint = entrance;
-        const resume = () => {
+        const resume = (bypass) => {
           if (pendingRouteRepaint !== entrance) return;
           pendingRouteRepaint = undefined;
+          if (bypass) bypassedRouteEntrance = entrance;
           if (route.isConnected) kickRepaint();
         };
-        entrance.finished.then(resume, resume);
+        window.setTimeout(() => resume(true), 700);
+        entrance.finished.then(() => resume(false), () => resume(false));
       }
       return;
     }
@@ -628,6 +645,7 @@
       !!document.querySelector(".route-detail") ||
       !!document.querySelector(".journey-screen");
     if (home === wasHome && detail === wasDetail) return;
+    pauseLiveBusesForTransition();
     if (!home && wasHome && loaded && !detail) resetCameraPadding();
     if (home && !wasHome && loaded) {
       const restored = homeCameraReturn;
@@ -1259,7 +1277,7 @@
 
   function updateLiveBusPositions(frameTime) {
     liveAnimationFrame = null;
-    if (!liveConfig || !loaded || liveSuspended) {
+    if (!liveConfig || !loaded || liveSuspended || liveTransitionSuspended) {
       liveAnimationFrame = null;
       return;
     }
@@ -1328,6 +1346,21 @@
       } else addLiveMarker(key, bus._agency, position, liveConfig.route, progress);
     }
     scheduleLiveAnimation();
+  }
+
+  function pauseLiveBusesForTransition() {
+    if (!liveBuses.size) return;
+    liveTransitionSuspended = true;
+    if (liveAnimationFrame !== null) {
+      window.cancelAnimationFrame(liveAnimationFrame);
+      liveAnimationFrame = null;
+    }
+    window.clearTimeout?.(liveTransitionTimer);
+    liveTransitionTimer = window.setTimeout(() => {
+      liveTransitionSuspended = false;
+      liveAnimationFrameTime = 0;
+      scheduleLiveAnimation();
+    }, 850);
   }
 
   function scheduleLiveAnimation() {
@@ -1487,6 +1520,8 @@
   function clearLiveBuses() {
     liveConfig = null;
     liveSuspended = false;
+    liveTransitionSuspended = false;
+    window.clearTimeout?.(liveTransitionTimer);
     if (liveAnimationFrame !== null) {
       window.cancelAnimationFrame(liveAnimationFrame);
       liveAnimationFrame = null;
@@ -2647,6 +2682,13 @@
         });
         __mark("map-created");
         window.__map = map;
+        const applyMapPixelRatio = () => {
+          const tier = perfTier();
+          const target = Math.min(window.devicePixelRatio || 1, tier >= 3 ? 1 : tier >= 2 ? 1.5 : window.devicePixelRatio);
+          if (Math.abs((map.getPixelRatio?.() ?? window.devicePixelRatio) - target) > 0.01) map.setPixelRatio?.(target);
+        };
+        applyMapPixelRatio();
+        window.addEventListener("hk-perf-state", applyMapPixelRatio);
         // 3D buildings are navigation-only: the nav camera pitches to top-down
         // itself, so the two-finger tilt gesture stays off everywhere else.
         map.touchPitch?.disable();

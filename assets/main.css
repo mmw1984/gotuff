@@ -2806,6 +2806,9 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-
 
 .route-detail[data-dismissed],
 .journey-screen[data-dismissed] {
+  /* Re-entering the base push-in while dismissed makes Home exits replay the
+     opening motion. Real morph exits re-enable their own animation below. */
+  animation: none;
   transform: translateY(105%) !important;
   /* Same clock/easing as sheet-drag.js' parked Home return: the outgoing
      route and incoming Home sheet are two halves of one sheet swap, not a
@@ -3692,6 +3695,8 @@ body.nav-exiting .amenity-screen.under-spot {
 
 .timeline-stop {
   position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 51px;
   display: flex;
   width: 100%;
   min-height: 51px;
@@ -6461,7 +6466,13 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
   animation: none !important;
 }
 
-html[data-perf="critical"] .eta-digit {
+:is(html[data-perf="low"], html[data-perf="critical"]) .eta-digit,
+:is(html[data-perf="low"], html[data-perf="critical"]) .wrc-card,
+:is(html[data-perf="low"], html[data-perf="critical"]) .live-source-chip,
+:is(html[data-perf="low"], html[data-perf="critical"]) .route-map-label,
+:is(html[data-perf="low"], html[data-perf="critical"]) .route-map-tools,
+:is(html[data-perf="low"], html[data-perf="critical"]) .map-tool.close,
+:is(html[data-perf="low"], html[data-perf="critical"]) .map-pin-pop {
   animation: none !important;
 }
 

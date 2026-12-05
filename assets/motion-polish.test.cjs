@@ -97,6 +97,7 @@ test('Route and Journey loading yield a frame, then precise Search geometry wait
   assert.ok(geometry, 'only the refined geometry waits; the provisional line can render');
   const runGeometryGate = (animations) => runInNewContext(`(async () => { ${geometry[1]} })()`, {
     document: { querySelector: () => ({ getAnimations: () => animations }) },
+    setTimeout: () => 0,
   });
   assert.equal(await runGeometryGate([]), true);
   let finish;
@@ -108,18 +109,26 @@ test('Route and Journey loading yield a frame, then precise Search geometry wait
   finish();
   await afterEntrance;
   assert.equal(refined, true);
+  assert.match(geometry[1], /setTimeout\(resolve, 700\)/);
 });
 
 test('route back into Search keeps opaque backing and moves only transform and opacity', () => {
   assert.match(css, /body\.nav-exiting-search \.search-screen\.search-under \{\s*visibility: visible !important;/);
   assert.doesNotMatch(css, /body\.morph-closing\.nav-exiting-search \.search-screen\.search-under/);
   assert.match(app, /const routeSearchReturn = window\.__hkPrepareRouteSearchReturn\?\.\(el\);\s*el.setAttribute\("\{attr\}"/);
-  assert.match(app, /if \(routeSearchReturn && el.getAnimations\) \{\{\s*const exit = el.getAnimations\(\).find\(\(animation\) => animation.transitionProperty === "transform"\);\s*dioxus.send\(\{\{ id: "", kind: exit \? "wait" : "now" \}\}\);/);
-  assert.match(app, /await Promise.race\(\[exit.finished.catch/);
+  assert.match(app, /if \(routeSearchReturn\) \{\{[\s\S]*parseFloat\(shellStyle.getPropertyValue\("--route-search-duration"\)\)[\s\S]*kind: waitMs > 20 \? "wait" : "now"/);
+  assert.match(app, /if \(exit\) await Promise.race\(\[exit.finished.catch/);
+  assert.match(app, /else await timeout;/);
   assert.match(css, /\.route-search-return > \.search-screen\.search-under \{\s*background: #fff;\s*visibility: visible;/);
   assert.match(css, /opacity: var\(--route-search-progress\);\s*transform: scale\(calc\(0\.97 \+ 0\.03 \* var\(--route-search-progress\)\)\)/);
   assert.match(css, /opacity: calc\(1 - var\(--route-search-progress\)\);\s*transform: translateY\(calc\(var\(--route-sheet-compact\) \* 0\.55 \* var\(--route-search-progress\)\)\)/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.app-shell\.route-search-return \{\s*--route-search-duration: 0ms;/);
+  const map = readFileSync(`${__dirname}/map.js`, 'utf8');
+  assert.match(map, /panel\.style\.setProperty\("transition", `transform \$\{duration\} \$\{ease\}, opacity \$\{duration\} \$\{ease\}`, "important"\)/);
+  assert.match(map, /panel\.style\.setProperty\("opacity", "0", "important"\)/);
+  const sheet = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
+  assert.match(sheet, /entry\.timeout = setTimeout\(/);
+  assert.match(sheet, /clearTimeout\(entry\.timeout\)/);
 });
 
 test('home route exits reveal the retained Home before starting the slide', () => {
@@ -127,9 +136,14 @@ test('home route exits reveal the retained Home before starting the slide', () =
   assert.match(app, /home_under && NAV_EXITING\(\) && !matches!\(displayed, Screen::Route\(_\)\)/);
   assert.match(app, /const homeRoute = \{home_landing\} && "\{morph_target\}" === "route";\s*if \(homeRoute\) el\?\.setAttribute\("data-return-home", ""\);/);
   assert.match(app, /__hkMorphFlipCancel\(\{home_landing\} && !homeRoute \? "hold" : undefined\)/);
+  assert.match(css, /\.route-detail\[data-dismissed\],[\s\S]*?animation: none;[\s\S]*?transform: translateY\(105%\) !important;/);
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
   const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
+  assert.match(sheetDrag, /window\.addEventListener\(\s*"animationend",[\s\S]*?routeEntry[\s\S]*?completeMorphAnimation\(event\);[\s\S]*?stopPropagation[\s\S]*?\.eta-digit, \.map-pin-pop, \.wrc-card, \.live-source-chip, \.route-map-label, \.route-map-tools, \.map-tool\.close[\s\S]*?stopPropagation/);
+  assert.match(css, /:is\(html\[data-perf="low"\], html\[data-perf="critical"\]\) \.eta-digit,[\s\S]*?\.map-pin-pop \{\s*animation: none !important;/);
+  assert.match(css, /\.timeline-stop \{\s*position: relative;\s*content-visibility: auto;/);
+  assert.match(app, /use_signal\(\|\| 12_usize\)[\s\S]*?Duration::from_millis\(650\)[\s\S]*?saturating_add\(12\)/);
   assert.match(sheetDrag, /function|const currentSheetOffset/);
   assert.match(sheetDrag, /const from = currentSheetOffset\(f\);/);
   assert.doesNotMatch(sheetDrag, /rec\.holding = false;\s*requestAnimationFrame\(\(\) => window\.__hkMorphFlipCancel\(\)\);/);
