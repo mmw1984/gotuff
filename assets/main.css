@@ -6232,9 +6232,8 @@ html[data-morph-active="route"][data-morph-origin-key^="search-"] .search-screen
 }
 
 @keyframes search-under-route-fade {
-  0% { opacity: 1; }
-  55% { opacity: 1; }
-  100% { opacity: 0; }
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 /* The floating header beside a morphing journey screen just fades — a
@@ -6512,6 +6511,15 @@ html[data-perf="critical"] .search-screen.search-closing {
 :is(html[data-perf="low"], html[data-perf="critical"]) .app-shell:has(> .search-screen.search-closing) .search-pill {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* The global low-tier animation freeze must not pin the opaque Search page
+   behind a route opening. Opacity-only fades are cheap and prevent stale
+   results from occupying the transparent map area on thermally constrained
+   devices too. */
+html:is([data-perf="low"], [data-perf="critical"])[data-morph-active="route"][data-morph-origin-key^="search-"]
+  .search-screen.search-under {
+  animation: search-under-route-fade 180ms ease-out both !important;
 }
 
 html[data-search-anim="b"][data-perf="low"] .search-screen:is(.search-fresh, .search-closing) .route-keypad,
