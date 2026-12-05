@@ -3006,6 +3006,7 @@
           mixColorWithWhite(routeColour, 50),
         );
         applyStops();
+        renderSelectedMarker();
       }
     },
     setHomeTrack(lines, colour) {

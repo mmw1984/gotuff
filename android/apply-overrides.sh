@@ -51,7 +51,7 @@ if 'buildToolsVersion = "37.0.0"' not in text:
 if 'noCompress' not in text:
     text = text.replace(
         'android {',
-        'android {\n    aaptOptions {\n        noCompress += listOf("pmtiles", "pak")\n    }',
+        'android {\n    androidResources {\n        noCompress += listOf("pmtiles", "pak")\n    }',
         1,
     )
 app.write_text(text)

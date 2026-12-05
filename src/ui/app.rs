@@ -2514,9 +2514,27 @@ if (window.__hkMeasurePill !== measurePill) {
             amenities::AmenitySpot::Toilet(_) => Some(AmenityKind::Toilet),
             amenities::AmenitySpot::Water(_) => Some(AmenityKind::Water),
         },
+        Screen::WalkNavigation(_) => {
+            navigation_stack
+                .read()
+                .iter()
+                .rev()
+                .skip(1)
+                .find_map(|s| match s {
+                    Screen::AmenitySpot(spot) => match &**spot {
+                        amenities::AmenitySpot::Toilet(_) => Some(AmenityKind::Toilet),
+                        amenities::AmenitySpot::Water(_) => Some(AmenityKind::Water),
+                    },
+                    _ => None,
+                })
+        }
         _ => None,
     };
     rsx! {
+        document::Link {
+            rel: "icon",
+            href: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>",
+        }
         style { "{critical_css}{main_css}" }
         main {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
@@ -2837,6 +2855,49 @@ if (window.__hkMeasurePill !== measurePill) {
                         lang: language(),
                         location: device_location_available().then_some(device_location()),
                         on_close: move |_| request_navigation_back(),
+                        on_walk: move |(dest_label, lat, lon): (String, f64, f64)| {
+                            let origin = device_location();
+                            spawn(async move {
+                                let from = api::journey::Coordinates {
+                                    lat: origin.0,
+                                    lon: origin.1,
+                                };
+                                let destination = api::journey::Coordinates { lat, lon };
+                                let request = if let Some(walk) =
+                                    api::journey::reroute_walk(from, destination).await
+                                {
+                                    WalkNavRequest {
+                                        dest_label,
+                                        destination,
+                                        path: walk.path,
+                                        steps: walk.steps,
+                                        total_metres: walk.total_metres,
+                                        total_minutes: walk.total_minutes,
+                                    }
+                                } else {
+                                    let metres = api::nearby::haversine_distance(
+                                        from.lat,
+                                        from.lon,
+                                        destination.lat,
+                                        destination.lon,
+                                    );
+                                    WalkNavRequest {
+                                        dest_label,
+                                        destination,
+                                        path: Arc::from(vec![from, destination]),
+                                        steps: Arc::from(Vec::new()),
+                                        total_metres: metres,
+                                        total_minutes: (metres / 75.0).max(1.0),
+                                    }
+                                };
+                                walk_nav_following.set(true);
+                                push_navigation(
+                                    screen,
+                                    navigation_stack,
+                                    Screen::WalkNavigation(request),
+                                );
+                            });
+                        },
                     }
                 },
                 Screen::Search(_) => rsx! {},
@@ -6397,6 +6458,7 @@ fn RouteDetail(
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
+    #[allow(unused_variables)]
     let route_card_key = match &route {
         RouteSelection::Bus(bus) => format!(
             "bus-{:?}-{}-{}-{}",
@@ -9471,7 +9533,9 @@ fn operator_icon(operator: api::journey::Operator) -> Element {
         | Operator::CrossBoundary => rsx! {
             AssetMaskIcon { src: asset!("/assets/icons/ferry.svg").to_string() }
         },
-        _ => rsx! { BusIcon {} },
+        _ => rsx! {
+            AssetMaskIcon { src: asset!("/assets/icons/chip-bus.svg").to_string() }
+        },
     }
 }
 
@@ -9918,6 +9982,16 @@ fn JourneyScreen(
 }
 
 fn stop_label(stop: &api::journey::Stop, lang: Lang) -> String {
+    if matches!(lang, Lang::ZhHk) {
+        let tc = stop.name_tc.trim();
+        let en = stop.name_en.trim();
+        let needs_zh = tc.is_empty() || tc.eq_ignore_ascii_case(en) || tc.is_ascii();
+        if needs_zh {
+            if let Some(zh) = rail_data::mtr_station_zh_by_en(en) {
+                return zh.to_owned();
+            }
+        }
+    }
     i18n::display_name(lang, &stop.name_tc, &stop.name_en).into_owned()
 }
 
@@ -10110,17 +10184,41 @@ fn JourneyDetailScreen(
                                     3,
                                 );
                                 let mut seen = HashSet::new();
-                                let siblings = api::journey::sibling_routes(
+                                let mut siblings = api::journey::sibling_routes(
                                         boarding_stop,
                                         alighting_stop,
                                         variant,
                                         250.0,
                                     )
                                     .into_iter()
-                                    .filter(|pattern| {
-                                        seen.insert((pattern.operator, route_label_key(pattern)))
+                                    .filter_map(|pattern| {
+                                        let next = api::journey::departures_for_leg(
+                                            &pattern.variant,
+                                            boarding_stop,
+                                            alighting_stop,
+                                            *stops,
+                                            1,
+                                        )
+                                        .first()
+                                        .copied();
+                                        // Hide out-of-service / overnight routes (e.g. N21 during
+                                        // daytime) that have no upcoming departure within 90 min.
+                                        let operating = next.is_some_and(|mins| mins <= 90)
+                                            || matches!(
+                                                pattern.operator,
+                                                api::journey::Operator::Tram
+                                                    | api::journey::Operator::PeakTram
+                                            );
+                                        if !operating {
+                                            return None;
+                                        }
+                                        if !seen.insert((pattern.operator, route_label_key(pattern))) {
+                                            return None;
+                                        }
+                                        Some((pattern, next))
                                     })
                                     .collect::<Vec<_>>();
+                                siblings.sort_by_key(|(_, next)| next.unwrap_or(u16::MAX));
                                 rsx! {
                                     div { key: "dleg-{leg_index}", class: "journey-detail-leg",
                                         span { class: "journey-detail-icon",
@@ -10156,7 +10254,7 @@ fn JourneyDetailScreen(
                                             if !siblings.is_empty() {
                                                 div { class: "journey-detail-siblings",
                                                     "{text(lang, Text::AlsoAvailable)}"
-                                                    for pattern in siblings.iter() {
+                                                    for (pattern, next) in siblings.iter() {
                                                         span {
                                                             key: "sib-{pattern.operator:?}-{pattern.route}-{pattern.variant}",
                                                             class: "journey-leg",
@@ -10165,14 +10263,7 @@ fn JourneyDetailScreen(
                                                                 style: "--operator-color: {journey_operator_colour(pattern.operator, &pattern.route)};",
                                                                 "{api::journey::route_label(pattern.operator, &pattern.route)}"
                                                             }
-                                                            if let Some(next) = api::journey::departures_for_leg(
-                                                                &pattern.variant,
-                                                                boarding_stop,
-                                                                alighting_stop,
-                                                                *stops,
-                                                                1,
-                                                            )
-                                                            .first() {
+                                                            if let Some(next) = next {
                                                                 span { class: "journey-wait sched", "{next}′" }
                                                             }
                                                         }

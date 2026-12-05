@@ -236,6 +236,72 @@ fn fountain_match(fountain: &Fountain, needle: &str) -> bool {
         .any(|s| s.to_lowercase().contains(needle))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AmenityFilter {
+    All,
+    ToiletAccessible,
+    ToiletNursery,
+    WaterCold,
+    WaterHot,
+    Water24h,
+}
+
+impl AmenityFilter {
+    fn choices(kind: AmenityKind) -> &'static [Self] {
+        match kind {
+            AmenityKind::Toilet => &[Self::All, Self::ToiletAccessible, Self::ToiletNursery],
+            AmenityKind::Water => &[Self::All, Self::WaterCold, Self::WaterHot, Self::Water24h],
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::All => i18n::name(lang, "全部", "All"),
+            Self::ToiletAccessible => i18n::name(lang, "暢通易達", "Accessible"),
+            Self::ToiletNursery => i18n::name(lang, "育嬰室", "Nursery"),
+            Self::WaterCold => i18n::name(lang, "冷水", "Cold"),
+            Self::WaterHot => i18n::name(lang, "熱水", "Hot"),
+            Self::Water24h => i18n::name(lang, "24 小時", "24h"),
+        }
+    }
+
+    fn matches_toilet(self, group: &ToiletGroup) -> bool {
+        match self {
+            Self::All => true,
+            Self::ToiletAccessible => group.toilets.iter().any(|t| t.kind == "disabled"),
+            Self::ToiletNursery => group.toilets.iter().any(|t| t.kind == "nursery"),
+            _ => true,
+        }
+    }
+
+    fn matches_water(self, fountain: &Fountain) -> bool {
+        match self {
+            Self::All => true,
+            Self::WaterCold => fountain.temperature.iter().any(|c| c == "2"),
+            Self::WaterHot => fountain.temperature.iter().any(|c| c == "1"),
+            Self::Water24h => fountain
+                .opening_hours()
+                .iter()
+                .any(|(_, start, end)| *start == "00:00" && (*end == "23:59" || *end == "24:00")),
+            _ => true,
+        }
+    }
+}
+
+fn walk_eta_label(lang: Lang, location: Option<(f64, f64)>, lat: f64, lon: f64) -> Option<String> {
+    let dist = dist_label(lang, location, lat, lon)?;
+    let metres = dist_m(location, lat, lon);
+    if !metres.is_finite() {
+        return Some(dist);
+    }
+    let mins = (metres / 75.0).round().max(1.0) as u64;
+    let walk = match lang {
+        Lang::ZhHk => format!("步行約 {mins} 分鐘"),
+        Lang::En => format!("~{mins} min walk"),
+    };
+    Some(format!("{dist} · {walk}"))
+}
+
 /// Filtered rows as (index, distance) pairs, sorted nearest-first. When the
 /// toilet dataset came from the API's keyword search (`server_filtered`),
 /// the server already matched the query — re-filtering client-side could
@@ -245,13 +311,16 @@ fn filtered_rows(
     needle: &str,
     location: Option<(f64, f64)>,
     server_filtered: bool,
+    filter: AmenityFilter,
 ) -> Vec<usize> {
     match data {
         AmenityData::Toilets(groups) => {
             let mut idx: Vec<usize> = groups
                 .iter()
                 .enumerate()
-                .filter(|(_, g)| server_filtered || toilet_match(g, needle))
+                .filter(|(_, g)| {
+                    (server_filtered || toilet_match(g, needle)) && filter.matches_toilet(g)
+                })
                 .map(|(i, _)| i)
                 .collect();
             idx.sort_by_key(|&i| {
@@ -263,7 +332,7 @@ fn filtered_rows(
             let mut idx: Vec<usize> = fountains
                 .iter()
                 .enumerate()
-                .filter(|(_, f)| fountain_match(f, needle))
+                .filter(|(_, f)| fountain_match(f, needle) && filter.matches_water(f))
                 .map(|(i, _)| i)
                 .collect();
             idx.sort_by_key(|&i| dist_m(location, fountains[i].lat(), fountains[i].lon()) as i64);
@@ -288,6 +357,7 @@ pub fn AmenityScreen(
     under: bool,
 ) -> Element {
     let mut query = use_signal(String::new);
+    let mut filter = use_signal(|| AmenityFilter::All);
     let mut data = use_signal(|| None::<Result<AmenityData, String>>);
     let mut retry_tick = use_signal(|| 0_u32);
     let mut shown = use_signal(|| PAGE_SIZE);
@@ -403,40 +473,47 @@ pub fn AmenityScreen(
         }
         let fetched = (*data.read()).clone();
         let needle = query().trim().to_lowercase();
+        let active_filter = filter();
         let Some(Ok(fetched)) = fetched.as_ref() else {
             map::set_pins(&[]);
             return;
         };
         let pins = match fetched {
-            AmenityData::Toilets(groups) => filtered_rows(fetched, &needle, location, searching)
-                .into_iter()
-                .filter(|i| groups[*i].location.lat() != 0.0 || groups[*i].location.lon() != 0.0)
-                .take(MAX_PINS)
-                .map(|i| MapPin {
-                    id: format!("tb|{}", groups[i].id),
-                    kind: "toilet".to_owned(),
-                    colour: "#0f9d58".to_owned(),
-                    label: groups[i].name.pick(lang).to_owned(),
-                    lat: groups[i].location.lat(),
-                    lon: groups[i].location.lon(),
-                    lines: Vec::new(),
-                })
-                .collect::<Vec<_>>(),
-            AmenityData::Water(fountains) => filtered_rows(fetched, &needle, location, false)
-                .into_iter()
-                // Blank/unparseable lat_lng parses to 0,0 — never pin Null Island.
-                .filter(|i| fountains[*i].lat() != 0.0 || fountains[*i].lon() != 0.0)
-                .take(MAX_PINS)
-                .map(|i| MapPin {
-                    id: format!("wff|{}", fountains[i].id),
-                    kind: "water".to_owned(),
-                    colour: "#4285f4".to_owned(),
-                    label: fountains[i].name(lang).to_owned(),
-                    lat: fountains[i].lat(),
-                    lon: fountains[i].lon(),
-                    lines: Vec::new(),
-                })
-                .collect(),
+            AmenityData::Toilets(groups) => {
+                filtered_rows(fetched, &needle, location, searching, active_filter)
+                    .into_iter()
+                    .filter(|i| {
+                        groups[*i].location.lat() != 0.0 || groups[*i].location.lon() != 0.0
+                    })
+                    .take(MAX_PINS)
+                    .map(|i| MapPin {
+                        id: format!("tb|{}", groups[i].id),
+                        kind: "toilet".to_owned(),
+                        colour: "#0f9d58".to_owned(),
+                        label: groups[i].name.pick(lang).to_owned(),
+                        lat: groups[i].location.lat(),
+                        lon: groups[i].location.lon(),
+                        lines: Vec::new(),
+                    })
+                    .collect::<Vec<_>>()
+            }
+            AmenityData::Water(fountains) => {
+                filtered_rows(fetched, &needle, location, false, active_filter)
+                    .into_iter()
+                    // Blank/unparseable lat_lng parses to 0,0 — never pin Null Island.
+                    .filter(|i| fountains[*i].lat() != 0.0 || fountains[*i].lon() != 0.0)
+                    .take(MAX_PINS)
+                    .map(|i| MapPin {
+                        id: format!("wff|{}", fountains[i].id),
+                        kind: "water".to_owned(),
+                        colour: "#4285f4".to_owned(),
+                        label: fountains[i].name(lang).to_owned(),
+                        lat: fountains[i].lat(),
+                        lon: fountains[i].lon(),
+                        lines: Vec::new(),
+                    })
+                    .collect()
+            }
         };
         map::set_pins(&pins);
         if *fitted_gen.peek() != fetch_gen() && !pins.is_empty() {
@@ -460,16 +537,18 @@ pub fn AmenityScreen(
     let fetched = (*data.read()).clone();
 
     // Filter + distance-sort produces row indices into the fetched data.
+    let active_filter = filter();
     let rows: Vec<usize> = match fetched.as_ref() {
-        Some(Ok(fetched)) => filtered_rows(fetched, &needle, location, searching),
+        Some(Ok(fetched)) => filtered_rows(fetched, &needle, location, searching, active_filter),
         _ => Vec::new(),
     };
 
     let (total_groups, total_items) = match fetched.as_ref() {
-        Some(Ok(AmenityData::Toilets(groups))) => {
-            (groups.len(), groups.iter().map(|g| g.toilets.len()).sum())
-        }
-        Some(Ok(AmenityData::Water(fountains))) => (fountains.len(), fountains.len()),
+        Some(Ok(AmenityData::Toilets(groups))) => (
+            rows.len(),
+            rows.iter().map(|&i| groups[i].toilets.len()).sum(),
+        ),
+        Some(Ok(AmenityData::Water(_))) => (rows.len(), rows.len()),
         _ => (0, 0),
     };
     let visible = rows.iter().take(shown()).copied().collect::<Vec<_>>();
@@ -498,6 +577,27 @@ pub fn AmenityScreen(
             }
             div { class: "amenity-sheet",
                 div { class: "nearby-sheet-handle" }
+                div { class: "amenity-filters",
+                    for choice in AmenityFilter::choices(kind) {
+                        {
+                            let choice = *choice;
+                            let selected = active_filter == choice;
+                            rsx! {
+                                button {
+                                    key: "{choice.label(Lang::En)}",
+                                    class: if selected { "amenity-filter-chip selected" } else { "amenity-filter-chip" },
+                                    aria_pressed: selected,
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        shown.set(PAGE_SIZE);
+                                        filter.set(choice);
+                                    },
+                                    "{choice.label(lang)}"
+                                }
+                            }
+                        }
+                    }
+                }
                 div { class: "amenity-meta",
                     span { "{kind.source_label(lang)}" }
                     if total_groups > 0 {
@@ -678,7 +778,12 @@ fn ToiletGroupRow(
 /// The spot page's body for a toilet group — what used to live inside the
 /// expandable row now fills a route-detail-style screen.
 #[component]
-fn ToiletGroupDetail(group: ToiletGroup, lang: Lang, on_map: EventHandler<()>) -> Element {
+fn ToiletGroupDetail(
+    group: ToiletGroup,
+    lang: Lang,
+    on_map: EventHandler<()>,
+    on_walk: EventHandler<()>,
+) -> Element {
     let mut type_counts: Vec<(&str, &'static str, &'static str, usize)> = Vec::new();
     for t in &group.toilets {
         let (zh, en) = amenities::toilet_kind_label(&t.kind);
@@ -741,10 +846,21 @@ fn ToiletGroupDetail(group: ToiletGroup, lang: Lang, on_map: EventHandler<()>) -
                         .map(|(zh, en, score)| format!("{} {}", i18n::name(lang, zh, en), star(score)))
                         .collect() }
                     }
-                    button {
-                        class: "amenity-map-btn",
-                        onclick: move |_| on_map.call(()),
-                        "{text(lang, Text::ShowOnMap)}"
+                    div { class: "amenity-actions",
+                        button {
+                            class: "amenity-walk-btn",
+                            onclick: move |_| {
+                                haptic(Haptic::Medium);
+                                on_walk.call(());
+                            },
+                            AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
+                            "{text(lang, Text::StartWalkNav)}"
+                        }
+                        button {
+                            class: "amenity-map-btn",
+                            onclick: move |_| on_map.call(()),
+                            "{text(lang, Text::ShowOnMap)}"
+                        }
                     }
                     {
                         // Group toilets by kind — men, women, accessible,
@@ -841,22 +957,22 @@ fn ToiletRow(toilet: Toilet, lang: Lang) -> Element {
             div { class: "amenity-toilet-body",
             dl { class: "amenity-fields",
                 if !toilet.description.zh.is_empty() || !toilet.description.en.is_empty() {
-                    FieldRow { label: "詳細位置 Exact location", value: both(lang, &toilet.description.zh, &toilet.description.en) }
+                    FieldRow { label: i18n::name(lang, "詳細位置", "Exact location"), value: both(lang, &toilet.description.zh, &toilet.description.en) }
                 }
                 if !hours.is_empty() {
-                    FieldRow { label: "開放時間 Hours", value: (hours, String::new()) }
+                    FieldRow { label: i18n::name(lang, "開放時間", "Hours"), value: (hours, String::new()) }
                 }
                 if !toilet.phone.is_empty() {
-                    FieldRow { label: "電話 Phone", value: (toilet.phone.clone(), String::new()) }
+                    FieldRow { label: i18n::name(lang, "電話", "Phone"), value: (toilet.phone.clone(), String::new()) }
                 }
                 if !counts.is_empty() {
-                    FieldRow { label: "數量 Counts", value: (counts.join(" · "), String::new()) }
+                    FieldRow { label: i18n::name(lang, "數量", "Counts"), value: (counts.join(" · "), String::new()) }
                 }
                 if let Some(mins) = toilet.waiting_time {
-                    FieldRow { label: "等候時間 Waiting", value: (i18n::waiting_minutes(lang, &mins.to_string()), String::new()) }
+                    FieldRow { label: i18n::name(lang, "等候時間", "Waiting"), value: (i18n::waiting_minutes(lang, &mins.to_string()), String::new()) }
                 }
                 if toilet.rating.facilities > 0.0 || toilet.rating.comfort > 0.0 || toilet.rating.cleanliness > 0.0 {
-                    FieldRowChips { label: "評分 Rating", items: [
+                    FieldRowChips { label: i18n::name(lang, "評分", "Rating"), items: [
                         ("設施", "Facilities", toilet.rating.facilities),
                         ("舒適", "Comfort", toilet.rating.comfort),
                         ("乾淨", "Cleanliness", toilet.rating.cleanliness),
@@ -977,7 +1093,12 @@ fn FountainRow(
 /// The spot page's body for a fountain — same treatment as the toilet
 /// detail: fields, opening hours, map button and photos.
 #[component]
-fn FountainDetail(fountain: Fountain, lang: Lang, on_map: EventHandler<()>) -> Element {
+fn FountainDetail(
+    fountain: Fountain,
+    lang: Lang,
+    on_map: EventHandler<()>,
+    on_walk: EventHandler<()>,
+) -> Element {
     let temps: Vec<String> = fountain
         .temperature
         .iter()
@@ -1042,10 +1163,21 @@ fn FountainDetail(fountain: Fountain, lang: Lang, on_map: EventHandler<()>) -> E
                         }
                     }
                     if fountain.lat() != 0.0 || fountain.lon() != 0.0 {
-                        button {
-                            class: "amenity-map-btn",
-                            onclick: move |_| on_map.call(()),
-                            "{text(lang, Text::ShowOnMap)}"
+                        div { class: "amenity-actions",
+                            button {
+                                class: "amenity-walk-btn",
+                                onclick: move |_| {
+                                    haptic(Haptic::Medium);
+                                    on_walk.call(());
+                                },
+                                AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
+                                "{text(lang, Text::StartWalkNav)}"
+                            }
+                            button {
+                                class: "amenity-map-btn",
+                                onclick: move |_| on_map.call(()),
+                                "{text(lang, Text::ShowOnMap)}"
+                            }
                         }
                     }
                     if !photos.is_empty() {
@@ -1134,6 +1266,7 @@ pub fn AmenitySpotScreen(
     lang: Lang,
     location: Option<(f64, f64)>,
     on_close: EventHandler<()>,
+    on_walk: EventHandler<(String, f64, f64)>,
 ) -> Element {
     let (kind, name, lat, lon, colour) = match &spot {
         AmenitySpot::Toilet(group) => (
@@ -1151,7 +1284,7 @@ pub fn AmenitySpotScreen(
             "#4285f4",
         ),
     };
-    let dist = dist_label(lang, location, lat, lon);
+    let dist = walk_eta_label(lang, location, lat, lon);
     let subtitle = match &spot {
         AmenitySpot::Toilet(group) => both(lang, &group.address.zh, &group.address.en).0,
         AmenitySpot::Water(fountain) => fountain.address(lang).to_owned(),
@@ -1186,6 +1319,8 @@ pub fn AmenitySpotScreen(
     }
     let map_label = name.clone();
     let map_label2 = name.clone();
+    let walk_label = name.clone();
+    let walk_label2 = name.clone();
 
     rsx! {
         section { class: "amenity-spot",
@@ -1216,6 +1351,9 @@ pub fn AmenitySpotScreen(
                                 fly_to(lat, lon, &map_label, colour);
                                 open_in_google_maps(lat, lon, &map_label);
                             },
+                            on_walk: move |_| {
+                                on_walk.call((walk_label.clone(), lat, lon));
+                            },
                         }
                     },
                     AmenitySpot::Water(fountain) => rsx! {
@@ -1226,10 +1364,44 @@ pub fn AmenitySpotScreen(
                                 fly_to(lat, lon, &map_label2, colour);
                                 open_in_google_maps(lat, lon, &map_label2);
                             },
+                            on_walk: move |_| {
+                                on_walk.call((walk_label2.clone(), lat, lon));
+                            },
                         }
                     },
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amenity_filters_match_toilet_and_water_attributes() {
+        let group: ToiletGroup =
+            serde_json::from_str(r#"{"_id":"g1","toilets":[{"_id":"t1","type":"disabled"}]}"#)
+                .expect("toilet group");
+        assert!(AmenityFilter::All.matches_toilet(&group));
+        assert!(AmenityFilter::ToiletAccessible.matches_toilet(&group));
+        assert!(!AmenityFilter::ToiletNursery.matches_toilet(&group));
+
+        let fountain: Fountain = serde_json::from_str(
+            r#"{"id":"w1","temperature":["2"],"opening_hr":{"0-start":"00:00","0-end":"23:59"}}"#,
+        )
+        .expect("fountain");
+        assert!(AmenityFilter::WaterCold.matches_water(&fountain));
+        assert!(!AmenityFilter::WaterHot.matches_water(&fountain));
+        assert!(AmenityFilter::Water24h.matches_water(&fountain));
+    }
+
+    #[test]
+    fn walk_eta_label_includes_distance_and_minutes() {
+        let label = walk_eta_label(Lang::ZhHk, Some((22.2975, 114.1722)), 22.2983, 114.1722)
+            .expect("distance label");
+        assert!(label.contains("步行約"));
+        assert!(label.contains("分鐘"));
     }
 }

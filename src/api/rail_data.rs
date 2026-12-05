@@ -162,6 +162,21 @@ pub fn mtr_station_by_id(id: u32) -> Option<&'static MtrStation> {
         .find(|station| station.ids.contains(&id))
 }
 
+/// Resolve an MTR station's Traditional Chinese name from its English name
+/// (e.g. `"Tsim Sha Tsui"` or `"Tsim Sha Tsui Station"` → `"尖沙咀"`).
+pub fn mtr_station_zh_by_en(name_en: &str) -> Option<&'static str> {
+    let trimmed = name_en.trim();
+    let stripped = trimmed
+        .strip_suffix(" Station")
+        .or_else(|| trimmed.strip_suffix(" station"))
+        .unwrap_or(trimmed)
+        .trim();
+    MTR_STATIONS
+        .iter()
+        .find(|station| station.name_en.eq_ignore_ascii_case(stripped))
+        .map(|station| station.name_zh)
+}
+
 /// Stations of a line: main line order, then branch-only and special-service stations.
 pub fn mtr_stations_on_line(code: &str) -> Vec<&'static MtrStation> {
     mtr_line(code)
@@ -2319,5 +2334,16 @@ mod tests {
         let siu_hong = nearest_light_rail_stops(22.4118, 113.9789, 1);
         assert_eq!(siu_hong[0].0.name_en, "Siu Hong");
         assert!(nearest_mtr_stations(22.3, 114.17, 0).is_empty());
+    }
+
+    #[test]
+    fn resolves_mtr_station_zh_from_english_name() {
+        assert_eq!(mtr_station_zh_by_en("Tsim Sha Tsui"), Some("尖沙咀"));
+        assert_eq!(mtr_station_zh_by_en("Jordan Station"), Some("佐敦"));
+        assert_eq!(
+            mtr_station_zh_by_en("tsim sha tsui station"),
+            Some("尖沙咀")
+        );
+        assert_eq!(mtr_station_zh_by_en("Nonexistent"), None);
     }
 }
