@@ -2806,6 +2806,9 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-
 
 .route-detail[data-dismissed],
 .journey-screen[data-dismissed] {
+  /* Re-entering the base push-in while dismissed makes Home exits replay the
+     opening motion. Real morph exits re-enable their own animation below. */
+  animation: none;
   transform: translateY(105%) !important;
   /* Same clock/easing as sheet-drag.js' parked Home return: the outgoing
      route and incoming Home sheet are two halves of one sheet swap, not a
@@ -6461,7 +6464,7 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
   animation: none !important;
 }
 
-html[data-perf="critical"] .eta-digit {
+:is(html[data-perf="low"], html[data-perf="critical"]) .eta-digit {
   animation: none !important;
 }
 

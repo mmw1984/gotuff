@@ -136,9 +136,12 @@ test('home route exits reveal the retained Home before starting the slide', () =
   assert.match(app, /home_under && NAV_EXITING\(\) && !matches!\(displayed, Screen::Route\(_\)\)/);
   assert.match(app, /const homeRoute = \{home_landing\} && "\{morph_target\}" === "route";\s*if \(homeRoute\) el\?\.setAttribute\("data-return-home", ""\);/);
   assert.match(app, /__hkMorphFlipCancel\(\{home_landing\} && !homeRoute \? "hold" : undefined\)/);
+  assert.match(css, /\.route-detail\[data-dismissed\],[\s\S]*?animation: none;[\s\S]*?transform: translateY\(105%\) !important;/);
   assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
   const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
+  assert.match(sheetDrag, /window\.addEventListener\(\s*"animationend",[\s\S]*?routeEntry[\s\S]*?completeMorphAnimation\(event\);[\s\S]*?stopPropagation[\s\S]*?\.eta-digit, \.map-pin-pop, \.wrc-card, \.live-source-chip, \.route-map-label, \.route-map-tools, \.map-tool\.close[\s\S]*?stopPropagation/);
+  assert.match(css, /:is\(html\[data-perf="low"\], html\[data-perf="critical"\]\) \.eta-digit \{\s*animation: none !important;/);
   assert.match(sheetDrag, /function|const currentSheetOffset/);
   assert.match(sheetDrag, /const from = currentSheetOffset\(f\);/);
   assert.doesNotMatch(sheetDrag, /rec\.holding = false;\s*requestAnimationFrame\(\(\) => window\.__hkMorphFlipCancel\(\)\);/);
