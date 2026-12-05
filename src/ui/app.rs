@@ -1281,7 +1281,9 @@ pub fn App() -> Element {
     use_future(move || async move {
         loop {
             Delay::new(Duration::from_secs(30)).await;
-            favourite_revision += 1;
+            if *APP_FOREGROUND.peek() && matches!(*screen.peek(), Screen::Favourites) {
+                favourite_revision += 1;
+            }
         }
     });
 
@@ -1538,6 +1540,7 @@ pub fn App() -> Element {
         );
         let mut centered_once = false;
         let mut last_location_saved: Option<(f64, f64, Instant)> = None;
+        let mut last_device_location_commit: Option<(f64, f64, Instant)> = None;
         // Startup gets the same recenter window as the locate button: the
         // last-known position paints instantly, then each fresher fix
         // (network → GPS) pulls the camera onto the real position.
@@ -1547,7 +1550,20 @@ pub fn App() -> Element {
                 "location" => {
                     if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
                         device_location_available.set(true);
-                        device_location.set((lat, lon));
+                        // GPS watches can emit once per second even when the
+                        // user is stationary. Nearby/journey state only needs
+                        // neighbourhood accuracy; committing every jittery fix
+                        // restarts the nearby effect and its network loop.
+                        // Navigation still receives the precise telemetry below.
+                        let should_commit_location =
+                            last_device_location_commit.is_none_or(|(slat, slon, at)| {
+                                api::nearby::haversine_distance(slat, slon, lat, lon) > 50.0
+                                    || at.elapsed() > Duration::from_secs(60)
+                            });
+                        if should_commit_location {
+                            device_location.set((lat, lon));
+                            last_device_location_commit = Some((lat, lon, Instant::now()));
+                        }
                         // Persist a coarse last-known fix so the next cold
                         // start renders the right neighbourhood instantly.
                         let should_save = last_location_saved.is_none_or(|(slat, slon, at)| {
