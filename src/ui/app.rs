@@ -2854,41 +2854,40 @@ if (window.__hkMeasurePill !== measurePill) {
                         spot: (*spot).clone(),
                         lang: language(),
                         location: device_location_available().then_some(device_location()),
+                        can_walk: cloud_routing() && device_location_available(),
                         on_close: move |_| request_navigation_back(),
                         on_walk: move |(dest_label, lat, lon): (String, f64, f64)| {
+                            if !cloud_routing()
+                                || !device_location_available()
+                                || !lat.is_finite()
+                                || !lon.is_finite()
+                                || lat == 0.0
+                                || lon == 0.0
+                            {
+                                return;
+                            }
                             let origin = device_location();
+                            if !origin.0.is_finite() || !origin.1.is_finite() {
+                                return;
+                            }
                             spawn(async move {
                                 let from = api::journey::Coordinates {
                                     lat: origin.0,
                                     lon: origin.1,
                                 };
                                 let destination = api::journey::Coordinates { lat, lon };
-                                let request = if let Some(walk) =
+                                let Some(walk) =
                                     api::journey::reroute_walk(from, destination).await
-                                {
-                                    WalkNavRequest {
-                                        dest_label,
-                                        destination,
-                                        path: walk.path,
-                                        steps: walk.steps,
-                                        total_metres: walk.total_metres,
-                                        total_minutes: walk.total_minutes,
-                                    }
-                                } else {
-                                    let metres = api::nearby::haversine_distance(
-                                        from.lat,
-                                        from.lon,
-                                        destination.lat,
-                                        destination.lon,
-                                    );
-                                    WalkNavRequest {
-                                        dest_label,
-                                        destination,
-                                        path: Arc::from(vec![from, destination]),
-                                        steps: Arc::from(Vec::new()),
-                                        total_metres: metres,
-                                        total_minutes: (metres / 75.0).max(1.0),
-                                    }
+                                else {
+                                    return;
+                                };
+                                let request = WalkNavRequest {
+                                    dest_label,
+                                    destination,
+                                    path: walk.path,
+                                    steps: walk.steps,
+                                    total_metres: walk.total_metres,
+                                    total_minutes: walk.total_minutes,
                                 };
                                 walk_nav_following.set(true);
                                 push_navigation(

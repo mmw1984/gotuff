@@ -777,10 +777,15 @@ fn ToiletGroupRow(
 
 /// The spot page's body for a toilet group — what used to live inside the
 /// expandable row now fills a route-detail-style screen.
+fn has_valid_coords(lat: f64, lon: f64) -> bool {
+    lat.is_finite() && lon.is_finite() && lat != 0.0 && lon != 0.0
+}
+
 #[component]
 fn ToiletGroupDetail(
     group: ToiletGroup,
     lang: Lang,
+    can_walk: bool,
     on_map: EventHandler<()>,
     on_walk: EventHandler<()>,
 ) -> Element {
@@ -847,14 +852,16 @@ fn ToiletGroupDetail(
                         .collect() }
                     }
                     div { class: "amenity-actions",
-                        button {
-                            class: "amenity-walk-btn",
-                            onclick: move |_| {
-                                haptic(Haptic::Medium);
-                                on_walk.call(());
-                            },
-                            AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
-                            "{text(lang, Text::StartWalkNav)}"
+                        if can_walk && has_valid_coords(group.location.lat(), group.location.lon()) {
+                            button {
+                                class: "amenity-walk-btn",
+                                onclick: move |_| {
+                                    haptic(Haptic::Medium);
+                                    on_walk.call(());
+                                },
+                                AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
+                                "{text(lang, Text::StartWalkNav)}"
+                            }
                         }
                         button {
                             class: "amenity-map-btn",
@@ -1096,6 +1103,7 @@ fn FountainRow(
 fn FountainDetail(
     fountain: Fountain,
     lang: Lang,
+    can_walk: bool,
     on_map: EventHandler<()>,
     on_walk: EventHandler<()>,
 ) -> Element {
@@ -1162,16 +1170,18 @@ fn FountainDetail(
                             }
                         }
                     }
-                    if fountain.lat() != 0.0 || fountain.lon() != 0.0 {
+                    if has_valid_coords(fountain.lat(), fountain.lon()) {
                         div { class: "amenity-actions",
-                            button {
-                                class: "amenity-walk-btn",
-                                onclick: move |_| {
-                                    haptic(Haptic::Medium);
-                                    on_walk.call(());
-                                },
-                                AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
-                                "{text(lang, Text::StartWalkNav)}"
+                            if can_walk {
+                                button {
+                                    class: "amenity-walk-btn",
+                                    onclick: move |_| {
+                                        haptic(Haptic::Medium);
+                                        on_walk.call(());
+                                    },
+                                    AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
+                                    "{text(lang, Text::StartWalkNav)}"
+                                }
                             }
                             button {
                                 class: "amenity-map-btn",
@@ -1265,6 +1275,7 @@ pub fn AmenitySpotScreen(
     spot: AmenitySpot,
     lang: Lang,
     location: Option<(f64, f64)>,
+    can_walk: bool,
     on_close: EventHandler<()>,
     on_walk: EventHandler<(String, f64, f64)>,
 ) -> Element {
@@ -1347,6 +1358,7 @@ pub fn AmenitySpotScreen(
                         ToiletGroupDetail {
                             group: group.clone(),
                             lang,
+                            can_walk,
                             on_map: move |_| {
                                 fly_to(lat, lon, &map_label, colour);
                                 open_in_google_maps(lat, lon, &map_label);
@@ -1360,6 +1372,7 @@ pub fn AmenitySpotScreen(
                         FountainDetail {
                             fountain: fountain.clone(),
                             lang,
+                            can_walk,
                             on_map: move |_| {
                                 fly_to(lat, lon, &map_label2, colour);
                                 open_in_google_maps(lat, lon, &map_label2);
