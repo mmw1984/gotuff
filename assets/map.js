@@ -2684,7 +2684,7 @@
         window.__map = map;
         const applyMapPixelRatio = () => {
           const tier = perfTier();
-          const target = tier >= 3 ? 1 : tier >= 2 ? 1.5 : window.devicePixelRatio;
+          const target = Math.min(window.devicePixelRatio || 1, tier >= 3 ? 1 : tier >= 2 ? 1.5 : window.devicePixelRatio);
           if (Math.abs((map.getPixelRatio?.() ?? window.devicePixelRatio) - target) > 0.01) map.setPixelRatio?.(target);
         };
         applyMapPixelRatio();
