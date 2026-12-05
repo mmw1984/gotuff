@@ -1864,7 +1864,11 @@ pub fn App() -> Element {
                         const framePressureTier = Number(window.__hkFramePressureUntil || 0) > Date.now()
                             ? Number(window.__hkFramePressureTier || 0)
                             : 0;
-                        const measuredTier = Math.max(hardwareTier, thermalTier, resourceTier, framePressureTier);
+                        // Frame pressure is a boost on top of the hardware/thermal
+                        // baseline, not an absolute tier: repeated stalls on a
+                        // device already in low tier must still reach critical.
+                        const baseTier = Math.max(hardwareTier, thermalTier, resourceTier);
+                        const measuredTier = Math.min(3, baseTier + framePressureTier);
                         const controller = window.__hkPerfTierController || (
                             window.__hkPerfTierController = {
                                 tier: measuredTier,

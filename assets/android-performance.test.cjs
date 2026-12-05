@@ -99,6 +99,7 @@ test('settings persist animation, performance and thermal preferences', () => {
   assert.match(app, /\['longtask', 'long-animation-frame'\]/);
   assert.match(app, /entryTypes: frameEntryTypes/);
   assert.match(app, /entry\.startTime < itemEnd && entryEnd > item\.start/);
+  assert.match(app, /Math\.min\(3, baseTier \+ framePressureTier\)/);
   assert.match(bridge, /fun thermalThresholds\(\): String/);
   assert.match(bridge, /OnThermalHeadroomChangedListener/);
   assert.match(bridge, /SystemHealthManager/);
