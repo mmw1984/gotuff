@@ -1778,7 +1778,14 @@ pub fn App() -> Element {
                                 const times = window.__hkLongTaskTimes || [];
                                 for (const entry of list.getEntries()) {
                                     if (entry.duration < 80) continue;
-                                    const duplicate = times.some((item) => Math.abs(item.start - entry.startTime) < 5);
+                                    const entryEnd = entry.startTime + entry.duration;
+                                    // longtask and long-animation-frame can describe the same stall with
+                                    // different start offsets. Merge overlapping ranges so one busy frame
+                                    // counts once instead of immediately satisfying the two-stall threshold.
+                                    const duplicate = times.some((item) => {
+                                        const itemEnd = item.start + item.duration;
+                                        return entry.startTime < itemEnd && entryEnd > item.start;
+                                    });
                                     if (!duplicate) times.push({ at: now, start: entry.startTime, duration: entry.duration });
                                 }
                                 window.__hkLongTaskTimes = times.filter((item) => now - item.at < 5000);
