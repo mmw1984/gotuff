@@ -12,6 +12,8 @@ const bridge = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/
 const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'utf8');
 const dioxusConfig = readFileSync(`${__dirname}/../Dioxus.toml`, 'utf8');
 const androidOverrides = readFileSync(`${__dirname}/../android/apply-overrides.sh`, 'utf8');
+const androidManifest = readFileSync(`${__dirname}/../android/AndroidManifest.xml`, 'utf8');
+const notifier = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/main/LiveUpdateNotifier.kt`, 'utf8');
 
 test('home tram overlay cannot erase route detail geometry', () => {
   assert.match(app, /map::set_home_track\(&\[\], TRAM_LINE_COLOUR\)/);
@@ -140,6 +142,26 @@ test('android builds always target Android 17 API 37', () => {
 
 test('Android installs the range interceptor after Wry initializes its client', () => {
   assert.match(bridge, /webView\.post\s*\{\s*try\s*\{\s*val delegate = webView\.webViewClient\s*webView\.webViewClient = RangeAssetWebViewClient\(activity, delegate\)\s*bridge\.nativeRangeHttpEnabled = true/);
+});
+
+
+test('android asset ranges handle suffix ranges without leaking descriptors', () => {
+  assert.match(bridge, /var suffixLength: Long\? = null/);
+  assert.match(bridge, /if \(rawStart\.isEmpty\(\)\) [\s\S]*?suffixLength = suffix/);
+  assert.match(bridge, /offset = \(total - suffix\)\.coerceAtLeast\(0L\)/);
+  assert.match(bridge, /length = minOf\(suffix, total\)/);
+  assert.match(bridge, /catch \(error: Throwable\) [\s\S]*?opened\.close\(\)[\s\S]*?throw error/);
+  assert.match(bridge, /catch \(error: Throwable\) [\s\S]*?afd\.close\(\)[\s\S]*?throw error/);
+});
+
+test('pinned departure notifications restore after reboot and follow the app language', () => {
+  assert.match(androidManifest, /RECEIVE_BOOT_COMPLETED/);
+  assert.match(androidManifest, /BootReceiver[\s\S]*?BOOT_COMPLETED/);
+  assert.match(bridge, /notifier\.refreshNow\(\)/);
+  assert.match(app, /"lang": match lang \{[\s\S]*?Lang::En => "en"/);
+  assert.match(notifier, /formatEtaLabel\(remaining, route\.lang\)/);
+  assert.match(notifier, /if \(route\.lang == "en"\) "Unpin departure" else "取消釘選"/);
+  assert.match(notifier, /return "而家"/);
 });
 
 test('a rejected Android range fetch falls back to the native byte reader', async () => {

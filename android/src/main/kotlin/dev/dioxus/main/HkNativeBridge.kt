@@ -90,6 +90,7 @@ class HkNativeBridge private constructor(
 
     init {
         notifier.unpinEvents.add(onUnpinned)
+        notifier.refreshNow()
     }
 
     var onMapReady: (() -> Unit)? = null
@@ -831,32 +832,57 @@ private class RangeAssetWebViewClient(
         }
         var offset = uri.getQueryParameter("o")?.toLongOrNull() ?: 0L
         var length = uri.getQueryParameter("l")?.toLongOrNull() ?: -1L
+        var suffixLength: Long? = null
         val rangeHeader = request.requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
             ?.value
         val isRangeHeader = rangeHeader != null && rangeHeader.startsWith("bytes=")
         if (isRangeHeader && length < 0) {
             val parts = rangeHeader!!.removePrefix("bytes=").substringBefore(',').split('-')
-            val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+            val rawStart = parts.getOrNull(0).orEmpty()
             val end = parts.getOrNull(1)?.toLongOrNull()
-            offset = start
-            if (end != null && end >= start) {
-                length = end - start + 1
+            if (rawStart.isEmpty()) {
+                val suffix = end ?: 0L
+                if (suffix <= 0L) {
+                    return WebResourceResponse("text/plain", "utf-8", 416, "Range Not Satisfiable", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+                }
+                suffixLength = suffix
+            } else {
+                val start = rawStart.toLongOrNull() ?: 0L
+                offset = start
+                if (end != null && end >= start) {
+                    length = end - start + 1
+                }
             }
         }
-        if (offset < 0 || length > 64L * 1024 * 1024) {
+        if (offset < 0 || length > 64L * 1024 * 1024 || (suffixLength ?: 0L) > 64L * 1024 * 1024) {
             return WebResourceResponse("text/plain", "utf-8", 416, "Range Not Satisfiable", corsHeaders, ByteArrayInputStream(ByteArray(0)))
         }
         return try {
             val afd = activity.assets.openFd(file)
             val total = afd.length
+            suffixLength?.let { suffix ->
+                offset = (total - suffix).coerceAtLeast(0L)
+                length = minOf(suffix, total)
+            }
             if (offset >= total) {
                 afd.close()
                 return WebResourceResponse("text/plain", "utf-8", 416, "Range Not Satisfiable", corsHeaders, ByteArrayInputStream(ByteArray(0)))
             }
             val actualLen = if (length < 0) (total - offset) else minOf(length, total - offset)
-            val stream = afd.createInputStream()
-            stream.channel.position(afd.startOffset + offset)
+            val stream = try {
+                val opened = afd.createInputStream()
+                try {
+                    opened.channel.position(afd.startOffset + offset)
+                    opened
+                } catch (error: Throwable) {
+                    runCatching { opened.close() }
+                    throw error
+                }
+            } catch (error: Throwable) {
+                runCatching { afd.close() }
+                throw error
+            }
             corsHeaders["Content-Length"] = actualLen.toString()
             val statusCode = if (isRangeHeader) 206 else 200
             val reason = if (isRangeHeader) "Partial Content" else "OK"

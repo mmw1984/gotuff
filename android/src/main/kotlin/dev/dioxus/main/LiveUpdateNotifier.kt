@@ -51,7 +51,9 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
         clear(notifyWebView = false)
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(
-                CHANNEL, "Pinned departure", NotificationManager.IMPORTANCE_LOW
+                CHANNEL,
+                if (route.lang == "en") "Pinned departure" else "釘選班次",
+                NotificationManager.IMPORTANCE_LOW
             ))
         }
         pinned = route
@@ -119,7 +121,7 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
             else Color.rgb(0, 105, 92)
         val progress = (((route.windowMs - remaining).coerceIn(0, route.windowMs).toDouble() /
             route.windowMs) * 1000).toInt()
-        val etaLabel = formatEtaLabel(remaining)
+        val etaLabel = formatEtaLabel(remaining, route.lang)
         val cancel = PendingIntent.getBroadcast(context, 0,
             Intent(context, UnpinRouteReceiver::class.java).setAction(UnpinRouteReceiver.ACTION),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -134,7 +136,7 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
             .setDeleteIntent(cancel)
             .addAction(Notification.Action.Builder(
                 Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
-                "取消釘選", cancel
+                if (route.lang == "en") "Unpin departure" else "取消釘選", cancel
             ).build())
         context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
             builder.setContentIntent(PendingIntent.getActivity(context, 0, it,
@@ -176,13 +178,20 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
             return ((seconds + 30L) / 60L).toInt()
         }
 
-        internal fun formatEtaLabel(remainingMs: Long): String {
+        internal fun formatEtaLabel(remainingMs: Long, lang: String = "zh"): String {
             val minutes = roundedMinutes(remainingMs)
-            if (minutes <= 0) return "Now"
-            if (minutes < 60) return "${minutes}min"
+            if (lang == "en") {
+                if (minutes <= 0) return "Now"
+                if (minutes < 60) return "${minutes}min"
+                val hours = minutes / 60
+                val mins = minutes % 60
+                return if (mins == 0) "${hours}h" else "${hours}h${mins}m"
+            }
+            if (minutes <= 0) return "而家"
+            if (minutes < 60) return "${minutes}分鐘"
             val hours = minutes / 60
             val mins = minutes % 60
-            return if (mins == 0) "${hours}h" else "${hours}h${mins}m"
+            return if (mins == 0) "${hours}小時" else "${hours}小時${mins}分鐘"
         }
 
         internal fun nextLabelBoundaryDelayMs(remainingMs: Long): Long {

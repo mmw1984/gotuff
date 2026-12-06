@@ -1153,7 +1153,6 @@
   // buses look identical. Rail and tram vehicles instead drop the whole
   // badge: a bare front-view vehicle figure sits directly on the track.
   function addLiveMarker(key, agency, coordinates, routeNumber, progress) {
-    const estimated = agency === "eta";
     const colour =
       agency === "kmb"
         ? "#EE171F"

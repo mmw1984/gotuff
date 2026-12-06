@@ -261,6 +261,8 @@ test('photo viewer owns its history entry and shares one animated close', () => 
   assert.match(sheet, /if \(!exitFinished \|\| session\.inHistory\) return;[\s\S]*?photo\.focus/);
   assert.match(sheet, /if \(key\.key === "Escape"\) \{\s*key\.preventDefault\(\);\s*requestClose\(\)/);
   assert.match(sheet, /close\.addEventListener\("click", requestClose\)/);
+  assert.match(sheet, /touchZoomAt = Date\.now\(\);[\s\S]*?setScale\(scale > 1 \? 1 : 2\.5\)/);
+  assert.match(sheet, /if \(Date\.now\(\) - touchZoomAt < 500\) return;/);
   assert.match(app, /if \(window\.__hkPhotoClose\?\.\(\)\) return;/);
 });
 
