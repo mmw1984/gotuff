@@ -348,3 +348,8 @@ test('predictive back targets active amenity screens and excludes hidden kept-al
   assert.match(mapJs, /\.amenity-spot:not\(\.nav-under\), \.amenity-screen:not\(\.under-spot\)/);
   assert.match(mapJs, /\.search-screen:not\(\.search-under\)/);
 });
+
+test('walk navigation exit over journey detail keeps deeper journey list hidden', () => {
+  assert.match(css, /body\.nav-exiting-journey \.app-shell:has\(> \.walk-nav\[data-closing\]\) > :is\(\.detail-screen, \.detail-header\)\.nav-under/);
+  assert.match(css, /\.amenity-screen\[data-closing\] \.amenity-sheet,\s*\.amenity-spot\[data-closing\],/);
+});

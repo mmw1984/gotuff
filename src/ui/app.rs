@@ -9908,6 +9908,7 @@ fn JourneyScreen(
         // heading like the other sheets' titles, not floating over the map.
         header {
             class: if under { "journey-header nav-under" } else { "journey-header" },
+            "inert": under.then_some(""),
             button {
                 class: "map-tool journey-back",
                 aria_label: "{text(lang, Text::Back)}",
@@ -9917,6 +9918,7 @@ fn JourneyScreen(
         }
         section {
             class: if under { "journey-screen nav-under" } else { "journey-screen" },
+            "inert": under.then_some(""),
             "data-draggable-sheet": "route",
             section {
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
