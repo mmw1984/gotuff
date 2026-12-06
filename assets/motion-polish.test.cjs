@@ -137,7 +137,7 @@ test('home route exits reveal the retained Home before starting the slide', () =
   assert.match(app, /const homeRoute = \{home_landing\} && "\{morph_target\}" === "route";\s*if \(homeRoute\) el\?\.setAttribute\("data-return-home", ""\);/);
   assert.match(app, /__hkMorphFlipCancel\(\{home_landing\} && !homeRoute \? "hold" : undefined\)/);
   assert.match(css, /\.route-detail\[data-dismissed\],[\s\S]*?animation: none;[\s\S]*?transform: translateY\(105%\) !important;/);
-  assert.match(css, /\.app-shell:has\(\.route-detail\[data-dismissed\]\) > \.map-tool\.close,[\s\S]*animation: none;/);
+  assert.match(css, /\.app-shell\.shell-has-dismissed-route > \.map-tool\.close,[\s\S]*animation: none;/);
   const sheetDrag = readFileSync(`${__dirname}/sheet-drag.js`, 'utf8');
   assert.match(sheetDrag, /rec\.holding = false;\s*window\.__hkMorphFlipCancel\(\);/);
   assert.match(sheetDrag, /window\.addEventListener\(\s*"animationend",[\s\S]*?routeEntry[\s\S]*?completeMorphAnimation\(event\);[\s\S]*?stopPropagation[\s\S]*?\.eta-digit, \.map-pin-pop, \.wrc-card, \.live-source-chip, \.route-map-label, \.route-map-tools, \.map-tool\.close[\s\S]*?stopPropagation/);
@@ -248,7 +248,7 @@ test('Home-family sheets exit without holding or restarting the Home overlay', (
 test('walk navigation crossfades its visible chrome with the kept-alive detail', () => {
   assert.doesNotMatch(app, /"data-morph-src": "walknav"/);
   assert.doesNotMatch(css, /data-morph-active="walknav"/);
-  assert.match(css, /:has\(> \.walk-nav:not\(\[data-closing\]\)\)[^{]*\.nav-under \{\s*visibility: visible !important;\s*animation: walk-detail-out var\(--walk-nav-handoff\)/);
+  assert.match(css, /\.app-shell\.shell-has-open-walk[^{]*\.nav-under \{\s*visibility: visible !important;\s*animation: walk-detail-out var\(--walk-nav-handoff\)/);
   assert.match(css, /animation: walk-nav-in var\(--walk-nav-handoff\)/);
 });
 
@@ -336,9 +336,9 @@ test('search prompt flips whole words instead of em-positioned Latin letters', (
 
 test('amenity finder and spot transitions avoid return flash and exit smoothly', () => {
   assert.match(css, /body\.nav-return \.amenity-screen,[\s\S]*body\.nav-return \.amenity-spot-label \{/);
-  assert.match(css, /body\.nav-exiting \.app-shell:has\(> \.amenity-spot\[data-closing\]\) > \.amenity-screen\.under-spot,\s*body\.nav-exiting \.app-shell:has\(> \.walk-nav\[data-closing\]\) > \.amenity-spot\.nav-under \{\s*visibility: visible !important;\s*opacity: 1;\s*animation: none;/);
+  assert.match(css, /body\.nav-exiting \.app-shell\.shell-has-closing-amenity-spot > \.amenity-screen\.under-spot,\s*body\.nav-exiting \.app-shell\.shell-has-closing-walk > \.amenity-spot\.nav-under \{\s*visibility: visible !important;\s*opacity: 1;\s*animation: none;/);
   assert.match(css, /html\[data-morph-active="amenity"\] body:not\(\.nav-exiting\) \.amenity-screen\.under-spot \{\s*visibility: visible;/);
-  assert.match(css, /\.app-shell:has\(> \.amenity-screen:not\(\[data-closing\]\)\) \.home-overlay/);
+  assert.match(css, /\.app-shell\.shell-has-open-amenity-screen \.home-overlay/);
   assert.match(css, /\.amenity-screen\[data-closing\] \.amenity-sheet \{\s*animation: amenity-sheet-exit/);
   assert.match(css, /\.nav-under \* \{\s*pointer-events: none !important;/);
   assert.match(app, /screen\.set\(final_next\.clone\(\)\);[\s\S]*!exiting\.isConnected[\s\S]*clearExitClasses\(\)/);
@@ -352,7 +352,7 @@ test('predictive back targets active amenity screens and excludes hidden kept-al
 });
 
 test('walk navigation exit over journey detail keeps deeper journey list hidden', () => {
-  assert.match(css, /body\.nav-exiting-journey \.app-shell:has\(> \.walk-nav\[data-closing\]\) > :is\(\.detail-screen, \.detail-header\)\.nav-under/);
+  assert.match(css, /body\.nav-exiting-journey \.app-shell\.shell-has-closing-walk > :is\(\.detail-screen, \.detail-header\)\.nav-under/);
   assert.match(css, /\.amenity-screen\[data-closing\] \.amenity-sheet,\s*\.amenity-spot\[data-closing\],/);
 });
 
