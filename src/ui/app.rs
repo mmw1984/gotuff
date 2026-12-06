@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
@@ -956,13 +956,52 @@ return true;"#
     });
 }
 
+static APP_CSS: LazyLock<String> = LazyLock::new(|| {
+    let mut css = format!(
+        r#"
+            @font-face {{ font-family: "Geist"; src: url("{}") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }}
+            @font-face {{ font-family: "Glow Sans TC"; src: url("{}") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }}
+            @font-face {{ font-family: "Glow Sans TC"; src: url("{}") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }}
+            @font-face {{ font-family: "Glow Sans TC"; src: url("{}") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }}
+            html, body, #main, #app {{ width: 100%; height: 100%; margin: 0; background: #000; }}
+            .app-shell {{ position: relative; width: 100%; height: 100dvh; overflow: hidden; background: #000; }}
+            .splash-screen {{ position: fixed; z-index: 9999; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #000; color: #fff; font-family: "Geist", "Glow Sans TC", sans-serif; }}
+        "#,
+        asset!("/assets/fonts/Geist-Variable.woff2"),
+        asset!("/assets/fonts/GlowSansTC-Regular.woff2"),
+        asset!("/assets/fonts/GlowSansTC-Medium.woff2"),
+        asset!("/assets/fonts/GlowSansTC-Bold.woff2"),
+    );
+    css.push_str(include_str!("../../assets/main.css"));
+    css
+});
+
+#[component]
+fn AppStyle() -> Element {
+    let css = APP_CSS.as_str();
+    rsx! {
+        style { "{css}" }
+    }
+}
+
 #[component]
 pub fn App() -> Element {
     let screen = use_signal(|| Screen::Home);
     let navigation_stack = use_signal(|| vec![Screen::Home]);
     let home_modes = use_signal(|| None::<HomeMode>);
     let bus_routes = use_signal(bundled_bus_routes);
-    let mut search_routes = use_signal(api::search::bundled_index);
+    let mut search_routes = use_signal(|| Arc::<[api::search::SearchRoute]>::from(Vec::new()));
+    // Decompressing and parsing the bundled multi-megabyte route index is
+    // useful for Search but must not block the first Home render. Load it on
+    // the first spawned task instead; Search normally opens long after this.
+    use_future(move || async move {
+        // Let the first Home frame commit before the synchronous gzip/JSON
+        // parse takes over the WebView's main thread.
+        Delay::new(Duration::from_millis(300)).await;
+        if search_routes.peek().is_empty() {
+            search_routes.set(api::search::bundled_index());
+        }
+    });
     // The bundled index already drives Search. Refresh the multi-megabyte
     // online catalog at most once a day, after startup has settled and only
     // while Home is idle in the foreground — never as a side effect of the
@@ -1245,17 +1284,15 @@ pub fn App() -> Element {
             let mut batches = batches;
             loop {
                 if *screen.peek() != Screen::Home || !*APP_FOREGROUND.peek() {
-                    // Hidden pages still let the in-flight first batch finish,
-                    // but must not keep polling the network underneath Search
-                    // or Route. Cancellation here would lose every partial
-                    // operator batch before the one-commit publish.
-                    Delay::new(Duration::from_millis(500)).await;
-                    continue;
+                    // A network fetch already in flight when Home was hidden is
+                    // allowed to finish; after that the task exits instead of
+                    // waking underneath Search or Route. Returning Home starts
+                    // a fresh task through the effect above.
+                    break;
                 }
                 // Re-evaluate schedule windows + static ETAs each tick so
                 // routes appear/disappear as their service windows move.
                 let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
-                nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
                 let _ = api::nearby::nearby_departures_within(
                     lat,
                     lon,
@@ -1289,19 +1326,6 @@ pub fn App() -> Element {
                 favourite_revision += 1;
             }
         }
-    });
-
-    use_future(move || async move {
-        Delay::new(Duration::from_millis(750)).await;
-        // Settings load asynchronously. If the fixed splash timer wins that
-        // race on a first launch, Home paints for a few frames before the
-        // onboarding overlay mounts. Keep the splash up until the persisted
-        // onboarding state is known; the effect below completes the same
-        // handoff when CSS readiness arrives first.
-        while onboarded.peek().is_none() {
-            Delay::new(Duration::from_millis(50)).await;
-        }
-        dismiss_splash(show_splash, splash_fading);
     });
 
     use_future(move || async move {
@@ -2342,22 +2366,6 @@ pub fn App() -> Element {
         _ => {}
     };
 
-    let main_css = include_str!("../../assets/main.css");
-    let critical_css = format!(
-        r#"
-            @font-face {{ font-family: "Geist"; src: url("{}") format("woff2"); font-weight: 100 900; font-style: normal; font-display: block; }}
-            @font-face {{ font-family: "Glow Sans TC"; src: url("{}") format("woff2"); font-weight: 400; font-style: normal; font-display: block; }}
-            @font-face {{ font-family: "Glow Sans TC"; src: url("{}") format("woff2"); font-weight: 500; font-style: normal; font-display: block; }}
-            @font-face {{ font-family: "Glow Sans TC"; src: url("{}") format("woff2"); font-weight: 700; font-style: normal; font-display: block; }}
-            html, body, #main, #app {{ width: 100%; height: 100%; margin: 0; background: #000; }}
-            .app-shell {{ position: relative; width: 100%; height: 100dvh; overflow: hidden; background: #000; }}
-            .splash-screen {{ position: fixed; z-index: 9999; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #000; color: #fff; font-family: "Geist", "Glow Sans TC", sans-serif; }}
-        "#,
-        asset!("/assets/fonts/Geist-Variable.woff2"),
-        asset!("/assets/fonts/GlowSansTC-Regular.woff2"),
-        asset!("/assets/fonts/GlowSansTC-Medium.woff2"),
-        asset!("/assets/fonts/GlowSansTC-Bold.woff2"),
-    );
     let current_screen = screen();
     let search_mode = match current_screen {
         Screen::Search(mode) => Some(mode),
@@ -2576,7 +2584,7 @@ if (window.__hkMeasurePill !== measurePill) {
             rel: "icon",
             href: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>",
         }
-        style { "{critical_css}{main_css}" }
+        AppStyle {}
         main {
             class: if is_home { "app-shell home-page" } else { "app-shell" },
             style: "position: relative; width: 100%; height: 100dvh; overflow: hidden; background: transparent;",

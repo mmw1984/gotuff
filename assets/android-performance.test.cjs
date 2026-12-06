@@ -11,6 +11,7 @@ const nearby = readFileSync(`${__dirname}/../src/api/nearby.rs`, 'utf8');
 const bridge = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/main/HkNativeBridge.kt`, 'utf8');
 const preferences = readFileSync(`${__dirname}/../src/store/preferences.rs`, 'utf8');
 const dioxusConfig = readFileSync(`${__dirname}/../Dioxus.toml`, 'utf8');
+const cargoToml = readFileSync(`${__dirname}/../Cargo.toml`, 'utf8');
 const androidOverrides = readFileSync(`${__dirname}/../android/apply-overrides.sh`, 'utf8');
 const androidManifest = readFileSync(`${__dirname}/../android/AndroidManifest.xml`, 'utf8');
 const notifier = readFileSync(`${__dirname}/../android/src/main/kotlin/dev/dioxus/main/LiveUpdateNotifier.kt`, 'utf8');
@@ -220,6 +221,21 @@ test('startup defers non-home work and nearby ETA fanout is globally capped', ()
   assert.doesNotMatch(nearby, /operator_timeout\(/);
   const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];
   assert.ok(acquisitions.length >= 6, 'every operator ETA job should acquire the global slot');
+});
+
+
+test('startup and idle loops avoid repeated expensive work', () => {
+  assert.match(app, /static APP_CSS: LazyLock<String>/);
+  assert.match(app, /fn AppStyle\(\) -> Element/);
+  assert.match(app, /use_signal\(\|\| Arc::<\[api::search::SearchRoute\]>::from\(Vec::new\(\)\)\)/);
+  assert.match(app, /Delay::new\(Duration::from_millis\(300\)\)\.await;\s*if search_routes\.peek\(\)\.is_empty\(\) \{\s*search_routes\.set\(api::search::bundled_index\(\)\);/);
+  assert.match(app, /font-display: swap/);
+  assert.doesNotMatch(map, /\.observe\(document\.documentElement, \{ childList: true, subtree: true, attributes: true/);
+  assert.match(map, /shellObserver\.observe\(shell, \{\s*childList: true,\s*subtree: true,\s*attributes: true/);
+  assert.match(app, /A network fetch already in flight when Home was hidden is[\s\S]*?break;/);
+  const nearbyLoop = app.split('nearby_refresh_task.set(Some(spawn(async move {')[1].split('})));')[0];
+  assert.equal((nearbyLoop.match(/nearby_rows\.set\(api::nearby::with_live_departures\(&bundled, &batches\)\)/g) || []).length, 1);
+  assert.match(cargoToml, /opt-level = 3/);
 });
 
 test('web runtime avoids invalid font and map paint resources', () => {
