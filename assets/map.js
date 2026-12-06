@@ -3377,11 +3377,6 @@
                 lat: exit.lat,
               }));
               mtrExitById = new Map(mtrExits.map((exit) => [exit.id, exit]));
-              if (!mtrExitHandlersAttached && map) {
-                mtrExitHandlersAttached = true;
-                map.on("move", scheduleMtrExitMarkers);
-                map.on("zoom", scheduleMtrExitMarkers);
-              }
             }
             renderMtrOverlay();
           })
@@ -3610,6 +3605,13 @@
 
   function renderMtrOverlay() {
     if (!loaded) return;
+    // Attached here rather than when the exits finish downloading: that
+    // fetch can settle before the map exists.
+    if (mtrExits && !mtrExitHandlersAttached) {
+      mtrExitHandlersAttached = true;
+      map.on("move", scheduleMtrExitMarkers);
+      map.on("zoom", scheduleMtrExitMarkers);
+    }
     const hasOverlayLayers = MTR_LAYER_IDS.some((id) => map.getLayer?.(id));
     if (!mtrOverlay && !hasOverlayLayers) return;
     if (mtrRoutes) {

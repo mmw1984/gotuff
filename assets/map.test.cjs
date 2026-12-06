@@ -216,3 +216,80 @@ test('mtr stations snap onto the drawn track and adopt its colour', async () => 
   assert.equal(exitsLayer.minzoom, 13.5);
   assert.equal(exitsLayer.paint['circle-color'], '#00944F');
 });
+
+test('mtr exit markers track the camera when exits load before the map', async () => {
+  const markers = [];
+  const handlers = {};
+  const sources = new Map();
+  const layers = new Map();
+  const map = {
+    on(name, ...args) { handlers[name] = args.at(-1); },
+    addSource(id, source) { sources.set(id, { data: source.data, setData(data) { this.data = data; } }); },
+    addLayer(layer) { layers.set(layer.id, layer); },
+    addControl() {}, setPaintProperty() {}, easeTo() {}, stop() {}, setPadding() {},
+    setLayoutProperty() {},
+    getSource(id) { return sources.get(id) || null; },
+    getLayer(id) { return layers.get(id) || null; },
+    getZoom() { return 12; },
+    getBounds() { return { getWest: () => 113, getEast: () => 115, getSouth: () => 21, getNorth: () => 23 }; },
+  };
+  const { maplibregl, pmtiles } = maplibreMocks(map, markers);
+  const routes = {
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      properties: { line_name: 'Island Line', color: '#0066CC' },
+      geometry: { type: 'LineString', coordinates: [[114, 22], [115, 22]] },
+    }],
+  };
+  const exits = [{ name_en: 'Central', name_zh: '中環', exit: 'A', lat: 22.28, lng: 114.16, barrierFree: true }];
+  const fetch = async (url) => {
+    const text = String(url);
+    if (text.endsWith('.pmtiles')) return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) };
+    if (text.includes('routes')) return { ok: true, json: async () => routes };
+    if (text.includes('exits')) return { ok: true, json: async () => exits };
+    return { ok: true, json: async () => ({}) };
+  };
+  const rafQueue = [];
+  const window = {
+    maplibregl, pmtiles, hkMapStyle: (style) => style,
+    __hkMainCssReady: true, dispatchEvent() {}, addEventListener() {},
+    setTimeout: globalThis.setTimeout,
+    requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+    performance: { now: () => Date.now() },
+  };
+  const context = {
+    window, maplibregl, pmtiles,
+    MutationObserver: class { observe() {} },
+    fetch,
+    CustomEvent: class {},
+    requestAnimationFrame: window.requestAnimationFrame,
+    performance: window.performance,
+    document: { documentElement: {}, querySelector: () => null, getElementById: () => null, createElement: () => ({
+      style: {}, children: [], appendChild(child) { this.children.push(child); },
+      querySelector() { return null; }, setAttribute() {},
+    }), head: { appendChild() {} } },
+  };
+  runInNewContext(readFileSync(`${__dirname}/map.js`, 'utf8'), context);
+  // The exits download settles before the map exists.
+  window.hkMap.setMtrOverlay({
+    routesUrl: 'https://assets.local/mtr_routes.geojson',
+    exitsUrl: 'https://assets.local/mtr_exits.json',
+    exitIconUrl: 'https://assets.local/ExitMarker.svg',
+    stations: {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [114.5, 22.002] },
+        properties: { color: '#0075C2', lines: ['Island Line'] },
+      }],
+    },
+    interchanges: { type: 'FeatureCollection', features: [] },
+    enabled: true,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await window.hkMap.init('map', ICONS);
+  handlers.load();
+  assert.equal(typeof handlers.zoom, 'function', 'exit markers follow zoom');
+  assert.ok(sources.get('mtr-exits'), 'mtr-exits source written');
+});
