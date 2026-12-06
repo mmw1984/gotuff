@@ -426,6 +426,9 @@ class HkNativeBridge private constructor(
         notifier.clear()
     }
 
+    @JavascriptInterface
+    fun isRoutePinned(): Boolean = notifier.hasActivePin()
+
     private fun emitUnpinned() {
         if (!closed) webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('hk-unpinned'))", null)
     }

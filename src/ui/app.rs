@@ -1351,6 +1351,16 @@ pub fn App() -> Element {
                 window.addEventListener("hk-unpinned", () => {
                     dioxus.send({ id: "", kind: "unpinned" });
                 });
+                const syncPinnedState = () => {
+                    if (typeof window.HkAndroid?.isRoutePinned === "function") {
+                        dioxus.send({
+                            id: "",
+                            kind: window.HkAndroid.isRoutePinned() ? "pin-started" : "unpinned",
+                        });
+                    }
+                };
+                syncPinnedState();
+                window.addEventListener("hk-foreground", syncPinnedState);
                 document.addEventListener("animationend", (event) => {
                     const search = event.target.closest?.(".search-screen");
                     if (!search) return;

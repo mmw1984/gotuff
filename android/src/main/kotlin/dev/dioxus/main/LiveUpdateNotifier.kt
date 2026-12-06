@@ -20,7 +20,7 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
-    private var pinned: RoutePin? = null
+    @Volatile private var pinned: RoutePin? = null
     private val refresh = object : Runnable {
         override fun run() {
             main.removeCallbacks(this)
@@ -61,6 +61,19 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
 
     fun refreshNow() {
         refresh.run()
+    }
+
+    fun hasActivePin(now: Long = System.currentTimeMillis()): Boolean {
+        val route = pinned ?: restorePinned() ?: return false
+        if (route.departureEpochMs <= now) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                clear(notifyWebView = false)
+            } else {
+                main.post { clear(notifyWebView = false) }
+            }
+            return false
+        }
+        return true
     }
 
     fun clear(notifyWebView: Boolean = true) {
