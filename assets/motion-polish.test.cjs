@@ -353,3 +353,7 @@ test('walk navigation exit over journey detail keeps deeper journey list hidden'
   assert.match(css, /body\.nav-exiting-journey \.app-shell:has\(> \.walk-nav\[data-closing\]\) > :is\(\.detail-screen, \.detail-header\)\.nav-under/);
   assert.match(css, /\.amenity-screen\[data-closing\] \.amenity-sheet,\s*\.amenity-spot\[data-closing\],/);
 });
+
+test('android back collapses expanded home nearby sheet by scrolling home-overlay to top', () => {
+  assert.match(app, /else if \(document\.querySelector\("\.nearby-sheet\.expanded"\)\) \{[\s\S]*const homeOverlay = document\.querySelector\("\.home-overlay"\);[\s\S]*homeOverlay\.scrollTo\(\{ top: 0, behavior: "smooth" \}\);/);
+});

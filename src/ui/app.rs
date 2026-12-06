@@ -1409,6 +1409,10 @@ pub fn App() -> Element {
                             dioxus.send({ id: "", kind: "native-back" });
                         }
                     } else if (document.querySelector(".nearby-sheet.expanded")) {
+                        const homeOverlay = document.querySelector(".home-overlay");
+                        if (homeOverlay && homeOverlay.scrollTop > 0) {
+                            homeOverlay.scrollTo({ top: 0, behavior: "smooth" });
+                        }
                         const nearbySheet = document.querySelector(".nearby-sheet");
                         if (nearbySheet) nearbySheet.scrollTo({ top: 0, behavior: "smooth" });
                         dioxus.send({
