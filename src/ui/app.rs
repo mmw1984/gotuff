@@ -170,6 +170,7 @@ struct NavTelemetry {
     fresh: bool,
     updated_at: Option<Instant>,
     denied: bool,
+    unavailable: bool,
 }
 
 impl NavTelemetry {
@@ -185,6 +186,7 @@ impl NavTelemetry {
             fresh: false,
             updated_at: None,
             denied: false,
+            unavailable: false,
         }
     }
 }
@@ -1547,7 +1549,12 @@ pub fn App() -> Element {
                             detail.fresh !== false
                         );
                     } else {
-                        dioxus.send({ id: "", kind: "location-denied" });
+                        dioxus.send({
+                            id: "",
+                            kind: detail.error === "permission_denied"
+                                ? "location-denied"
+                                : "location-unavailable"
+                        });
                     }
                 });
                 requestLocation();
@@ -1635,11 +1642,13 @@ pub fn App() -> Element {
                             fresh,
                             updated_at: Some(Instant::now()),
                             denied: false,
+                            unavailable: false,
                         });
                         map::set_user_location(lat, lon, center);
                     }
                 }
-                "location-denied" => {
+                "location-denied" | "location-unavailable" => {
+                    let denied = event.kind.as_str() == "location-denied";
                     device_location_available.set(false);
                     device_location.set((22.2976, 114.1722));
                     // The fallback overwrites the committed fix. Clear the
@@ -1648,7 +1657,8 @@ pub fn App() -> Element {
                     // to the fix committed before the temporary error.
                     last_device_location_commit = None;
                     let mut telemetry = nav_telemetry.write();
-                    telemetry.denied = true;
+                    telemetry.denied = denied;
+                    telemetry.unavailable = !denied;
                     telemetry.fresh = false;
                     telemetry.updated_at = Some(Instant::now());
                     drop(telemetry);
@@ -10478,6 +10488,23 @@ fn nav_distance_text(metres: f64, lang: Lang) -> String {
     i18n::format_distance(lang, metres.max(0.0).round() as u32)
 }
 
+const WALK_ARRIVAL_RADIUS_M: f64 = 22.0;
+
+/// Arrival needs a fix at least as precise as the arrival radius; coarse
+/// network fixes can otherwise end guidance while the walker is still a
+/// block away. Once arrived, only a precise fix clearly back outside the
+/// radius clears the latch, so ordinary GPS jitter does not flash the card.
+fn walk_arrival_state(arrived: bool, distance_m: f64, accuracy: Option<f64>) -> (bool, bool) {
+    let precise = accuracy.is_some_and(|accuracy| accuracy <= WALK_ARRIVAL_RADIUS_M);
+    if precise && distance_m < WALK_ARRIVAL_RADIUS_M {
+        (true, !arrived)
+    } else if precise && distance_m > WALK_ARRIVAL_RADIUS_M * 1.5 {
+        (false, false)
+    } else {
+        (arrived, false)
+    }
+}
+
 /// Full-screen walking navigation: a tilted follow camera with the arrow in
 /// the lower third, the next manoeuvre carded at the top and the ETA at the
 /// bottom. The map itself stays visible (and pannable) through the overlay.
@@ -10585,8 +10612,12 @@ fn WalkNavigationScreen(
             plan.destination.lat,
             plan.destination.lon,
         );
-        if to_destination < 22.0 && !*arrived.peek() {
-            arrived.set(true);
+        let (next_arrived, just_arrived) =
+            walk_arrival_state(*arrived.peek(), to_destination, fix.accuracy);
+        if next_arrived != *arrived.peek() {
+            arrived.set(next_arrived);
+        }
+        if just_arrived {
             haptic(Haptic::Medium);
         }
         // Off route only after three seconds of being off it, and back only
@@ -10707,6 +10738,11 @@ fn WalkNavigationScreen(
                         disabled: rerouting(),
                         onclick: reroute,
                         "{text(lang, Text::Replan)}"
+                    }
+                } else if fix.unavailable {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "{text(lang, Text::LocationUnavailable)}" }
+                        span { class: "walk-nav-text", "{text(lang, Text::EnableLocationHint)}" }
                     }
                 } else if fix.denied {
                     div { class: "walk-nav-instruction-body",
@@ -11094,6 +11130,27 @@ pub(crate) fn LiveEtaIcon() -> Element {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn walk_arrival_requires_a_precise_fix_and_clears_false_latches() {
+        assert_eq!(
+            super::walk_arrival_state(false, 10.0, Some(50.0)),
+            (false, false)
+        );
+        assert_eq!(super::walk_arrival_state(false, 10.0, None), (false, false));
+        assert_eq!(
+            super::walk_arrival_state(false, 10.0, Some(12.0)),
+            (true, true)
+        );
+        assert_eq!(
+            super::walk_arrival_state(true, 25.0, Some(12.0)),
+            (true, false)
+        );
+        assert_eq!(
+            super::walk_arrival_state(true, 40.0, Some(12.0)),
+            (false, false)
+        );
+    }
+
     #[test]
     fn route_eta_keys_survive_countdown_and_rank_changes() {
         let row = |label: &str, departure_epoch_ms| super::EtaDisplay {

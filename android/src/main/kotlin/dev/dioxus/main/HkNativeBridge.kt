@@ -346,6 +346,11 @@ class HkNativeBridge private constructor(
         // moving indoors. Both stay registered so a provider switched on
         // mid-walk starts streaming without a restart, and network fixes are
         // dropped while GPS is fresh so the arrow doesn't jump backwards.
+        val watchProviders = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        fun anyWatchProviderEnabled(): Boolean = watchProviders.any { provider ->
+            runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+        var unavailableEmitted = false
         val listener = object : LocationListener {
             private var lastGpsFixMs = 0L
 
@@ -357,12 +362,20 @@ class HkNativeBridge private constructor(
                 } else if (lastGpsFixMs != 0L && now - lastGpsFixMs < GPS_PREFERENCE_MS) {
                     return
                 }
+                unavailableEmitted = false
                 emitLocation(location)
             }
 
-            override fun onProviderDisabled(provider: String) = Unit
+            override fun onProviderDisabled(provider: String) {
+                if (!closed && !anyWatchProviderEnabled() && !unavailableEmitted) {
+                    unavailableEmitted = true
+                    emitLocationError("unavailable")
+                }
+            }
 
-            override fun onProviderEnabled(provider: String) = Unit
+            override fun onProviderEnabled(provider: String) {
+                unavailableEmitted = false
+            }
 
             @Deprecated("Deprecated in Java")
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
@@ -371,7 +384,7 @@ class HkNativeBridge private constructor(
         watchListener = listener
         var registered = false
         var denied = false
-        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+        for (provider in watchProviders) {
             try {
                 manager.requestLocationUpdates(
                     provider,
@@ -390,6 +403,9 @@ class HkNativeBridge private constructor(
         if (!registered) {
             stopLocationWatchInternal()
             emitLocationError(if (denied) "permission_denied" else "unavailable")
+        } else if (!anyWatchProviderEnabled()) {
+            unavailableEmitted = true
+            emitLocationError("unavailable")
         }
     }
 
