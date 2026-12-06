@@ -318,7 +318,7 @@ pub async fn service_notices() -> Vec<ServiceNotice> {
         is_show_in_eta: bool,
     }
     let fetch = async {
-        let response = reqwest::Client::new()
+        let response = super::client()
             .get("https://api.hktramways.com/api/v1/notices")
             .header(reqwest::header::ACCEPT, "application/json")
             .timeout(Duration::from_secs(15))

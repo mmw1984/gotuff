@@ -211,7 +211,7 @@ pub(crate) fn client_builder(
     builder
 }
 
-fn client() -> &'static reqwest::Client {
+pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         client_builder(
             std::time::Duration::from_secs(4),

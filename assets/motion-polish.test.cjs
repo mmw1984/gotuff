@@ -232,8 +232,8 @@ test('Search route tools wait behind the surface and the anchor gives feedback o
   assert.match(css, /@keyframes route-tools-enter \{\s*from \{ opacity: 0;/);
 });
 
-test('splash stays up until the persisted onboarding state is known', () => {
-  assert.match(app, /Delay::new\(Duration::from_millis\(750\)\)\.await;[\s\S]*?while onboarded\.peek\(\)\.is_none\(\)[\s\S]*?dismiss_splash/);
+test('splash closes as soon as the first home surface is ready', () => {
+  assert.doesNotMatch(app, /Delay::new\(Duration::from_millis\(750\)\)\.await;[\s\S]*?dismiss_splash/);
   assert.match(app, /if main_css_ready\(\) && onboarded\(\)\.is_some\(\) \{\s*dismiss_splash/);
 });
 

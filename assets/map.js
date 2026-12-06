@@ -717,11 +717,25 @@
     wasHome = home;
     wasDetail = detail;
   };
-  new MutationObserver(() => {
+  const shellObserver = new MutationObserver(() => {
     if (shellObserverFrame === null) {
       shellObserverFrame = requestAnimationFrame(syncShellState);
     }
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+  });
+  const attachShellObserver = () => {
+    const shell = document.querySelector?.(".app-shell");
+    if (shell) {
+      shellObserver.observe(shell, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "data-closing", "data-dismissed", "data-presence-exit"],
+      });
+    } else if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(attachShellObserver);
+    }
+  };
+  attachShellObserver();
 
   function pointFeature(item) {
     return {
