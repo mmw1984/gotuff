@@ -674,8 +674,39 @@
   let wasHome = false;
   let wasDetail = false;
   let shellObserverFrame = null;
+  const shellStateClasses = {
+    "shell-has-route": ":scope > .route-detail",
+    "shell-has-active-route": ":scope > .route-detail:not([data-dismissed])",
+    "shell-has-dismissed-route": ":scope > .route-detail[data-dismissed]",
+    "shell-has-station": ":scope > .sheet-backdrop > .station-sheet",
+    "shell-has-search": ":scope > .search-screen",
+    "shell-has-cover-page": ":scope > :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen)",
+    "shell-has-closing-walk": ":scope > .walk-nav[data-closing]",
+    "shell-has-open-walk": ":scope > .walk-nav:not([data-closing])",
+    "shell-has-fresh-search": ":scope .search-screen.search-fresh",
+    "shell-has-any-closing-search": ":scope .search-screen.search-closing",
+    "shell-has-closing-search": ":scope > .search-screen.search-closing",
+    "shell-has-closing-amenity-spot": ":scope > .amenity-spot[data-closing]",
+    "shell-has-open-amenity-screen": ":scope > .amenity-screen:not([data-closing])",
+    "shell-has-open-amenity-spot": ":scope > .amenity-spot:not([data-closing])",
+  };
+  const syncDirectStateClasses = (shell) => {
+    if (!shell) return;
+    for (const [className, selector] of Object.entries(shellStateClasses)) {
+      shell.classList.toggle(className, !!shell.querySelector(selector));
+    }
+    shell.querySelectorAll(".search-screen").forEach((screen) => {
+      screen.classList.toggle("search-has-letters", !!screen.querySelector(".keypad-letters"));
+      screen.classList.toggle("search-has-keypad-clip", !!screen.querySelector(".search-keypad-clip"));
+    });
+    shell.querySelectorAll(".route-operator-logos").forEach((logos) => {
+      logos.classList.toggle("multi", !!logos.querySelector(".route-operator-logo + .route-operator-logo"));
+    });
+  };
   const syncShellState = () => {
     shellObserverFrame = null;
+    const shell = document.querySelector(".app-shell");
+    syncDirectStateClasses(shell);
     const homeOverlay = document.querySelector(".home-page .home-overlay");
     const home = !!homeOverlay;
     const detail =
@@ -724,18 +755,17 @@
   });
   const attachShellObserver = () => {
     const shell = document.querySelector?.(".app-shell");
-    if (shell) {
-      shellObserver.observe(shell, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["class", "data-closing", "data-dismissed", "data-presence-exit"],
-      });
-    } else if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(attachShellObserver);
-    }
+    if (!shell) return;
+    syncShellState();
+    shellObserver.observe(shell, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "data-closing", "data-dismissed", "data-presence-exit"],
+    });
   };
   attachShellObserver();
+  window.addEventListener?.("load", attachShellObserver, { once: true });
 
   function pointFeature(item) {
     return {

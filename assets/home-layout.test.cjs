@@ -50,7 +50,7 @@ test('search pill geometry uses stationary boxes with synchronized masks', () =>
 test('B search derives bubble height from the keypad rows before the first paint', () => {
   const search = 'html[data-search-anim="b"] .search-screen';
   assert.match(rule(search), /--search-kbd-h: calc\([\s\S]*4 \* max\(var\(--keypad-digit-height\), var\(--keypad-digit-min-height\)\)/);
-  assert.match(rule(`${search}:has(.keypad-letters)`), /--search-kbd-letters: calc\(var\(--keypad-letter-height\) \+ var\(--keypad-letter-gap\)\);/);
+  assert.match(rule(`${search}.search-has-letters`), /--search-kbd-letters: calc\(var\(--keypad-letter-height\) \+ var\(--keypad-letter-gap\)\);/);
   assert.match(rule('.keypad-digits button'), /height: var\(--keypad-digit-height\);/);
   assert.match(rule('.keypad-letters'), /min-height: var\(--keypad-letter-height\);/);
   assert.match(rule(`${search} .search-results`), /padding-bottom: calc\(var\(--search-kbd-h\) \+ var\(--search-bubble-bottom\)\);/);
@@ -76,8 +76,8 @@ test('A closing gradient and inset edge track the shrinking pill bounds', () => 
 test('B carries the visible keypad inside the same clipped bubble in both directions', () => {
   const search = 'html[data-search-anim="b"] .search-screen';
   const morph = `${search}:is(.search-fresh, .search-closing)`;
-  assert.match(rule(`${search}.search-fresh:has(.search-keypad-clip) .search-morph-pill`), /display: none;/);
-  assert.match(rule(`${search}.search-closing:has(.search-keypad-clip) .search-morph-pill`), /z-index: 3;/);
+  assert.match(rule(`${search}.search-fresh.search-has-keypad-clip .search-morph-pill`), /display: none;/);
+  assert.match(rule(`${search}.search-closing.search-has-keypad-clip .search-morph-pill`), /z-index: 3;/);
   assert.match(rule(`${search}.search-closing .search-morph-pill-mask`), /background: transparent;/);
   assert.match(rule(`${morph} .search-keypad-fill`), /background: var\(--search-pill-fill\);/);
   assert.match(rule(`${search}.search-fresh .search-keypad-fill`), /animation: search-b-bubble-open-inset 460ms var\(--search-morph-curve\) both;/);
@@ -98,7 +98,7 @@ test('B carries the visible keypad inside the same clipped bubble in both direct
   // screen — the nearby sheet stays docked, nothing pretends to be it.
   assert.match(css, /@keyframes search-b-shell-out \{[\s\S]*?to \{\s*transform: translateY\(105%\);\s*opacity: 1;/);
   assert.match(
-    rule(`${search.replace('search-screen', 'app-shell:has(.search-screen')}.search-closing) .nearby-sheet`),
+    rule('html[data-search-anim="b"] .app-shell.shell-has-any-closing-search .nearby-sheet'),
     /animation: none !important;/,
   );
   // The pill caption is fully in by 30% — overlapping the keys' fade
@@ -171,7 +171,7 @@ test('regular width navigation uses wrapped compact chips and denser nearby rows
 test('desktop search stays interactive as master-detail navigation', () => {
   const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
   const desktop = css.slice(css.indexOf('@media (min-width: 1180px) and (min-height: 640px)'));
-  assert.match(desktop, /\.app-shell:has\(> \.route-detail\) > \.search-screen\.search-under \{\s*z-index: 5;\s*visibility: visible;\s*pointer-events: auto;/);
+  assert.match(desktop, /\.app-shell\.shell-has-route > \.search-screen\.search-under \{\s*z-index: 5;\s*visibility: visible;\s*pointer-events: auto;/);
   assert.match(app, /if matches!\(screen\(\), Screen::Route\(_\)\) \{\s*replace_navigation\(screen, navigation_stack, target\);/);
   assert.match(app, /let same_route = matches!\(screen\(\), Screen::Route\(current\) if current == route\);/);
 });

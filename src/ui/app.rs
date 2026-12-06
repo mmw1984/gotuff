@@ -977,6 +977,71 @@ static APP_CSS: LazyLock<String> = LazyLock::new(|| {
 });
 
 #[component]
+fn PickDestinationScreen(
+    label: String,
+    center: Option<(f64, f64)>,
+    lang: Lang,
+    on_close: EventHandler<()>,
+    on_plan: EventHandler<(f64, f64, Option<String>)>,
+) -> Element {
+    let ready = center.is_some();
+    rsx! {
+        section {
+            class: if ready { "destination-picker" } else { "destination-picker moving" },
+            header { class: "journey-header",
+                button {
+                    class: "map-tool journey-back",
+                    aria_label: "{text(lang, Text::Back)}",
+                    onclick: move |_| on_close.call(()),
+                    BackIcon {}
+                }
+                div { class: "journey-od pick-title", "{text(lang, Text::PickDestination)}" }
+            }
+            div { class: "pick-reticle", aria_hidden: true,
+                svg { view_box: "0 0 24 32",
+                    path {
+                        d: "M12 31C9 25 1 18 1 12a11 11 0 1 1 22 0c0 6-8 13-11 19z",
+                        fill: "#16834c",
+                        stroke: "white",
+                        stroke_width: "1.5",
+                    }
+                    circle { cx: "12", cy: "12", r: "3.6", fill: "white" }
+                }
+            }
+            div { class: "pick-bar",
+                div { class: "pick-bar-text",
+                    span { class: "pick-bar-label", "{text(lang, Text::Nearby)}" }
+                    strong {
+                        if !ready {
+                            "{text(lang, Text::AimMapCentre)}"
+                        } else if label.is_empty() {
+                            "{text(lang, Text::MapPickedLocation)}"
+                        } else {
+                            "{label}"
+                        }
+                    }
+                    span { class: "pick-bar-hint", "{text(lang, Text::MoveMapToPin)}" }
+                }
+                button {
+                    class: "pick-bar-go",
+                    "data-morph-src": "journey",
+                    "data-morph-key": "pick-go",
+                    disabled: !ready,
+                    onclick: move |_| {
+                        if let Some((lat, lon)) = center {
+                            haptic(Haptic::Medium);
+                            let dest_label = (!label.is_empty()).then(|| label.clone());
+                            on_plan.call((lat, lon, dest_label));
+                        }
+                    },
+                    "{text(lang, Text::PlanRoute)}"
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn AppStyle() -> Element {
     let css = APP_CSS.as_str();
     rsx! {
@@ -3057,84 +3122,36 @@ if (window.__hkMeasurePill !== measurePill) {
                     }
                 },
 
-                Screen::PickDestination => {
-                    let label = pick_area();
-                    let ready = map_center().is_some();
-                    rsx! {
-                        section {
-                            class: if ready { "destination-picker" } else { "destination-picker moving" },
-                            header { class: "journey-header",
-                                button {
-                                    class: "map-tool journey-back",
-                                    aria_label: "{text(language(), Text::Back)}",
-                                    onclick: move |_| {
-                                        close_navigation_back(
-                                            screen,
-                                            navigation_stack,
-                                            stop_history,
-                                            selected_stop,
-                                        );
+                Screen::PickDestination => rsx! {
+                    PickDestinationScreen {
+                        label: pick_area(),
+                        center: map_center(),
+                        lang: language(),
+                        on_close: move |_| {
+                            close_navigation_back(
+                                screen,
+                                navigation_stack,
+                                stop_history,
+                                selected_stop,
+                            );
+                        },
+                        on_plan: move |(lat, lon, dest_label)| {
+                            let (origin_lat, origin_lon) = device_location();
+                            replace_navigation(
+                                screen,
+                                navigation_stack,
+                                Screen::Journey {
+                                    origin: api::journey::Coordinates {
+                                        lat: origin_lat,
+                                        lon: origin_lon,
                                     },
-                                    BackIcon {}
-                                }
-                                div { class: "journey-od pick-title", "{text(language(), Text::PickDestination)}" }
-                            }
-                            div { class: "pick-reticle", aria_hidden: true,
-                                svg { view_box: "0 0 24 32",
-                                    path {
-                                        d: "M12 31C9 25 1 18 1 12a11 11 0 1 1 22 0c0 6-8 13-11 19z",
-                                        fill: "#16834c",
-                                        stroke: "white",
-                                        stroke_width: "1.5",
-                                    }
-                                    circle { cx: "12", cy: "12", r: "3.6", fill: "white" }
-                                }
-                            }
-                            div { class: "pick-bar",
-                                div { class: "pick-bar-text",
-                                    span { class: "pick-bar-label", "{text(language(), Text::Nearby)}" }
-                                    strong {
-                                        if !ready {
-                                            "{text(language(), Text::AimMapCentre)}"
-                                        } else if label.is_empty() {
-                                            "{text(language(), Text::MapPickedLocation)}"
-                                        } else {
-                                            "{label}"
-                                        }
-                                    }
-                                    span { class: "pick-bar-hint", "{text(language(), Text::MoveMapToPin)}" }
-                                }
-                                button {
-                                    class: "pick-bar-go",
-                                    "data-morph-src": "journey",
-                                    "data-morph-key": "pick-go",
-                                    disabled: !ready,
-                                    onclick: move |_| {
-                                        let Some((lat, lon)) = map_center() else {
-                                            return;
-                                        };
-                                        let (origin_lat, origin_lon) = device_location();
-                                        let dest_label = (!label.is_empty()).then(|| label.clone());
-                                        haptic(Haptic::Medium);
-                                        replace_navigation(
-                                            screen,
-                                            navigation_stack,
-                                            Screen::Journey {
-                                                origin: api::journey::Coordinates {
-                                                    lat: origin_lat,
-                                                    lon: origin_lon,
-                                                },
-                                                destination: api::journey::Coordinates { lat, lon },
-                                                dest_label,
-                                            },
-                                        );
-                                    },
-                                    "{text(language(), Text::PlanRoute)}"
-                                }
-                            }
-                        }
+                                    destination: api::journey::Coordinates { lat, lon },
+                                    dest_label,
+                                },
+                            );
+                        },
                     }
-                }
+                },
 
                 // Journey screens render in the stable `if`s below the
                 // match so the parent stays mounted (hidden) under the
@@ -5807,6 +5824,59 @@ fn direction_page_index(route: &RouteSelection) -> usize {
 }
 
 #[component]
+fn RouteTimelineStop(
+    stop: RouteStop,
+    lang: Lang,
+    is_tram: bool,
+    selected: bool,
+    passed: bool,
+    line_a: f64,
+    line_b: f64,
+    selected_clock: String,
+    offset_clock: Option<String>,
+    interchange_rows: Vec<kmb::InterchangeEta>,
+    selected_stop: Signal<Option<String>>,
+    stop_history: Signal<Vec<String>>,
+) -> Element {
+    let stop_id = stop.id.clone();
+    rsx! {
+        button {
+            class: if selected { "timeline-stop selected" } else if passed { "timeline-stop passed" } else { "timeline-stop" },
+            style: "--line-a: color-mix(in srgb, var(--route-color) {line_a}%, white); --line-b: color-mix(in srgb, var(--route-color) {line_b}%, white);",
+            onclick: move |_| {
+                if selected_stop().as_deref() != Some(stop_id.as_str()) {
+                    haptic(Haptic::Light);
+                }
+                select_route_stop(
+                    selected_stop,
+                    stop_history,
+                    stop_id.clone(),
+                );
+            },
+            span { class: "timeline-marker" }
+            span { class: "timeline-name",
+                if is_tram {
+                    span { class: "timeline-stop-code", "{stop.id}" }
+                }
+                "{stop.name(lang)}"
+                if selected && !interchange_rows.is_empty() {
+                    span { class: "timeline-interchanges",
+                        for item in interchange_rows.iter().take(8) {
+                            span { class: "interchange-chip", key: "{item.route}", "{item.route}" }
+                        }
+                    }
+                }
+            }
+            if selected && !selected_clock.is_empty() {
+                span { class: "timeline-sequence", "{selected_clock}" }
+            } else if let Some(clock) = offset_clock {
+                span { class: "timeline-offset", "{clock}" }
+            }
+        }
+    }
+}
+
+#[component]
 fn RouteDetail(
     route: RouteSelection,
     returns_to_search: bool,
@@ -5814,7 +5884,7 @@ fn RouteDetail(
     bus_routes: Arc<[BusRoute]>,
     lang: Lang,
     favourites: Signal<Vec<Favourite>>,
-    selected_stop: Signal<Option<String>>,
+    mut selected_stop: Signal<Option<String>>,
     stop_history: Signal<Vec<String>>,
     initial_stop: Option<String>,
     location: Option<(f64, f64)>,
@@ -6707,7 +6777,6 @@ fn RouteDetail(
         .unwrap_or_default();
     let render_stop = {
         let selected_id = selected_id.clone();
-        let interchange_rows = interchange_rows.clone();
         let selected_clock = selected_clock.clone();
         move |index: usize, stop: &RouteStop| -> Element {
             let stop_id = stop.id.clone();
@@ -6730,41 +6799,26 @@ fn RouteDetail(
                 Some(current) if index > current => (100.0, 100.0),
                 _ => (44.0, 44.0),
             };
-            let offset = offsets.get(index).copied().flatten();
+            let offset_clock = offsets
+                .get(index)
+                .copied()
+                .flatten()
+                .and_then(|offset| base_minutes.map(|base| clock_from_minutes(base + offset)));
             rsx! {
-                button {
+                RouteTimelineStop {
                     key: "{stop.sequence}-{stop.id}",
-                    class: if selected { "timeline-stop selected" } else if passed { "timeline-stop passed" } else { "timeline-stop" },
-                    style: "--line-a: color-mix(in srgb, var(--route-color) {line_a}%, white); --line-b: color-mix(in srgb, var(--route-color) {line_b}%, white);",
-                    onclick: move |_| {
-                        if selected_stop().as_deref() != Some(stop_id.as_str()) {
-                            haptic(Haptic::Light);
-                        }
-                        select_route_stop(
-                            selected_stop,
-                            stop_history,
-                            stop_id.clone(),
-                        );
-                    },
-                    span { class: "timeline-marker" }
-                    span { class: "timeline-name",
-                        if is_tram {
-                            span { class: "timeline-stop-code", "{stop.id}" }
-                        }
-                        "{stop.name(lang)}"
-                        if selected && !interchange_rows.is_empty() {
-                            span { class: "timeline-interchanges",
-                                for item in interchange_rows.iter().take(8) {
-                                    span { class: "interchange-chip", key: "{item.route}", "{item.route}" }
-                                }
-                            }
-                        }
-                    }
-                    if selected && !selected_clock.is_empty() {
-                        span { class: "timeline-sequence", "{selected_clock}" }
-                    } else if let Some(minutes) = base_minutes.zip(offset).map(|(base, off)| base + off) {
-                        span { class: "timeline-offset", "{clock_from_minutes(minutes)}" }
-                    }
+                    stop: stop.clone(),
+                    lang,
+                    is_tram,
+                    selected,
+                    passed,
+                    line_a,
+                    line_b,
+                    selected_clock: if selected { selected_clock.clone() } else { String::new() },
+                    offset_clock,
+                    interchange_rows: if selected { interchange_rows.clone() } else { Vec::new() },
+                    selected_stop,
+                    stop_history,
                 }
             }
         }

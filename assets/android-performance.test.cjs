@@ -35,7 +35,7 @@ test('joint bus detail surfaces keep the diagonal Citybus blue and KMB red split
 
 test('home keep-alive backing cannot time out before the route exit flips', () => {
   assert.doesNotMatch(app, /Delay::new\(Duration::from_millis\(650\)\)[\s\S]{0,120}MORPH_HOME_UNDER/);
-  assert.match(css, /\.app-shell:has\(> :is\(\.route-detail:not\(\[data-return-home\]\), \.destination-picker, \.journey-screen\)\)\s*> \.home-overlay\.morph-under:not\(\.home-returning\) \{\s*visibility: hidden;\s*opacity: 0;/);
+  assert.match(css, /\.app-shell\.shell-has-cover-page\s*> \.home-overlay\.morph-under:not\(\.home-returning\) \{\s*visibility: hidden;\s*opacity: 0;/);
   assert.doesNotMatch(css, /\.app-shell:has\(> \.search-screen\.search-fresh\) > \.home-overlay/);
   assert.match(css, /search-under-route-fade 380ms/);
   assert.match(css, /data-route-geometry-state="loading"[\s\S]*route-map-loading-spin/);
@@ -236,6 +236,18 @@ test('startup and idle loops avoid repeated expensive work', () => {
   const nearbyLoop = app.split('nearby_refresh_task.set(Some(spawn(async move {')[1].split('})));')[0];
   assert.equal((nearbyLoop.match(/nearby_rows\.set\(api::nearby::with_live_departures\(&bundled, &batches\)\)/g) || []).length, 1);
   assert.match(cargoToml, /opt-level = 3/);
+});
+
+test('animation paint work uses direct state classes and row containment', () => {
+  assert.doesNotMatch(css, /:has\(/);
+  assert.match(map, /shellStateClasses/);
+  assert.match(map, /shell\.classList\.toggle\(className, !!shell\.querySelector\(selector\)\)/);
+  assert.match(map, /screen\.classList\.toggle\("search-has-letters"/);
+  assert.match(css, /body\.morph-closing[\s\S]*?backdrop-filter: none;/);
+  assert.match(css, /\.nearby-row \{\s*position: relative;\s*content-visibility: auto;\s*contain-intrinsic-size: auto 136px;/);
+  assert.match(css, /\.route-result \{\s*content-visibility: auto;\s*contain-intrinsic-size: auto 90px;/);
+  assert.match(app, /fn RouteTimelineStop\(/);
+  assert.match(app, /fn PickDestinationScreen\(/);
 });
 
 test('web runtime avoids invalid font and map paint resources', () => {

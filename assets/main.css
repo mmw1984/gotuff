@@ -136,11 +136,11 @@ button:disabled {
   left: calc(max(env(safe-area-inset-left, 0px), var(--sal, 0px)) + 8px);
 }
 
-.app-shell:has(> .route-detail) .maplibregl-ctrl-top-left {
+.app-shell.shell-has-route .maplibregl-ctrl-top-left {
   right: calc(max(env(safe-area-inset-right, 0px), var(--sar, 0px)) + 74px);
 }
 
-html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after {
+html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
   position: absolute;
   z-index: 2;
   top: 20dvh;
@@ -164,16 +164,16 @@ html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after {
+  html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
     animation: none;
   }
 }
 
-.app-shell:has(> .sheet-backdrop > .station-sheet) .map-root {
+.app-shell.shell-has-station .map-root {
   z-index: auto;
 }
 
-.app-shell:has(> .sheet-backdrop > .station-sheet) .maplibregl-ctrl-top-left {
+.app-shell.shell-has-station .maplibregl-ctrl-top-left {
   z-index: 6;
 }
 
@@ -667,6 +667,8 @@ html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after
 
 .nearby-row {
   position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
   display: flex;
   min-width: 0;
   min-height: 136px;
@@ -1015,7 +1017,7 @@ html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after
   color: #fff;
 }
 
-.app-shell:has(> .search-screen) .search-pill {
+.app-shell.shell-has-search .search-pill {
   opacity: 0;
   pointer-events: none;
   transition: none;
@@ -1084,7 +1086,7 @@ html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after
 
 /* The transparent map region must not show the scrolled Home backing.
    Keep its DOM and scroll position for Back without painting it on entry. */
-.app-shell:has(> :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen))
+.app-shell.shell-has-cover-page
   > .home-overlay.morph-under:not(.home-returning) {
   visibility: hidden;
   opacity: 0;
@@ -1112,8 +1114,8 @@ html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after
    pages stay hidden. handle_navigation_back arms the matching class.
    When closing WalkNavigation over JourneyDetail, reveal only the detail
    layer so the deeper Journey results list stays hidden. */
-body.nav-exiting-journey .app-shell:has(> .walk-nav[data-closing]) > :is(.detail-screen, .detail-header).nav-under,
-body.nav-exiting-journey .app-shell:not(:has(> .walk-nav[data-closing])) > .nav-under {
+body.nav-exiting-journey .app-shell.shell-has-closing-walk > :is(.detail-screen, .detail-header).nav-under,
+body.nav-exiting-journey .app-shell:not(.shell-has-closing-walk) > .nav-under {
   visibility: visible !important;
 }
 
@@ -1357,7 +1359,7 @@ html[data-search-anim="b"] .search-screen {
   clip-path: none;
 }
 
-html[data-search-anim="b"] .search-screen:has(.keypad-letters) {
+html[data-search-anim="b"] .search-screen.search-has-letters {
   --search-kbd-letters: calc(var(--keypad-letter-height) + var(--keypad-letter-gap));
 }
 
@@ -1478,13 +1480,13 @@ html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-labe
   animation: search-b-label-close 300ms ease-out both;
 }
 
-html[data-search-anim="b"] .search-screen.search-fresh:has(.search-keypad-clip) .search-morph-pill {
+html[data-search-anim="b"] .search-screen.search-fresh.search-has-keypad-clip .search-morph-pill {
   display: none;
 }
 
 /* On close the bubble becomes the pill: its label rides along above the
    shrinking fill so the capsule shows the search caption all the way down. */
-html[data-search-anim="b"] .search-screen.search-closing:has(.search-keypad-clip) .search-morph-pill {
+html[data-search-anim="b"] .search-screen.search-closing.search-has-keypad-clip .search-morph-pill {
   z-index: 3;
 }
 
@@ -1495,11 +1497,11 @@ html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-mask
 /* The home card stays put under the search page on open; on close it is
    the nearby sheet itself that drops back to its dock — the search
    surface never slides in its place. */
-html[data-search-anim="b"] .app-shell:has(.search-screen.search-fresh) .nearby-sheet {
+html[data-search-anim="b"] .app-shell.shell-has-fresh-search .nearby-sheet {
   animation: none !important;
 }
 
-html[data-search-anim="b"] .app-shell:has(.search-screen.search-closing) .nearby-sheet {
+html[data-search-anim="b"] .app-shell.shell-has-any-closing-search .nearby-sheet {
   /* The real card stays docked — the search surface slides down off the
      screen and uncovers it; nothing is raised-and-dropped or pretended. */
   animation: none !important;
@@ -1989,6 +1991,8 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .route-result {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 90px;
   display: flex;
   align-items: center;
   width: 100%;
@@ -2250,7 +2254,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing)
     :is(.search-morph-pill-mask, .search-morph-pill-anchor, .search-morph-pill-label, .search-keypad-clip, .search-surface),
   html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .route-keypad,
-  html[data-search-anim="b"] .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet {
+  html[data-search-anim="b"] .app-shell:is(.shell-has-fresh-search, .shell-has-any-closing-search) .nearby-sheet {
     animation: none !important;
   }
 
@@ -2289,7 +2293,7 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
     opacity: 0;
   }
 
-  .app-shell:has(> .search-screen.search-closing) .search-pill {
+  .app-shell.shell-has-closing-search .search-pill {
     opacity: 1;
     pointer-events: auto;
   }
@@ -2493,8 +2497,8 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   animation: route-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
-html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .map-tool.close,
-html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .route-map-tools {
+html[data-morph-origin-key^="search-"] .app-shell.shell-has-active-route > .map-tool.close,
+html[data-morph-origin-key^="search-"] .app-shell.shell-has-active-route > .route-map-tools {
   animation: route-tools-enter 260ms cubic-bezier(0.215, 0.61, 0.355, 1) 120ms both;
 }
 
@@ -2504,8 +2508,8 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .map-tool.close,
-  html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-dismissed])) > .route-map-tools {
+  html[data-morph-origin-key^="search-"] .app-shell.shell-has-active-route > .map-tool.close,
+  html[data-morph-origin-key^="search-"] .app-shell.shell-has-active-route > .route-map-tools {
     animation: none;
   }
 }
@@ -2623,7 +2627,7 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-
   object-fit: contain;
 }
 
-.route-operator-logos:has(.route-operator-logo + .route-operator-logo) .route-operator-logo {
+.route-operator-logos.multi .route-operator-logo {
   height: 13px;
 }
 
@@ -2849,8 +2853,8 @@ html[data-morph-origin-key^="search-"] .app-shell:has(> .route-detail:not([data-
    so the sheet's dismiss transform cannot carry them. Fade them out with a
    short downward settle instead of leaving frozen chrome on the map until
    the navigation flip removes it. */
-.app-shell:has(.route-detail[data-dismissed]) > .map-tool.close,
-.app-shell:has(.route-detail[data-dismissed]) > .route-map-tools {
+.app-shell.shell-has-dismissed-route > .map-tool.close,
+.app-shell.shell-has-dismissed-route > .route-map-tools {
   animation: none;
   opacity: 0;
   transform: translateY(18px) scale(0.96);
@@ -3073,8 +3077,8 @@ body.nav-return .amenity-spot-label {
 /* While the spot page slides away, the finder underneath must already be
  * visible — scoped to .amenity-spot[data-closing] so closing WalkNavigation
  * over a spot reveals .amenity-spot.nav-under instead of the finder list. */
-body.nav-exiting .app-shell:has(> .amenity-spot[data-closing]) > .amenity-screen.under-spot,
-body.nav-exiting .app-shell:has(> .walk-nav[data-closing]) > .amenity-spot.nav-under {
+body.nav-exiting .app-shell.shell-has-closing-amenity-spot > .amenity-screen.under-spot,
+body.nav-exiting .app-shell.shell-has-closing-walk > .amenity-spot.nav-under {
   visibility: visible !important;
   opacity: 1;
   animation: none;
@@ -5135,6 +5139,15 @@ html[data-perf="critical"] .settings-selection-pill {
   transform: scale(0.96);
 }
 
+/* Backdrop blur multiplies every animated frame by the content behind the
+   glass. During page pushes/exits the translucent chrome keeps its opaque
+   tint but skips the blur pass; the static state keeps the original look. */
+:is(html[data-morph-active], body.morph-closing, body.nav-exiting, body.nav-exiting-search, body.nav-exiting-journey)
+  :is(.route-map-label, .live-source-menu, .pick-bar, .journey-od, .amenity-photo-close) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 /* Journey planner results */
 /* The screen is the scroll container, exactly like `.route-detail`: the
    sheet sits `compact` below the fold and ordinary scrolling raises it over
@@ -5336,6 +5349,8 @@ html[data-perf="critical"] .settings-selection-pill {
 /* Options are flat rows separated by hairlines, matching .nearby-row. */
 .journey-card {
   position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 118px;
   animation: eta-enter 240ms ease-out backwards;
   display: flex;
   flex-direction: column;
@@ -5836,7 +5851,7 @@ html[data-perf="critical"] .settings-selection-pill {
   animation: walk-nav-in var(--walk-nav-handoff) ease-out;
 }
 
-.app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header, .amenity-spot).nav-under {
+.app-shell.shell-has-open-walk > :is(.detail-screen, .detail-header, .amenity-spot).nav-under {
   visibility: visible !important;
   animation: walk-detail-out var(--walk-nav-handoff) ease-out both;
   animation-duration: var(--walk-nav-handoff) !important;
@@ -6407,7 +6422,7 @@ body.morph-closing .journey-header:not(.nav-under) {
     animation: none;
   }
 
-  .app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header, .amenity-spot).nav-under {
+  .app-shell.shell-has-open-walk > :is(.detail-screen, .detail-header, .amenity-spot).nav-under {
     visibility: hidden !important;
     animation: none;
   }
@@ -6485,7 +6500,7 @@ html[data-perf="balanced"] .live-bus-pulse {
 :is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-pill-label,
 :is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) .search-morph-clip,
 :is(html[data-perf="low"], html[data-perf="critical"]) .search-screen:is(.search-fresh, .search-closing) :is(.search-keypad-clip, .search-keypad-fill, .search-surface),
-:is(html[data-perf="low"], html[data-perf="critical"]) .app-shell:has(.search-screen:is(.search-fresh, .search-closing)) .nearby-sheet {
+:is(html[data-perf="low"], html[data-perf="critical"]) .app-shell:is(.shell-has-fresh-search, .shell-has-any-closing-search) .nearby-sheet {
   animation: none !important;
 }
 
@@ -6518,7 +6533,7 @@ html[data-perf="critical"] .search-screen.search-closing {
   animation: search-close-no-motion 1ms !important;
 }
 
-:is(html[data-perf="low"], html[data-perf="critical"]) .app-shell:has(> .search-screen.search-closing) .search-pill {
+:is(html[data-perf="low"], html[data-perf="critical"]) .app-shell.shell-has-closing-search .search-pill {
   opacity: 1;
   pointer-events: auto;
 }
@@ -6595,12 +6610,12 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
    with amenity pins, a card-style sheet slides over it, and a floating
    search pill + round back button sit at the top. Home's own chrome is
    hidden while either screen is up. */
-.app-shell:has(> .amenity-screen:not([data-closing])) .home-overlay,
-.app-shell:has(> .amenity-screen:not([data-closing])) .home-actions,
-.app-shell:has(> .amenity-screen:not([data-closing])) .home-bottom-glass,
-.app-shell:has(> .amenity-spot:not([data-closing])) .home-overlay,
-.app-shell:has(> .amenity-spot:not([data-closing])) .home-actions,
-.app-shell:has(> .amenity-spot:not([data-closing])) .home-bottom-glass {
+.app-shell.shell-has-open-amenity-screen .home-overlay,
+.app-shell.shell-has-open-amenity-screen .home-actions,
+.app-shell.shell-has-open-amenity-screen .home-bottom-glass,
+.app-shell.shell-has-open-amenity-spot .home-overlay,
+.app-shell.shell-has-open-amenity-spot .home-actions,
+.app-shell.shell-has-open-amenity-spot .home-bottom-glass {
   display: none;
 }
 
@@ -8135,7 +8150,7 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   /* Desktop master-detail: a route opened from Search keeps the result
      column alive and clickable at the leading edge instead of hiding it
      until Back. The detail column owns the trailing edge. */
-  .app-shell:has(> .route-detail) > .search-screen.search-under {
+  .app-shell.shell-has-route > .search-screen.search-under {
     z-index: 5;
     visibility: visible;
     pointer-events: auto;
