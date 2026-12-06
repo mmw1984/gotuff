@@ -342,27 +342,25 @@ class HkNativeBridge private constructor(
             emitLocationError("unavailable")
             return
         }
-        // GPS first for real bearing/speed; the network provider keeps the
-        // arrow moving indoors, where GPS never gets a lock.
-        val provider = when {
-            runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }
-                .getOrDefault(false) -> LocationManager.GPS_PROVIDER
-            runCatching { manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }
-                .getOrDefault(false) -> LocationManager.NETWORK_PROVIDER
-            else -> {
-                emitLocationError("unavailable")
-                return
-            }
-        }
+        // GPS gives real bearing/speed; the network provider keeps the arrow
+        // moving indoors. Both stay registered so a provider switched on
+        // mid-walk starts streaming without a restart, and network fixes are
+        // dropped while GPS is fresh so the arrow doesn't jump backwards.
         val listener = object : LocationListener {
+            private var lastGpsFixMs = 0L
+
             override fun onLocationChanged(location: Location) {
-                if (!closed) emitLocation(location)
+                if (closed) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (location.provider == LocationManager.GPS_PROVIDER) {
+                    lastGpsFixMs = now
+                } else if (lastGpsFixMs != 0L && now - lastGpsFixMs < GPS_PREFERENCE_MS) {
+                    return
+                }
+                emitLocation(location)
             }
 
-            override fun onProviderDisabled(provider: String) {
-                // GPS switched off mid-walk — re-register on whatever is left.
-                if (provider == LocationManager.GPS_PROVIDER) startLocationWatchInternal()
-            }
+            override fun onProviderDisabled(provider: String) = Unit
 
             override fun onProviderEnabled(provider: String) = Unit
 
@@ -371,20 +369,27 @@ class HkNativeBridge private constructor(
         }
         watchManager = manager
         watchListener = listener
-        try {
-            manager.requestLocationUpdates(
-                provider,
-                WATCH_INTERVAL_MS,
-                0f,
-                listener,
-                Looper.getMainLooper()
-            )
-        } catch (_: SecurityException) {
+        var registered = false
+        var denied = false
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+            try {
+                manager.requestLocationUpdates(
+                    provider,
+                    WATCH_INTERVAL_MS,
+                    0f,
+                    listener,
+                    Looper.getMainLooper()
+                )
+                registered = true
+            } catch (_: SecurityException) {
+                denied = true
+            } catch (_: IllegalArgumentException) {
+                // Provider doesn't exist on this device.
+            }
+        }
+        if (!registered) {
             stopLocationWatchInternal()
-            emitLocationError("permission_denied")
-        } catch (_: IllegalArgumentException) {
-            stopLocationWatchInternal()
-            emitLocationError("unavailable")
+            emitLocationError(if (denied) "permission_denied" else "unavailable")
         }
     }
 
@@ -709,6 +714,7 @@ class HkNativeBridge private constructor(
         // One fix per second is enough to keep a walking arrow smooth without
         // burning battery the way a 200ms GPS request would.
         private const val WATCH_INTERVAL_MS = 1000L
+        private const val GPS_PREFERENCE_MS = 5000L
 
         fun attach(activity: AppCompatActivity, webView: WebView): HkNativeBridge {
             // Release builds must not pay for (or expose) the WebView inspector.
