@@ -4344,8 +4344,6 @@ body.nav-exiting .app-shell.shell-has-closing-walk > .amenity-spot.nav-under {
 }
 
 .favourite-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
   display: flex;
   width: 100%;
   align-items: center;
