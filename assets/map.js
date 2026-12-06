@@ -203,8 +203,7 @@
   function liveFrameInterval() {
     const tier = perfTier();
     if (tier >= 2) return 66;
-    if (tier === 1) return 33;
-    return 0;
+    return 33;
   }
 
   function resetCameraPadding() {
@@ -2768,7 +2767,7 @@
         window.__map = map;
         const applyMapPixelRatio = () => {
           const tier = perfTier();
-          const target = Math.min(window.devicePixelRatio || 1, tier >= 3 ? 1 : tier >= 2 ? 1.5 : window.devicePixelRatio);
+          const target = Math.min(window.devicePixelRatio || 1, tier >= 3 ? 1 : tier >= 2 ? 1.5 : 2);
           if (Math.abs((map.getPixelRatio?.() ?? window.devicePixelRatio) - target) > 0.01) map.setPixelRatio?.(target);
         };
         applyMapPixelRatio();
