@@ -163,8 +163,8 @@
     const total = distances[distances.length - 1] || 0;
     const along = Math.min(total, Math.max(0, Number(target) || 0));
     let end = distances.findIndex((value) => value >= along);
-    if (end <= 0) return coordinates[0].slice();
     if (end < 0) return coordinates[coordinates.length - 1].slice();
+    if (end === 0) return coordinates[0].slice();
     const start = end - 1;
     const span = distances[end] - distances[start];
     if (span <= 0) return coordinates[end].slice();
