@@ -1109,8 +1109,11 @@ html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after
 
 /* Progressive reveal: while the leaving page plays its exit, only the
    page directly underneath is revealed behind it — deeper keep-alive
-   pages stay hidden. handle_navigation_back arms the matching class. */
-body.nav-exiting-journey .nav-under {
+   pages stay hidden. handle_navigation_back arms the matching class.
+   When closing WalkNavigation over JourneyDetail, reveal only the detail
+   layer so the deeper Journey results list stays hidden. */
+body.nav-exiting-journey .app-shell:has(> .walk-nav[data-closing]) > :is(.detail-screen, .detail-header).nav-under,
+body.nav-exiting-journey .app-shell:not(:has(> .walk-nav[data-closing])) > .nav-under {
   visibility: visible !important;
 }
 
@@ -6447,6 +6450,7 @@ body.morph-closing .journey-header:not(.nav-under) {
   .sheet-backdrop[data-closing] > *,
   .amenity-screen[data-closing],
   .amenity-screen[data-closing] .amenity-sheet,
+  .amenity-spot[data-closing],
   html[data-morph-active="amenity"] body:not(.nav-exiting) .amenity-screen.under-spot {
     animation: none;
   }

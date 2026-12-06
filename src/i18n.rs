@@ -242,6 +242,8 @@ translations! {
     Replan => "重新規劃", "Replan";
     NoLocationPermission => "未獲定位權限", "Location permission needed";
     GrantLocationHint => "開放定位後箭咀才會跟住你行", "Grant location access and the arrow follows you";
+    LocationUnavailable => "系統定位未開啟", "Location is turned off";
+    EnableLocationHint => "開啟定位後箭咀才會跟住你行", "Turn on location and the arrow follows you";
     GpsWeak => "GPS 訊號較弱", "Weak GPS signal";
     BackToRoute => "回到路線", "Back to route";
     EndNavigation => "結束導航", "End navigation";

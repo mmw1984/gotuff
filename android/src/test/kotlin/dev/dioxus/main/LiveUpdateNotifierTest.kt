@@ -40,4 +40,17 @@ class LiveUpdateNotifierTest {
         assertEquals(10_000L, LiveUpdateNotifier.nextRefreshDelayMs(10_000L))
         assertEquals(1L, LiveUpdateNotifier.nextRefreshDelayMs(0L))
     }
+
+    @Test fun routePinJsonRoundTripsForProcessDeathRecovery() {
+        val now = 1_700_000_000_000L
+        val original = RoutePin(
+            route = "A21",
+            destination = "紅磡站",
+            stop = "金馬倫道, 彌敦道",
+            departureEpochMs = now + 180_000L,
+            windowMs = 900_000L,
+        )
+        val parsed = RoutePin.parse(original.toJson(), now = now)
+        assertEquals(original, parsed)
+    }
 }

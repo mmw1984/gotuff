@@ -10,6 +10,14 @@ data class RoutePin(
     val departureEpochMs: Long,
     val windowMs: Long
 ) {
+    fun toJson(): String = JSONObject()
+        .put("route", route)
+        .put("destination", destination)
+        .put("stop", stop)
+        .put("departureEpochMs", departureEpochMs)
+        .put("windowMs", windowMs)
+        .toString()
+
     companion object {
         fun parse(json: String, now: Long = System.currentTimeMillis()): RoutePin {
             require(json.length <= 8192) { "payload too large" }

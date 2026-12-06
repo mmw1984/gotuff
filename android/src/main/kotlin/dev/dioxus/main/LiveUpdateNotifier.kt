@@ -18,12 +18,16 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
     val unpinEvents = UnpinEvents()
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
-    private var pinned: RoutePin? = null
+    @Volatile private var pinned: RoutePin? = null
     private val refresh = object : Runnable {
         override fun run() {
             main.removeCallbacks(this)
-            val route = pinned ?: return
+            val route = pinned ?: restorePinned() ?: run {
+                clear(notifyWebView = false)
+                return
+            }
             val remaining = route.departureEpochMs - System.currentTimeMillis()
             if (remaining <= 0) {
                 clear()
@@ -51,6 +55,7 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
             ))
         }
         pinned = route
+        runCatching { prefs.edit().putString(KEY_PIN, route.toJson()).apply() }
         refresh.run()
     }
 
@@ -58,12 +63,33 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
         refresh.run()
     }
 
+    fun hasActivePin(now: Long = System.currentTimeMillis()): Boolean {
+        val route = pinned ?: restorePinned() ?: return false
+        if (route.departureEpochMs <= now) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                clear(notifyWebView = false)
+            } else {
+                main.post { clear(notifyWebView = false) }
+            }
+            return false
+        }
+        return true
+    }
+
     fun clear(notifyWebView: Boolean = true) {
         pinned = null
+        runCatching { prefs.edit().remove(KEY_PIN).apply() }
         main.removeCallbacks(refresh)
         runCatching { alarmManager?.cancel(refreshAlarmIntent()) }
         manager.cancel(ID)
         if (notifyWebView) unpinEvents.dispatch()
+    }
+
+    private fun restorePinned(): RoutePin? {
+        val raw = runCatching { prefs.getString(KEY_PIN, null) }.getOrNull() ?: return null
+        val restored = runCatching { RoutePin.parse(raw) }.getOrNull()
+        pinned = restored
+        return restored
     }
 
     private fun refreshAlarmIntent(): PendingIntent = PendingIntent.getBroadcast(
@@ -132,6 +158,8 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
 
     companion object {
         private const val CHANNEL = "hk_departure"
+        private const val PREFS_NAME = "hk_live_update_pin"
+        private const val KEY_PIN = "pinned_route"
         private const val ID = 1701
         private const val REFRESH_REQUEST_CODE = 1
         private const val REFRESH_INTERVAL_MS = 20_000L

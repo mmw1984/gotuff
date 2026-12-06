@@ -170,6 +170,7 @@ struct NavTelemetry {
     fresh: bool,
     updated_at: Option<Instant>,
     denied: bool,
+    unavailable: bool,
 }
 
 impl NavTelemetry {
@@ -185,6 +186,7 @@ impl NavTelemetry {
             fresh: false,
             updated_at: None,
             denied: false,
+            unavailable: false,
         }
     }
 }
@@ -1351,6 +1353,16 @@ pub fn App() -> Element {
                 window.addEventListener("hk-unpinned", () => {
                     dioxus.send({ id: "", kind: "unpinned" });
                 });
+                const syncPinnedState = () => {
+                    if (typeof window.HkAndroid?.isRoutePinned === "function") {
+                        dioxus.send({
+                            id: "",
+                            kind: window.HkAndroid.isRoutePinned() ? "pin-started" : "unpinned",
+                        });
+                    }
+                };
+                syncPinnedState();
+                window.addEventListener("hk-foreground", syncPinnedState);
                 document.addEventListener("animationend", (event) => {
                     const search = event.target.closest?.(".search-screen");
                     if (!search) return;
@@ -1399,6 +1411,10 @@ pub fn App() -> Element {
                             dioxus.send({ id: "", kind: "native-back" });
                         }
                     } else if (document.querySelector(".nearby-sheet.expanded")) {
+                        const homeOverlay = document.querySelector(".home-overlay");
+                        if (homeOverlay && homeOverlay.scrollTop > 0) {
+                            homeOverlay.scrollTo({ top: 0, behavior: "smooth" });
+                        }
                         const nearbySheet = document.querySelector(".nearby-sheet");
                         if (nearbySheet) nearbySheet.scrollTo({ top: 0, behavior: "smooth" });
                         dioxus.send({
@@ -1533,7 +1549,12 @@ pub fn App() -> Element {
                             detail.fresh !== false
                         );
                     } else {
-                        dioxus.send({ id: "", kind: "location-denied" });
+                        dioxus.send({
+                            id: "",
+                            kind: detail.error === "permission_denied"
+                                ? "location-denied"
+                                : "location-unavailable"
+                        });
                     }
                 });
                 requestLocation();
@@ -1621,11 +1642,13 @@ pub fn App() -> Element {
                             fresh,
                             updated_at: Some(Instant::now()),
                             denied: false,
+                            unavailable: false,
                         });
                         map::set_user_location(lat, lon, center);
                     }
                 }
-                "location-denied" => {
+                "location-denied" | "location-unavailable" => {
+                    let denied = event.kind.as_str() == "location-denied";
                     device_location_available.set(false);
                     device_location.set((22.2976, 114.1722));
                     // The fallback overwrites the committed fix. Clear the
@@ -1634,7 +1657,8 @@ pub fn App() -> Element {
                     // to the fix committed before the temporary error.
                     last_device_location_commit = None;
                     let mut telemetry = nav_telemetry.write();
-                    telemetry.denied = true;
+                    telemetry.denied = denied;
+                    telemetry.unavailable = !denied;
                     telemetry.fresh = false;
                     telemetry.updated_at = Some(Instant::now());
                     drop(telemetry);
@@ -3370,14 +3394,18 @@ fn keep_home_under(previous: Option<Screen>, next: &Screen) {
     }
 }
 
+fn is_amenity_screen(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) | Screen::WalkNavigation(_)
+    )
+}
+
 fn push_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
     if stack.peek().last() == Some(&next) {
         return;
     }
-    if !matches!(
-        next,
-        Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) | Screen::WalkNavigation(_)
-    ) {
+    if !is_amenity_screen(&next) {
         amenities::clear_amenity_map_pin();
     }
     let previous = stack.peek().last().cloned();
@@ -3835,8 +3863,11 @@ window.__hkNavReturnTimer = setTimeout(() => document.body.classList.remove("nav
                     stop_history.set(Vec::new());
                     map::clear();
                 }
+                if !is_amenity_screen(&final_next) {
+                    amenities::clear_amenity_map_pin();
+                }
                 screen.set(final_next.clone());
-                if is_home_family(&final_next) {
+                if home_landing || is_home_family(&final_next) {
                     *MORPH_HOME_UNDER.write() = false;
                 }
                 refit_revealed_page(&final_next, &leaving_screen);
@@ -3896,10 +3927,11 @@ timer = setTimeout(() => {
         stop_history.set(Vec::new());
         map::clear();
     }
-    screen.set(final_next.clone());
-    if is_home_family(&final_next) {
-        *MORPH_HOME_UNDER.write() = false;
+    if !is_amenity_screen(&final_next) {
+        amenities::clear_amenity_map_pin();
     }
+    screen.set(final_next.clone());
+    *MORPH_HOME_UNDER.write() = false;
     refit_revealed_page(&final_next, &leaving_screen);
 }
 
@@ -8490,8 +8522,10 @@ fn MtrStationSheet(
                             }
                         }
                         h2 { "{station_name}" }
-                        if let Some(data) = station_data {
-                            p { "{data.english}" }
+                        if lang != Lang::En {
+                            if let Some(data) = station_data {
+                                p { "{data.english}" }
+                            }
                         }
                     }
                     div { class: "station-sheet-actions",
@@ -9893,6 +9927,7 @@ fn JourneyScreen(
         // heading like the other sheets' titles, not floating over the map.
         header {
             class: if under { "journey-header nav-under" } else { "journey-header" },
+            "inert": under.then_some(""),
             button {
                 class: "map-tool journey-back",
                 aria_label: "{text(lang, Text::Back)}",
@@ -9902,6 +9937,7 @@ fn JourneyScreen(
         }
         section {
             class: if under { "journey-screen nav-under" } else { "journey-screen" },
+            "inert": under.then_some(""),
             "data-draggable-sheet": "route",
             section {
                 class: if sheet_expanded() { "journey-sheet timeline-expanded" } else { "journey-sheet" },
@@ -10455,6 +10491,23 @@ fn nav_distance_text(metres: f64, lang: Lang) -> String {
     i18n::format_distance(lang, metres.max(0.0).round() as u32)
 }
 
+const WALK_ARRIVAL_RADIUS_M: f64 = 22.0;
+
+/// Arrival needs a fix at least as precise as the arrival radius; coarse
+/// network fixes can otherwise end guidance while the walker is still a
+/// block away. Once arrived, only a precise fix clearly back outside the
+/// radius clears the latch, so ordinary GPS jitter does not flash the card.
+fn walk_arrival_state(arrived: bool, distance_m: f64, accuracy: Option<f64>) -> (bool, bool) {
+    let precise = accuracy.is_some_and(|accuracy| accuracy <= WALK_ARRIVAL_RADIUS_M);
+    if precise && distance_m < WALK_ARRIVAL_RADIUS_M {
+        (true, !arrived)
+    } else if precise && distance_m > WALK_ARRIVAL_RADIUS_M * 1.5 {
+        (false, false)
+    } else {
+        (arrived, false)
+    }
+}
+
 /// Full-screen walking navigation: a tilted follow camera with the arrow in
 /// the lower third, the next manoeuvre carded at the top and the ETA at the
 /// bottom. The map itself stays visible (and pannable) through the overlay.
@@ -10562,8 +10615,12 @@ fn WalkNavigationScreen(
             plan.destination.lat,
             plan.destination.lon,
         );
-        if to_destination < 22.0 && !*arrived.peek() {
-            arrived.set(true);
+        let (next_arrived, just_arrived) =
+            walk_arrival_state(*arrived.peek(), to_destination, fix.accuracy);
+        if next_arrived != *arrived.peek() {
+            arrived.set(next_arrived);
+        }
+        if just_arrived {
             haptic(Haptic::Medium);
         }
         // Off route only after three seconds of being off it, and back only
@@ -10587,13 +10644,13 @@ fn WalkNavigationScreen(
     });
 
     let reroute = move |_| {
-        if rerouting() {
+        let fix = telemetry();
+        if rerouting() || fix.unavailable || fix.denied {
             return;
         }
         haptic(Haptic::Light);
         rerouting.set(true);
         let plan = active_plan();
-        let fix = telemetry();
         spawn(async move {
             let from = api::journey::Coordinates {
                 lat: fix.lat,
@@ -10653,9 +10710,10 @@ fn WalkNavigationScreen(
             .replace("目的地", &plan.dest_label)
             .replace("Destination", &plan.dest_label)
     });
+    let location_blocked = fix.unavailable || fix.denied;
     let card_class = if arrived() {
         "walk-nav-instruction arrived"
-    } else if off_route() {
+    } else if off_route() && !location_blocked {
         "walk-nav-instruction off-route"
     } else {
         "walk-nav-instruction"
@@ -10667,6 +10725,16 @@ fn WalkNavigationScreen(
                     div { class: "walk-nav-instruction-body",
                         strong { class: "walk-nav-distance", "{text(lang, Text::Arrived)}" }
                         span { class: "walk-nav-text", "{plan.dest_label}" }
+                    }
+                } else if fix.unavailable {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "{text(lang, Text::LocationUnavailable)}" }
+                        span { class: "walk-nav-text", "{text(lang, Text::EnableLocationHint)}" }
+                    }
+                } else if fix.denied {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "{text(lang, Text::NoLocationPermission)}" }
+                        span { class: "walk-nav-text", "{text(lang, Text::GrantLocationHint)}" }
                     }
                 } else if off_route() {
                     div { class: "walk-nav-instruction-body",
@@ -10684,11 +10752,6 @@ fn WalkNavigationScreen(
                         disabled: rerouting(),
                         onclick: reroute,
                         "{text(lang, Text::Replan)}"
-                    }
-                } else if fix.denied {
-                    div { class: "walk-nav-instruction-body",
-                        strong { class: "walk-nav-distance", "{text(lang, Text::NoLocationPermission)}" }
-                        span { class: "walk-nav-text", "{text(lang, Text::GrantLocationHint)}" }
                     }
                 } else {
                     ManeuverIcon { maneuver }
@@ -11071,6 +11134,27 @@ pub(crate) fn LiveEtaIcon() -> Element {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn walk_arrival_requires_a_precise_fix_and_clears_false_latches() {
+        assert_eq!(
+            super::walk_arrival_state(false, 10.0, Some(50.0)),
+            (false, false)
+        );
+        assert_eq!(super::walk_arrival_state(false, 10.0, None), (false, false));
+        assert_eq!(
+            super::walk_arrival_state(false, 10.0, Some(12.0)),
+            (true, true)
+        );
+        assert_eq!(
+            super::walk_arrival_state(true, 25.0, Some(12.0)),
+            (true, false)
+        );
+        assert_eq!(
+            super::walk_arrival_state(true, 40.0, Some(12.0)),
+            (false, false)
+        );
+    }
+
     #[test]
     fn route_eta_keys_survive_countdown_and_rank_changes() {
         let row = |label: &str, departure_epoch_ms| super::EtaDisplay {

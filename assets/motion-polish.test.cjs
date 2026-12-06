@@ -341,3 +341,19 @@ test('amenity finder and spot transitions avoid return flash and exit smoothly',
   assert.match(css, /\.nav-under \* \{\s*pointer-events: none !important;/);
   assert.match(app, /screen\.set\(final_next\.clone\(\)\);[\s\S]*!exiting\.isConnected[\s\S]*clearExitClasses\(\)/);
 });
+
+test('predictive back targets active amenity screens and excludes hidden kept-alive search', () => {
+  const mapJs = readFileSync(`${__dirname}/map.js`, 'utf8');
+  assert.match(mapJs, /if \(document\.querySelector\("\.walk-nav, \.destination-picker"\)\) return;/);
+  assert.match(mapJs, /\.amenity-spot:not\(\.nav-under\), \.amenity-screen:not\(\.under-spot\)/);
+  assert.match(mapJs, /\.search-screen:not\(\.search-under\)/);
+});
+
+test('walk navigation exit over journey detail keeps deeper journey list hidden', () => {
+  assert.match(css, /body\.nav-exiting-journey \.app-shell:has\(> \.walk-nav\[data-closing\]\) > :is\(\.detail-screen, \.detail-header\)\.nav-under/);
+  assert.match(css, /\.amenity-screen\[data-closing\] \.amenity-sheet,\s*\.amenity-spot\[data-closing\],/);
+});
+
+test('android back collapses expanded home nearby sheet by scrolling home-overlay to top', () => {
+  assert.match(app, /else if \(document\.querySelector\("\.nearby-sheet\.expanded"\)\) \{[\s\S]*const homeOverlay = document\.querySelector\("\.home-overlay"\);[\s\S]*homeOverlay\.scrollTo\(\{ top: 0, behavior: "smooth" \}\);/);
+});
