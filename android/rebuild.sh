@@ -13,9 +13,12 @@ dx bundle --release --platform android --target aarch64-linux-android 2>&1 | tai
 # Generated projects accumulate ABI outputs from earlier local builds. Keep
 # only the requested arm64 library before Gradle merges jniLibs.
 jni_libs=target/dx/hk-transit-app/release/android/app/app/src/main/jniLibs
-if [[ -d "$jni_libs" ]]; then
-  find "$jni_libs" -mindepth 1 -maxdepth 1 ! -name arm64-v8a -exec rm -rf {} +
+arm64_lib="$jni_libs/arm64-v8a/libmain.so"
+if [[ ! -f "$arm64_lib" ]]; then
+  echo "error: dx bundle did not produce $arm64_lib" >&2
+  exit 1
 fi
+find "$jni_libs" -mindepth 1 -maxdepth 1 ! -name arm64-v8a -exec rm -rf {} +
 bash android/apply-overrides.sh target/dx/hk-transit-app/release/android/app >/dev/null
 (cd target/dx/hk-transit-app/release/android/app && ./gradlew -q assembleRelease 2>&1 | tail -3)
 BT="${ANDROID_BUILD_TOOLS_DIR:-${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/${ANDROID_BUILD_TOOLS:-37.0.0}}"
