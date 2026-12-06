@@ -341,3 +341,10 @@ test('amenity finder and spot transitions avoid return flash and exit smoothly',
   assert.match(css, /\.nav-under \* \{\s*pointer-events: none !important;/);
   assert.match(app, /screen\.set\(final_next\.clone\(\)\);[\s\S]*!exiting\.isConnected[\s\S]*clearExitClasses\(\)/);
 });
+
+test('predictive back targets active amenity screens and excludes hidden kept-alive search', () => {
+  const mapJs = readFileSync(`${__dirname}/map.js`, 'utf8');
+  assert.match(mapJs, /if \(document\.querySelector\("\.walk-nav, \.destination-picker"\)\) return;/);
+  assert.match(mapJs, /\.amenity-spot:not\(\.nav-under\), \.amenity-screen:not\(\.under-spot\)/);
+  assert.match(mapJs, /\.search-screen:not\(\.search-under\)/);
+});

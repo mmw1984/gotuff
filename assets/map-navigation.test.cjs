@@ -421,7 +421,7 @@ test('predictive back clamps progress and restores original style on commit', as
   const { elements, listeners } = harness();
   let restored;
   const target = { style: {}, getAttribute: () => 'color:red', setAttribute: (_, value) => { restored = value; } };
-  elements['.favourites-sheet, .station-sheet, .search-screen, .route-detail, .nearby-sheet.expanded'] = target;
+  elements['.amenity-spot:not(.nav-under), .amenity-screen:not(.under-spot), .favourites-sheet, .station-sheet, .search-screen:not(.search-under), .route-detail, .nearby-sheet.expanded'] = target;
   listeners['hk-back-progress']({ detail: { progress: 2, edge: 'right' } });
   assert.equal(target.style.transform, 'translateX(-8vw) scale(0.9)');
   // Commit springs the surface home first and only restores the original

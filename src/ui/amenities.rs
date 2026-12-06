@@ -572,7 +572,9 @@ pub fn AmenityScreen(
     let has_more = rows.len() > shown();
 
     rsx! {
-        section { class: if under { "amenity-screen under-spot" } else { "amenity-screen" },
+        section {
+            class: if under { "amenity-screen under-spot" } else { "amenity-screen" },
+            "inert": under.then_some(""),
             div { class: "amenity-topbar",
                 button {
                     class: "round-action amenity-back",
@@ -1042,6 +1044,7 @@ fn ToiletRow(toilet: Toilet, lang: Lang) -> Element {
                             aria_label: "{text(lang, Text::EnlargePhoto)}",
                             tabindex: "0",
                             loading: "lazy",
+                            decoding: "async",
                             alt: "",
                         }
                     }
@@ -1238,6 +1241,7 @@ fn FountainDetail(
                                     aria_label: "{text(lang, Text::EnlargePhoto)}",
                                     tabindex: "0",
                                     loading: "lazy",
+                                    decoding: "async",
                                     alt: "",
                                 }
                             }
@@ -1380,7 +1384,9 @@ pub fn AmenitySpotScreen(
     let walk_label2 = name.clone();
 
     rsx! {
-        section { class: if under { "amenity-spot nav-under" } else { "amenity-spot" },
+        section {
+            class: if under { "amenity-spot nav-under" } else { "amenity-spot" },
+            "inert": under.then_some(""),
             button {
                 class: "map-tool close",
                 aria_label: "{text(lang, Text::Back)}",

@@ -3370,14 +3370,18 @@ fn keep_home_under(previous: Option<Screen>, next: &Screen) {
     }
 }
 
+fn is_amenity_screen(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) | Screen::WalkNavigation(_)
+    )
+}
+
 fn push_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, next: Screen) {
     if stack.peek().last() == Some(&next) {
         return;
     }
-    if !matches!(
-        next,
-        Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) | Screen::WalkNavigation(_)
-    ) {
+    if !is_amenity_screen(&next) {
         amenities::clear_amenity_map_pin();
     }
     let previous = stack.peek().last().cloned();
@@ -3835,8 +3839,11 @@ window.__hkNavReturnTimer = setTimeout(() => document.body.classList.remove("nav
                     stop_history.set(Vec::new());
                     map::clear();
                 }
+                if !is_amenity_screen(&final_next) {
+                    amenities::clear_amenity_map_pin();
+                }
                 screen.set(final_next.clone());
-                if is_home_family(&final_next) {
+                if home_landing || is_home_family(&final_next) {
                     *MORPH_HOME_UNDER.write() = false;
                 }
                 refit_revealed_page(&final_next, &leaving_screen);
@@ -3896,10 +3903,11 @@ timer = setTimeout(() => {
         stop_history.set(Vec::new());
         map::clear();
     }
-    screen.set(final_next.clone());
-    if is_home_family(&final_next) {
-        *MORPH_HOME_UNDER.write() = false;
+    if !is_amenity_screen(&final_next) {
+        amenities::clear_amenity_map_pin();
     }
+    screen.set(final_next.clone());
+    *MORPH_HOME_UNDER.write() = false;
     refit_revealed_page(&final_next, &leaving_screen);
 }
 

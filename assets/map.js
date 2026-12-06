@@ -499,7 +499,8 @@
       return;
     }
     if (!backTarget) {
-      backTarget = document.querySelector(".favourites-sheet, .station-sheet, .search-screen, .route-detail, .nearby-sheet.expanded");
+      if (document.querySelector(".walk-nav, .destination-picker")) return;
+      backTarget = document.querySelector(".amenity-spot:not(.nav-under), .amenity-screen:not(.under-spot), .favourites-sheet, .station-sheet, .search-screen:not(.search-under), .route-detail, .nearby-sheet.expanded");
       if (!backTarget) return;
       backStyle = backTarget.getAttribute("style");
     }
