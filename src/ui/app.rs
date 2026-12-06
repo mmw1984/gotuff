@@ -8509,8 +8509,10 @@ fn MtrStationSheet(
                             }
                         }
                         h2 { "{station_name}" }
-                        if let Some(data) = station_data {
-                            p { "{data.english}" }
+                        if lang != Lang::En {
+                            if let Some(data) = station_data {
+                                p { "{data.english}" }
+                            }
                         }
                     }
                     div { class: "station-sheet-actions",

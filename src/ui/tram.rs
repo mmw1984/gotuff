@@ -29,7 +29,7 @@ pub(super) fn TramNotice(lang: Lang) -> Element {
     let mut dismissed = use_signal(|| None::<i64>);
     let mut ignored = use_signal(|| None::<i64>);
     use_future(move || async move {
-        notices.set(Some(tram::service_notices().await));
+        let fetched = tram::service_notices().await;
         let today = today();
         if let Ok(Some(saved)) = dioxus::document::eval(&format!(
             "return localStorage.getItem({});",
@@ -56,6 +56,7 @@ pub(super) fn TramNotice(lang: Lang) -> Element {
                 ignored.set(Some(id));
             }
         }
+        notices.set(Some(fetched));
     });
     let notice = notices().and_then(|list| {
         list.into_iter()
