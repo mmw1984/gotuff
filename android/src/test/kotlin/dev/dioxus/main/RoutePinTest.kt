@@ -23,6 +23,18 @@ class RoutePinTest {
         }
     }
 
+
+    @Test fun languageDefaultsToChineseAndRoundTrips() {
+        assertEquals("zh", RoutePin.parse(valid, 1000).lang)
+        val json = valid.dropLast(1) + ",\"lang\":\"en\"}"
+        assertEquals("en", RoutePin.parse(json, 1000).lang)
+    }
+
+    @Test fun rejectsInvalidLanguage() {
+        val json = valid.dropLast(1) + ",\"lang\":\"fr\"}"
+        assertThrows(IllegalArgumentException::class.java) { RoutePin.parse(json, 1000) }
+    }
+
     @Test fun rejectsInvalidFields() {
         for (json in listOf(
             valid.replace("1A", " "),

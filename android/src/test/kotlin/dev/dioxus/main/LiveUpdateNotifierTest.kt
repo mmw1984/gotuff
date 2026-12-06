@@ -6,26 +6,35 @@ import org.junit.Test
 
 class LiveUpdateNotifierTest {
     @Test fun matchesAppRoundingAndNowThreshold() {
-        assertEquals("Now", LiveUpdateNotifier.formatEtaLabel(1L))
-        assertEquals("Now", LiveUpdateNotifier.formatEtaLabel(29_999L))
-        assertEquals("1min", LiveUpdateNotifier.formatEtaLabel(30_000L))
-        assertEquals("1min", LiveUpdateNotifier.formatEtaLabel(89_999L))
-        assertEquals("2min", LiveUpdateNotifier.formatEtaLabel(90_000L))
-        assertEquals("2min", LiveUpdateNotifier.formatEtaLabel(140_000L))
-        assertEquals("3min", LiveUpdateNotifier.formatEtaLabel(150_000L))
-        assertEquals("3min", LiveUpdateNotifier.formatEtaLabel(180_000L))
-        assertEquals("59min", LiveUpdateNotifier.formatEtaLabel(59 * 60_000L))
+        assertEquals("Now", LiveUpdateNotifier.formatEtaLabel(1L, "en"))
+        assertEquals("Now", LiveUpdateNotifier.formatEtaLabel(29_999L, "en"))
+        assertEquals("1min", LiveUpdateNotifier.formatEtaLabel(30_000L, "en"))
+        assertEquals("1min", LiveUpdateNotifier.formatEtaLabel(89_999L, "en"))
+        assertEquals("2min", LiveUpdateNotifier.formatEtaLabel(90_000L, "en"))
+        assertEquals("2min", LiveUpdateNotifier.formatEtaLabel(140_000L, "en"))
+        assertEquals("3min", LiveUpdateNotifier.formatEtaLabel(150_000L, "en"))
+        assertEquals("3min", LiveUpdateNotifier.formatEtaLabel(180_000L, "en"))
+        assertEquals("59min", LiveUpdateNotifier.formatEtaLabel(59 * 60_000L, "en"))
     }
 
     @Test fun formatsHoursCompactlyWithinChipLimit() {
-        assertEquals("1h", LiveUpdateNotifier.formatEtaLabel(60 * 60_000L))
-        assertEquals("1h5m", LiveUpdateNotifier.formatEtaLabel(65 * 60_000L))
-        assertEquals("24h", LiveUpdateNotifier.formatEtaLabel(24 * 60 * 60_000L))
+        assertEquals("1h", LiveUpdateNotifier.formatEtaLabel(60 * 60_000L, "en"))
+        assertEquals("1h5m", LiveUpdateNotifier.formatEtaLabel(65 * 60_000L, "en"))
+        assertEquals("24h", LiveUpdateNotifier.formatEtaLabel(24 * 60 * 60_000L, "en"))
         for (ms in listOf(10_000L, 60_000L, 180_000L, 15 * 60_000L, 59 * 60_000L, 60 * 60_000L, 65 * 60_000L, 125 * 60_000L, 1440 * 60_000L)) {
-            val label = LiveUpdateNotifier.formatEtaLabel(ms)
+            val label = LiveUpdateNotifier.formatEtaLabel(ms, "en")
             assertTrue("label '$label' exceeds 7-char chip limit", label.length <= 7)
             assertTrue("label '$label' should not contain ':'", !label.contains(':'))
         }
+    }
+
+
+    @Test fun formatsCantoneseEtaLabels() {
+        assertEquals("而家", LiveUpdateNotifier.formatEtaLabel(1L, "zh"))
+        assertEquals("1分鐘", LiveUpdateNotifier.formatEtaLabel(30_000L, "zh"))
+        assertEquals("59分鐘", LiveUpdateNotifier.formatEtaLabel(59 * 60_000L, "zh"))
+        assertEquals("1小時", LiveUpdateNotifier.formatEtaLabel(60 * 60_000L, "zh"))
+        assertEquals("1小時5分鐘", LiveUpdateNotifier.formatEtaLabel(65 * 60_000L, "zh"))
     }
 
     @Test fun refreshDelayAlignsWithRoundingBoundaries() {

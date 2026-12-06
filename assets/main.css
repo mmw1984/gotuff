@@ -1694,38 +1694,6 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
   }
 }
 
-@keyframes search-b-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes search-b-fade-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-
-@keyframes search-b-home-rise {
-  from {
-    transform: translateY(0);
-  }
-
-  /* The card's top lands exactly where the search surface's top sits,
-     so the risen sheet literally becomes the page underneath it. */
-  to {
-    transform: translateY(calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 10px - var(--home-sheet-top)));
-  }
-}
-
-@keyframes search-b-home-drop {
-  from {
-    transform: translateY(calc(max(env(safe-area-inset-top, 0px), var(--sat, 0px)) + 10px - var(--home-sheet-top)));
-  }
-
-  to {
-    transform: translateY(0);
-  }
-}
-
 @keyframes search-b-keypad-travel {
   from { transform: translate(var(--search-keypad-from)); }
   to { transform: translate(var(--search-keypad-to)); }

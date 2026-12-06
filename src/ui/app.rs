@@ -6807,6 +6807,10 @@ fn RouteDetail(
                             "stop": stop_name,
                             "departureEpochMs": now_ms + wait_ms,
                             "windowMs": wait_ms,
+                            "lang": match lang {
+                                Lang::En => "en",
+                                Lang::ZhHk => "zh",
+                            },
                         });
                         let script = format!(
                             "if (typeof window.HkAndroid?.pinRoute === 'function') {{ window.HkAndroid.pinRoute(JSON.stringify({payload})); window.dispatchEvent(new Event('hk-pin-started')); }} else {{ window.dispatchEvent(new Event('hk-unpinned')); }}"

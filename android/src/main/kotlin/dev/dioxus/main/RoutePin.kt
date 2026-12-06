@@ -8,7 +8,8 @@ data class RoutePin(
     val destination: String,
     val stop: String,
     val departureEpochMs: Long,
-    val windowMs: Long
+    val windowMs: Long,
+    val lang: String = "zh"
 ) {
     fun toJson(): String = JSONObject()
         .put("route", route)
@@ -16,6 +17,7 @@ data class RoutePin(
         .put("stop", stop)
         .put("departureEpochMs", departureEpochMs)
         .put("windowMs", windowMs)
+        .put("lang", lang)
         .toString()
 
     companion object {
@@ -38,7 +40,9 @@ data class RoutePin(
                 require(departure > now && departure - now <= 24 * 60 * 60 * 1000L) { "departure must be within 24 hours" }
                 val window = if (data.has("windowMs")) integer("windowMs") else 15 * 60 * 1000L
                 require(window in 1..24 * 60 * 60 * 1000L) { "invalid windowMs" }
-                return RoutePin(text("route"), text("destination"), text("stop"), departure, window)
+                val lang = if (data.has("lang")) data.optString("lang") else "zh"
+                require(lang == "zh" || lang == "en") { "invalid lang" }
+                return RoutePin(text("route"), text("destination"), text("stop"), departure, window, lang)
             } catch (error: JSONException) {
                 throw IllegalArgumentException("missing or malformed fields", error)
             }

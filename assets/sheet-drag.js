@@ -1189,6 +1189,7 @@
         let mousePan;
         let pinch;
         let tap;
+        let touchZoomAt = 0;
         const clampPan = () => {
             const width = image.clientWidth * scale;
             const height = image.clientHeight * scale;
@@ -1262,6 +1263,7 @@
         zoomOut.addEventListener("click", () => setScale(scale - 0.75));
         viewer.addEventListener("dblclick", (dblclick) => {
             dblclick.preventDefault();
+            if (Date.now() - touchZoomAt < 500) return;
             setScale(scale > 1 ? 1 : 2.5);
         });
         viewer.addEventListener("mousedown", (mouse) => {
@@ -1360,6 +1362,7 @@
                         Date.now() - tap.when < 260 &&
                         Date.now() - (viewer.__lastTap || 0) < 320
                     ) {
+                        touchZoomAt = Date.now();
                         setScale(scale > 1 ? 1 : 2.5);
                         viewer.__lastTap = 0;
                     } else if (tap) {
