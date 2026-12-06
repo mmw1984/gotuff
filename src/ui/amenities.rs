@@ -27,6 +27,12 @@ pub(crate) fn amenity_map_pin() -> Option<MapPin> {
     AMENITY_MAP_PIN.read().clone()
 }
 
+pub(crate) fn clear_amenity_map_pin() {
+    if AMENITY_MAP_PIN.read().is_some() {
+        *AMENITY_MAP_PIN.write() = None;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmenityKind {
     Toilet,
@@ -150,6 +156,17 @@ fn kind_glyph(kind: AmenityKind) -> Element {
     }
 }
 
+fn focus_spot(lat: f64, lon: f64) {
+    if lat == 0.0 && lon == 0.0 {
+        return;
+    }
+    // A tight bounds fit keeps the device location intact (unlike
+    // set_fallback_location) and routeBottomPadding lifts the marker
+    // above the results sheet.
+    let e = 0.001;
+    map::fit_route(&[[lon - e, lat - e], [lon + e, lat + e]], None);
+}
+
 fn fly_to(lat: f64, lon: f64, label: &str, colour: &str) {
     if lat == 0.0 && lon == 0.0 {
         return;
@@ -164,11 +181,7 @@ fn fly_to(lat: f64, lon: f64, label: &str, colour: &str) {
         lon,
         lines: Vec::new(),
     });
-    // A tight bounds fit keeps the device location intact (unlike
-    // set_fallback_location) and routeBottomPadding lifts the marker
-    // above the results sheet.
-    let e = 0.001;
-    map::fit_route(&[[lon - e, lat - e], [lon + e, lat + e]], None);
+    focus_spot(lat, lon);
 }
 
 /// Hand the spot to Google Maps. geo:/intent: URLs clicked inside the WebView
@@ -178,10 +191,10 @@ fn open_in_google_maps(lat: f64, lon: f64, label: &str) {
     if lat == 0.0 && lon == 0.0 {
         return;
     }
-    let label = label.replace('\\', "\\\\").replace('\'', "\\'");
+    let label_json = serde_json::to_string(label).unwrap_or_else(|_| "\"\"".to_owned());
     dioxus::document::eval(&format!(
         r#"if (typeof window.HkAndroid?.openMap === "function") {{
-    window.HkAndroid.openMap({lat}, {lon}, '{label}');
+    window.HkAndroid.openMap({lat}, {lon}, {label_json});
 }} else if (/iPhone|iPad|iPod/.test(navigator.userAgent)) {{
     // wry iOS hands non-http(s) navigations to UIApplication.open, which
     // launches Google Maps; window.open would silently do nothing there.
@@ -790,6 +803,8 @@ fn ToiletGroupDetail(
     group: ToiletGroup,
     lang: Lang,
     can_walk: bool,
+    walk_busy: bool,
+    walk_error: bool,
     on_map: EventHandler<()>,
     on_walk: EventHandler<()>,
 ) -> Element {
@@ -859,12 +874,17 @@ fn ToiletGroupDetail(
                         if can_walk && has_valid_coords(group.location.lat(), group.location.lon()) {
                             button {
                                 class: "amenity-walk-btn",
+                                disabled: walk_busy,
                                 onclick: move |_| {
                                     haptic(Haptic::Medium);
                                     on_walk.call(());
                                 },
                                 AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
-                                "{text(lang, Text::StartWalkNav)}"
+                                if walk_busy {
+                                    "{i18n::name(lang, \"規劃中…\", \"Routing…\")}"
+                                } else {
+                                    "{text(lang, Text::StartWalkNav)}"
+                                }
                             }
                         }
                         button {
@@ -872,6 +892,9 @@ fn ToiletGroupDetail(
                             onclick: move |_| on_map.call(()),
                             "{text(lang, Text::ShowOnMap)}"
                         }
+                    }
+                    if walk_error {
+                        div { class: "amenity-walk-error", "{i18n::name(lang, \"未能規劃步行路線，請稍後再試\", \"Unable to plan walking route\")}" }
                     }
                     {
                         // Group toilets by kind — men, women, accessible,
@@ -1108,6 +1131,8 @@ fn FountainDetail(
     fountain: Fountain,
     lang: Lang,
     can_walk: bool,
+    walk_busy: bool,
+    walk_error: bool,
     on_map: EventHandler<()>,
     on_walk: EventHandler<()>,
 ) -> Element {
@@ -1179,12 +1204,17 @@ fn FountainDetail(
                             if can_walk {
                                 button {
                                     class: "amenity-walk-btn",
+                                    disabled: walk_busy,
                                     onclick: move |_| {
                                         haptic(Haptic::Medium);
                                         on_walk.call(());
                                     },
                                     AssetMaskIcon { src: asset!("/assets/icons/walk.svg").to_string() }
-                                    "{text(lang, Text::StartWalkNav)}"
+                                    if walk_busy {
+                                        "{i18n::name(lang, \"規劃中…\", \"Routing…\")}"
+                                    } else {
+                                        "{text(lang, Text::StartWalkNav)}"
+                                    }
                                 }
                             }
                             button {
@@ -1192,6 +1222,9 @@ fn FountainDetail(
                                 onclick: move |_| on_map.call(()),
                                 "{text(lang, Text::ShowOnMap)}"
                             }
+                        }
+                        if walk_error {
+                            div { class: "amenity-walk-error", "{i18n::name(lang, \"未能規劃步行路線，請稍後再試\", \"Unable to plan walking route\")}" }
                         }
                     }
                     if !photos.is_empty() {
@@ -1280,6 +1313,9 @@ pub fn AmenitySpotScreen(
     lang: Lang,
     location: Option<(f64, f64)>,
     can_walk: bool,
+    walk_busy: bool,
+    walk_error: bool,
+    under: bool,
     on_close: EventHandler<()>,
     on_walk: EventHandler<(String, f64, f64)>,
 ) -> Element {
@@ -1313,14 +1349,20 @@ pub fn AmenitySpotScreen(
             AmenityKind::Toilet => "toilet",
             AmenityKind::Water => "water",
         };
-        use_effect(move || {
+        // use_reactive so `under` is a tracked dep — returning from
+        // WalkNavigation reveals the kept-alive spot and must refit the
+        // map on its destination pin.
+        use_effect(use_reactive!(|(under,)| {
+            if under {
+                return;
+            }
             if lat == 0.0 && lon == 0.0 {
                 // Some fountains carry blank coordinates — don't drop a
                 // false pin at 0,0; clear the finder's pins and keep GPS only.
                 map::set_pins(&[]);
                 return;
             }
-            fly_to(lat, lon, &pin_label, colour);
+            focus_spot(lat, lon);
             map::set_pins(&[MapPin {
                 id: "amenity".to_owned(),
                 kind: pin_kind.to_owned(),
@@ -1330,7 +1372,7 @@ pub fn AmenitySpotScreen(
                 lon,
                 lines: Vec::new(),
             }]);
-        });
+        }));
     }
     let map_label = name.clone();
     let map_label2 = name.clone();
@@ -1338,7 +1380,7 @@ pub fn AmenitySpotScreen(
     let walk_label2 = name.clone();
 
     rsx! {
-        section { class: "amenity-spot",
+        section { class: if under { "amenity-spot nav-under" } else { "amenity-spot" },
             button {
                 class: "map-tool close",
                 aria_label: "{text(lang, Text::Back)}",
@@ -1363,6 +1405,8 @@ pub fn AmenitySpotScreen(
                             group: group.clone(),
                             lang,
                             can_walk,
+                            walk_busy,
+                            walk_error,
                             on_map: move |_| {
                                 fly_to(lat, lon, &map_label, colour);
                                 open_in_google_maps(lat, lon, &map_label);
@@ -1377,6 +1421,8 @@ pub fn AmenitySpotScreen(
                             fountain: fountain.clone(),
                             lang,
                             can_walk,
+                            walk_busy,
+                            walk_error,
                             on_map: move |_| {
                                 fly_to(lat, lon, &map_label2, colour);
                                 open_in_google_maps(lat, lon, &map_label2);

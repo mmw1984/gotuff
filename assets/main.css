@@ -1065,6 +1065,10 @@ html[data-route-geometry-state="loading"] .app-shell:has(> .route-detail)::after
   animation-delay: 0s !important;
 }
 
+.nav-under * {
+  pointer-events: none !important;
+}
+
 /* Home kept mounted under an element-anchored push morph: stays visible
    while the pushed page's clip grows over it, but inert and without its
    entry animations replaying underneath. */
@@ -3006,7 +3010,12 @@ body.nav-return .journey-card,
 body.nav-return .sheet-backdrop,
 body.nav-return .pick-reticle,
 body.nav-return .route-map-label,
-body.nav-return .walk-nav {
+body.nav-return .walk-nav,
+body.nav-return .amenity-screen,
+body.nav-return .amenity-sheet,
+body.nav-return .amenity-topbar,
+body.nav-return .amenity-spot,
+body.nav-return .amenity-spot-label {
   animation-duration: 0s !important;
   animation-delay: 0s !important;
 }
@@ -3032,6 +3041,19 @@ body.nav-return .walk-nav {
 
 .amenity-screen[data-closing] {
   animation: backdrop-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.amenity-screen[data-closing] .amenity-sheet {
+  animation: amenity-sheet-exit 200ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes amenity-sheet-exit {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(6vh);
+  }
 }
 
 /* Spot detail page — same layout grammar as .route-detail: the map shows
@@ -3072,14 +3094,19 @@ body.nav-return .walk-nav {
 
 /* Finder kept mounted (hidden) under a spot page so Back restores the
    query and scroll position instantly. */
-.amenity-screen.under-spot {
+.amenity-screen.under-spot,
+.amenity-spot.nav-under {
   visibility: hidden;
 }
 
 /* While the spot page slides away, the finder underneath must already be
- * visible — same reveal contract the other nav exits use. */
-body.nav-exiting .amenity-screen.under-spot {
-  visibility: visible;
+ * visible — scoped to .amenity-spot[data-closing] so closing WalkNavigation
+ * over a spot reveals .amenity-spot.nav-under instead of the finder list. */
+body.nav-exiting .app-shell:has(> .amenity-spot[data-closing]) > .amenity-screen.under-spot,
+body.nav-exiting .app-shell:has(> .walk-nav[data-closing]) > .amenity-spot.nav-under {
+  visibility: visible !important;
+  opacity: 1;
+  animation: none;
 }
 
 /* .amenity-spot is pointer-events:none so the map pans; the close button
@@ -5838,7 +5865,7 @@ html[data-perf="critical"] .settings-selection-pill {
   animation: walk-nav-in var(--walk-nav-handoff) ease-out;
 }
 
-.app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header).nav-under {
+.app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header, .amenity-spot).nav-under {
   visibility: visible !important;
   animation: walk-detail-out var(--walk-nav-handoff) ease-out both;
   animation-duration: var(--walk-nav-handoff) !important;
@@ -6236,6 +6263,14 @@ html[data-morph-active="route"][data-morph-origin-key^="search-"] .search-screen
   to { opacity: 0; }
 }
 
+/* Keep the finder visible and fading smoothly underneath while a spot page
+   morphs open out of the tapped row — otherwise hiding it on frame 0 flashes
+   a bare map behind the expanding clip. */
+html[data-morph-active="amenity"] body:not(.nav-exiting) .amenity-screen.under-spot {
+  visibility: visible;
+  animation: search-under-route-fade 280ms ease-out both;
+}
+
 /* The floating header beside a morphing journey screen just fades — a
    clipped header would regrow its back button from the tapped card. */
 html[data-morph-active="journey"] .journey-header:not(.nav-under),
@@ -6401,7 +6436,7 @@ body.morph-closing .journey-header:not(.nav-under) {
     animation: none;
   }
 
-  .app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header).nav-under {
+  .app-shell:has(> .walk-nav:not([data-closing])) > :is(.detail-screen, .detail-header, .amenity-spot).nav-under {
     visibility: hidden !important;
     animation: none;
   }
@@ -6409,7 +6444,10 @@ body.morph-closing .journey-header:not(.nav-under) {
   .destination-picker[data-closing],
   .walk-nav[data-closing],
   .sheet-backdrop[data-closing],
-  .sheet-backdrop[data-closing] > * {
+  .sheet-backdrop[data-closing] > *,
+  .amenity-screen[data-closing],
+  .amenity-screen[data-closing] .amenity-sheet,
+  html[data-morph-active="amenity"] body:not(.nav-exiting) .amenity-screen.under-spot {
     animation: none;
   }
 
@@ -6585,12 +6623,12 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
    with amenity pins, a card-style sheet slides over it, and a floating
    search pill + round back button sit at the top. Home's own chrome is
    hidden while either screen is up. */
-.app-shell:has(> .amenity-screen) .home-overlay,
-.app-shell:has(> .amenity-screen) .home-actions,
-.app-shell:has(> .amenity-screen) .home-bottom-glass,
-.app-shell:has(> .amenity-spot) .home-overlay,
-.app-shell:has(> .amenity-spot) .home-actions,
-.app-shell:has(> .amenity-spot) .home-bottom-glass {
+.app-shell:has(> .amenity-screen:not([data-closing])) .home-overlay,
+.app-shell:has(> .amenity-screen:not([data-closing])) .home-actions,
+.app-shell:has(> .amenity-screen:not([data-closing])) .home-bottom-glass,
+.app-shell:has(> .amenity-spot:not([data-closing])) .home-overlay,
+.app-shell:has(> .amenity-spot:not([data-closing])) .home-actions,
+.app-shell:has(> .amenity-spot:not([data-closing])) .home-bottom-glass {
   display: none;
 }
 
@@ -6726,6 +6764,12 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  transition: background-color 160ms ease-out, border-color 160ms ease-out,
+    color 160ms ease-out, transform 120ms ease-out;
+}
+
+.amenity-filter-chip:active {
+  transform: scale(0.96);
 }
 
 .amenity-filter-chip.selected {
@@ -7268,6 +7312,18 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
 
 .amenity-walk-btn:active {
   transform: scale(0.96);
+}
+
+.amenity-walk-btn:disabled {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.amenity-walk-error {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #b91c1c;
 }
 
 .amenity-map-btn {

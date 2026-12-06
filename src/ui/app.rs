@@ -1027,6 +1027,8 @@ pub fn App() -> Element {
     // follows the arrow (a map pan hands control back to the user).
     let mut nav_telemetry = use_signal(NavTelemetry::waiting);
     let mut walk_nav_following = use_signal(|| true);
+    let mut amenity_walk_busy = use_signal(|| false);
+    let mut amenity_walk_error = use_signal(|| false);
     let nearby_rows = use_signal(Vec::<api::nearby::NearbyDeparture>::new);
     let mut nearby_refresh_task = use_signal(|| None::<Task>);
     let mut nearby_retry = use_signal(|| 0_u64);
@@ -2530,6 +2532,21 @@ if (window.__hkMeasurePill !== measurePill) {
         }
         _ => None,
     };
+    let amenity_spot_render = match &displayed {
+        Screen::AmenitySpot(spot) => Some(((**spot).clone(), false)),
+        Screen::WalkNavigation(_) => {
+            navigation_stack
+                .read()
+                .iter()
+                .rev()
+                .skip(1)
+                .find_map(|s| match s {
+                    Screen::AmenitySpot(spot) => Some(((**spot).clone(), true)),
+                    _ => None,
+                })
+        }
+        _ => None,
+    };
     rsx! {
         document::Link {
             rel: "icon",
@@ -2788,7 +2805,14 @@ if (window.__hkMeasurePill !== measurePill) {
                                 favourites,
                                 revision: favourite_revision(),
                                 lang: language(),
-                                on_close: move |_| request_navigation_back(),
+                                on_close: move |_| {
+                                    close_navigation_back(
+                                        screen,
+                                        navigation_stack,
+                                        stop_history,
+                                        selected_stop,
+                                    );
+                                },
                                 on_remove: move |item| remove_favourite(favourites, &item),
                                 on_open: move |item| {
                                     let routes = bus_routes();
@@ -2812,7 +2836,14 @@ if (window.__hkMeasurePill !== measurePill) {
                                 thermal_optimization,
                                 cloud_routing,
                                 unified_route_design,
-                                on_close: move |_| request_navigation_back(),
+                                on_close: move |_| {
+                                    close_navigation_back(
+                                        screen,
+                                        navigation_stack,
+                                        stop_history,
+                                        selected_stop,
+                                    );
+                                },
                             }
                         }
                     }
@@ -2824,8 +2855,17 @@ if (window.__hkMeasurePill !== measurePill) {
                     kind: AmenityKind::Toilet,
                     lang: language(),
                     location: device_location_available().then_some(device_location()),
-                    on_close: move |_| request_navigation_back(),
+                    on_close: move |_| {
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    },
                     on_open: move |spot| {
+                        amenity_walk_busy.set(false);
+                        amenity_walk_error.set(false);
                         push_navigation(screen, navigation_stack, Screen::AmenitySpot(Box::new(spot)));
                     },
                     under: spot_kind == Some(AmenityKind::Toilet),
@@ -2836,11 +2876,90 @@ if (window.__hkMeasurePill !== measurePill) {
                     kind: AmenityKind::Water,
                     lang: language(),
                     location: device_location_available().then_some(device_location()),
-                    on_close: move |_| request_navigation_back(),
+                    on_close: move |_| {
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    },
                     on_open: move |spot| {
+                        amenity_walk_busy.set(false);
+                        amenity_walk_error.set(false);
                         push_navigation(screen, navigation_stack, Screen::AmenitySpot(Box::new(spot)));
                     },
                     under: spot_kind == Some(AmenityKind::Water),
+                }
+            }
+            if let Some((spot, under)) = amenity_spot_render.clone() {
+                AmenitySpotScreen {
+                    spot,
+                    lang: language(),
+                    location: device_location_available().then_some(device_location()),
+                    can_walk: cloud_routing() && device_location_available(),
+                    walk_busy: amenity_walk_busy(),
+                    walk_error: amenity_walk_error(),
+                    under,
+                    on_close: move |_| {
+                        amenity_walk_busy.set(false);
+                        amenity_walk_error.set(false);
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    },
+                    on_walk: move |(dest_label, lat, lon): (String, f64, f64)| {
+                        if amenity_walk_busy()
+                            || !cloud_routing()
+                            || !device_location_available()
+                            || !lat.is_finite()
+                            || !lon.is_finite()
+                            || lat == 0.0
+                            || lon == 0.0
+                        {
+                            return;
+                        }
+                        let origin = device_location();
+                        if !origin.0.is_finite() || !origin.1.is_finite() {
+                            return;
+                        }
+                        let expected_spot = screen.peek().clone();
+                        amenity_walk_busy.set(true);
+                        amenity_walk_error.set(false);
+                        spawn(async move {
+                            let from = api::journey::Coordinates {
+                                lat: origin.0,
+                                lon: origin.1,
+                            };
+                            let destination = api::journey::Coordinates { lat, lon };
+                            let walk = api::journey::reroute_walk(from, destination).await;
+                            amenity_walk_busy.set(false);
+                            if screen.peek().clone() != expected_spot {
+                                return;
+                            }
+                            let Some(walk) = walk else {
+                                amenity_walk_error.set(true);
+                                return;
+                            };
+                            let request = WalkNavRequest {
+                                dest_label,
+                                destination,
+                                path: walk.path,
+                                steps: walk.steps,
+                                total_metres: walk.total_metres,
+                                total_minutes: walk.total_minutes,
+                            };
+                            walk_nav_following.set(true);
+                            push_navigation(
+                                screen,
+                                navigation_stack,
+                                Screen::WalkNavigation(request),
+                            );
+                        });
+                    },
                 }
             }
             match displayed {
@@ -2848,57 +2967,7 @@ if (window.__hkMeasurePill !== measurePill) {
                 | Screen::Favourites
                 | Screen::Settings
                 | Screen::MtrStation { .. } => rsx! {},
-                Screen::Toilets | Screen::Water => rsx! {},
-                Screen::AmenitySpot(spot) => rsx! {
-                    AmenitySpotScreen {
-                        spot: (*spot).clone(),
-                        lang: language(),
-                        location: device_location_available().then_some(device_location()),
-                        can_walk: cloud_routing() && device_location_available(),
-                        on_close: move |_| request_navigation_back(),
-                        on_walk: move |(dest_label, lat, lon): (String, f64, f64)| {
-                            if !cloud_routing()
-                                || !device_location_available()
-                                || !lat.is_finite()
-                                || !lon.is_finite()
-                                || lat == 0.0
-                                || lon == 0.0
-                            {
-                                return;
-                            }
-                            let origin = device_location();
-                            if !origin.0.is_finite() || !origin.1.is_finite() {
-                                return;
-                            }
-                            spawn(async move {
-                                let from = api::journey::Coordinates {
-                                    lat: origin.0,
-                                    lon: origin.1,
-                                };
-                                let destination = api::journey::Coordinates { lat, lon };
-                                let Some(walk) =
-                                    api::journey::reroute_walk(from, destination).await
-                                else {
-                                    return;
-                                };
-                                let request = WalkNavRequest {
-                                    dest_label,
-                                    destination,
-                                    path: walk.path,
-                                    steps: walk.steps,
-                                    total_metres: walk.total_metres,
-                                    total_minutes: walk.total_minutes,
-                                };
-                                walk_nav_following.set(true);
-                                push_navigation(
-                                    screen,
-                                    navigation_stack,
-                                    Screen::WalkNavigation(request),
-                                );
-                            });
-                        },
-                    }
-                },
+                Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) => rsx! {},
                 Screen::Search(_) => rsx! {},
                 Screen::Route(route) => rsx! {
                     RouteDetail {
@@ -2966,7 +3035,14 @@ if (window.__hkMeasurePill !== measurePill) {
                                 button {
                                     class: "map-tool journey-back",
                                     aria_label: "{text(language(), Text::Back)}",
-                                    onclick: move |_| request_navigation_back(),
+                                    onclick: move |_| {
+                                        close_navigation_back(
+                                            screen,
+                                            navigation_stack,
+                                            stop_history,
+                                            selected_stop,
+                                        );
+                                    },
                                     BackIcon {}
                                 }
                                 div { class: "journey-od pick-title", "{text(language(), Text::PickDestination)}" }
@@ -3041,7 +3117,12 @@ if (window.__hkMeasurePill !== measurePill) {
                         on_close: move |_| {
                             stop_location_watch();
                             map::stop_navigation();
-                            request_navigation_back();
+                            close_navigation_back(
+                                screen,
+                                navigation_stack,
+                                stop_history,
+                                selected_stop,
+                            );
                         },
                     }
                 },
@@ -3059,7 +3140,12 @@ if (window.__hkMeasurePill !== measurePill) {
                     under,
                     on_close: move |_| {
                         map::clear();
-                        request_navigation_back();
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
                     },
                     on_detail: move |(option, dest_label)| {
                         push_navigation(
@@ -3075,12 +3161,19 @@ if (window.__hkMeasurePill !== measurePill) {
             }
             if let Some((option, dest_label, under)) = detail_render.clone() {
                 JourneyDetailScreen {
-                    key: "journey-detail-{option.itinerary.estimated_minutes}",
+                    key: "journey-detail-{option.itinerary.estimated_minutes.to_bits()}-{option.adjusted_minutes.to_bits()}-{option.itinerary.legs.len()}",
                     option,
                     dest_label,
                     lang: language(),
                     under,
-                    on_close: move |_| request_navigation_back(),
+                    on_close: move |_| {
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    },
                     on_start_walk: move |request| {
                         walk_nav_following.set(true);
                         push_navigation(
@@ -3102,7 +3195,14 @@ if (window.__hkMeasurePill !== measurePill) {
                     lang: language(),
                     lines: mtr_lines(),
                     favourites,
-                    on_close: move |_| request_navigation_back(),
+                    on_close: move |_| {
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    },
                 }
             }
             // One SearchScreen instance for both states: while open it fills
@@ -3121,7 +3221,14 @@ if (window.__hkMeasurePill !== measurePill) {
                     closing: SEARCH_CLOSING(),
                     prewarm: prewarm_search,
                     under: under_search_page.is_some() && !SEARCH_CLOSING(),
-                    on_close: move |_| request_navigation_back(),
+                    on_close: move |_| {
+                        close_navigation_back(
+                            screen,
+                            navigation_stack,
+                            stop_history,
+                            selected_stop,
+                        );
+                    },
                     on_open: move |route| {
                         let same_route = matches!(screen(), Screen::Route(current) if current == route);
                         if !same_route {
@@ -3267,6 +3374,12 @@ fn push_navigation(mut screen: Signal<Screen>, mut stack: Signal<Vec<Screen>>, n
     if stack.peek().last() == Some(&next) {
         return;
     }
+    if !matches!(
+        next,
+        Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) | Screen::WalkNavigation(_)
+    ) {
+        amenities::clear_amenity_map_pin();
+    }
     let previous = stack.peek().last().cloned();
     stack.write().push(next.clone());
     screen.set(next.clone());
@@ -3343,10 +3456,6 @@ async fn wait_for_navigation_paint() {
     )
     .join::<bool>()
     .await;
-}
-
-fn request_navigation_back() {
-    document::eval("window.history.back();");
 }
 
 /// Close buttons already know the rider wants to leave the top page. Handle
@@ -3586,6 +3695,7 @@ if (clipExit) {{
     document.body.classList.add("morph-closing");
 }}
 if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")) {{
+    window.__hkExitingEl = el;
     const gestureRect = clipExit && el.classList.contains("back-dragging")
         ? el.getBoundingClientRect() : null;
     const routeSearchReturn = window.__hkPrepareRouteSearchReturn?.(el);
@@ -3695,14 +3805,16 @@ if (el && !el.hasAttribute("data-dismissed") && !el.hasAttribute("data-closing")
                 };
                 // The page below was never gone — suppress its push-in while
                 // the closing page leaves on top of it, and give Home the
-                // same reveal bounce a pull-dismiss produces.
+                // same reveal bounce a pull-dismiss produces. Keep
+                // `nav-exiting*` and `morph-closing` on `body` until after
+                // `screen.set(final_next)` has painted so kept-alive layers
+                // underneath (e.g. `.amenity-screen.under-spot`) never blink
+                // hidden for a frame between class removal and DOM unmount.
                 document::eval(
-                    r#"document.body.classList.remove("nav-exiting", "nav-exiting-search", "nav-exiting-journey", "morph-closing");
-document.documentElement.dataset.morphActive = "";
-document.documentElement.dataset.morphDone = "";
-window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();
+                    r#"window.__hkMorphFlipCancel && window.__hkMorphFlipCancel();
 document.body.classList.add("nav-return");
-setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
+clearTimeout(window.__hkNavReturnTimer);
+window.__hkNavReturnTimer = setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 );
                 if !leaving_route
                     && !is_home_family(&leaving_screen)
@@ -3729,6 +3841,38 @@ setTimeout(() => document.body.classList.remove("nav-return"), 400);"#,
                 }
                 refit_revealed_page(&final_next, &leaving_screen);
                 *NAV_EXITING.write() = false;
+                document::eval(
+                    r#"(() => {
+const exiting = window.__hkExitingEl;
+const clearExitClasses = () => {
+    if (window.__hkExitingEl !== exiting) return;
+    window.__hkExitingEl = null;
+    document.body.classList.remove("nav-exiting", "nav-exiting-search", "nav-exiting-journey", "morph-closing");
+    if (!window.__hkMorphPending) {
+        document.documentElement.dataset.morphActive = "";
+        document.documentElement.dataset.morphDone = "";
+    }
+};
+if (!exiting || !exiting.isConnected) {
+    clearExitClasses();
+    return;
+}
+const root = document.querySelector(".app-shell") || document.body;
+let timer;
+const obs = new MutationObserver(() => {
+    if (!exiting.isConnected) {
+        clearTimeout(timer);
+        obs.disconnect();
+        clearExitClasses();
+    }
+});
+obs.observe(root, { childList: true, subtree: true });
+timer = setTimeout(() => {
+    obs.disconnect();
+    clearExitClasses();
+}, 250);
+})();"#,
+                );
             });
             return;
         }

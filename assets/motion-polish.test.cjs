@@ -331,3 +331,13 @@ test('search prompt flips whole words instead of em-positioned Latin letters', (
   assert.doesNotMatch(app, /left:\s*\{index\}em/);
   assert.match(css, /\.search-word-layer \{[\s\S]*position: absolute/);
 });
+
+test('amenity finder and spot transitions avoid return flash and exit smoothly', () => {
+  assert.match(css, /body\.nav-return \.amenity-screen,[\s\S]*body\.nav-return \.amenity-spot-label \{/);
+  assert.match(css, /body\.nav-exiting \.app-shell:has\(> \.amenity-spot\[data-closing\]\) > \.amenity-screen\.under-spot,\s*body\.nav-exiting \.app-shell:has\(> \.walk-nav\[data-closing\]\) > \.amenity-spot\.nav-under \{\s*visibility: visible !important;\s*opacity: 1;\s*animation: none;/);
+  assert.match(css, /html\[data-morph-active="amenity"\] body:not\(\.nav-exiting\) \.amenity-screen\.under-spot \{\s*visibility: visible;/);
+  assert.match(css, /\.app-shell:has\(> \.amenity-screen:not\(\[data-closing\]\)\) \.home-overlay/);
+  assert.match(css, /\.amenity-screen\[data-closing\] \.amenity-sheet \{\s*animation: amenity-sheet-exit/);
+  assert.match(css, /\.nav-under \* \{\s*pointer-events: none !important;/);
+  assert.match(app, /screen\.set\(final_next\.clone\(\)\);[\s\S]*!exiting\.isConnected[\s\S]*clearExitClasses\(\)/);
+});

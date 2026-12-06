@@ -1,5 +1,6 @@
 package dev.dioxus.main
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,15 +12,17 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import kotlin.math.ceil
+import android.os.SystemClock
 
 class LiveUpdateNotifier private constructor(private val context: Context) {
     val unpinEvents = UnpinEvents()
     private val manager = context.getSystemService(NotificationManager::class.java)
+    private val alarmManager = context.getSystemService(AlarmManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private var pinned: RoutePin? = null
     private val refresh = object : Runnable {
         override fun run() {
+            main.removeCallbacks(this)
             val route = pinned ?: return
             val remaining = route.departureEpochMs - System.currentTimeMillis()
             if (remaining <= 0) {
@@ -32,7 +35,8 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
             }
             try {
                 manager.notify(ID, notification(route, remaining))
-                main.postDelayed(this, minOf(20_000L, remaining))
+                main.postDelayed(this, nextRefreshDelayMs(remaining))
+                scheduleBackgroundRefresh(remaining)
             } catch (_: SecurityException) {
                 clear()
             }
@@ -50,11 +54,35 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
         refresh.run()
     }
 
+    fun refreshNow() {
+        refresh.run()
+    }
+
     fun clear(notifyWebView: Boolean = true) {
         pinned = null
         main.removeCallbacks(refresh)
+        runCatching { alarmManager?.cancel(refreshAlarmIntent()) }
         manager.cancel(ID)
         if (notifyWebView) unpinEvents.dispatch()
+    }
+
+    private fun refreshAlarmIntent(): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        REFRESH_REQUEST_CODE,
+        Intent(context, UnpinRouteReceiver::class.java).setAction(UnpinRouteReceiver.ACTION_REFRESH),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun scheduleBackgroundRefresh(remaining: Long) {
+        val triggerAt = SystemClock.elapsedRealtime() + nextLabelBoundaryDelayMs(remaining)
+        val pending = refreshAlarmIntent()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 23) {
+                alarmManager?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME, triggerAt, pending)
+            } else {
+                alarmManager?.set(AlarmManager.ELAPSED_REALTIME, triggerAt, pending)
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -65,21 +93,18 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
             else Color.rgb(0, 105, 92)
         val progress = (((route.windowMs - remaining).coerceIn(0, route.windowMs).toDouble() /
             route.windowMs) * 1000).toInt()
-        val minutes = ceil(remaining / 60_000.0).toInt()
+        val etaLabel = formatEtaLabel(remaining)
         val cancel = PendingIntent.getBroadcast(context, 0,
             Intent(context, UnpinRouteReceiver::class.java).setAction(UnpinRouteReceiver.ACTION),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         builder.setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("${route.route} → ${route.destination}")
-            .setContentText("${route.stop} · $minutes min")
+            .setContentText("${route.stop} · $etaLabel")
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setColor(accent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setWhen(route.departureEpochMs)
-            .setShowWhen(true)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setShowWhen(false)
             .setDeleteIntent(cancel)
             .addAction(Notification.Action.Builder(
                 Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
@@ -97,10 +122,8 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
                 .setProgressSegments(listOf(segment))
                 .setProgress(progress)
                 .setProgressTrackerIcon(Icon.createWithResource(context, android.R.drawable.ic_menu_directions)))
+                .setShortCriticalText(etaLabel)
                 .setRequestPromotedOngoing(true)
-            // No shortCriticalText: it has the highest chip precedence and
-            // would replace SystemUI's live countdown chronometer with a
-            // stale app-generated minute label.
         } else {
             builder.setProgress(1000, progress, false)
         }
@@ -110,8 +133,40 @@ class LiveUpdateNotifier private constructor(private val context: Context) {
     companion object {
         private const val CHANNEL = "hk_departure"
         private const val ID = 1701
+        private const val REFRESH_REQUEST_CODE = 1
+        private const val REFRESH_INTERVAL_MS = 20_000L
+        private const val MINUTE_MS = 60_000L
+        private const val MINUTE_BOUNDARY_BUFFER_MS = 50L
         private var instance: LiveUpdateNotifier? = null
         fun get(context: Context): LiveUpdateNotifier = instance ?: LiveUpdateNotifier(context.applicationContext)
             .also { instance = it }
+
+        // Match src/api/mod.rs `minutes_until_at`: truncate to whole seconds,
+        // then round half away from zero so notification ETA matches the app.
+        internal fun roundedMinutes(remainingMs: Long): Int {
+            val seconds = (remainingMs.coerceAtLeast(0L)) / 1_000L
+            return ((seconds + 30L) / 60L).toInt()
+        }
+
+        internal fun formatEtaLabel(remainingMs: Long): String {
+            val minutes = roundedMinutes(remainingMs)
+            if (minutes <= 0) return "Now"
+            if (minutes < 60) return "${minutes}min"
+            val hours = minutes / 60
+            val mins = minutes % 60
+            return if (mins == 0) "${hours}h" else "${hours}h${mins}m"
+        }
+
+        internal fun nextLabelBoundaryDelayMs(remainingMs: Long): Long {
+            if (remainingMs <= 0L) return 1L
+            val minutes = roundedMinutes(remainingMs)
+            if (minutes <= 0) return remainingMs
+            val thresholdMs = minutes * MINUTE_MS - 30_000L
+            val untilFlip = (remainingMs - thresholdMs).coerceAtLeast(1L)
+            return minOf(untilFlip + MINUTE_BOUNDARY_BUFFER_MS, remainingMs).coerceAtLeast(1L)
+        }
+
+        internal fun nextRefreshDelayMs(remainingMs: Long): Long =
+            minOf(REFRESH_INTERVAL_MS, nextLabelBoundaryDelayMs(remainingMs))
     }
 }
