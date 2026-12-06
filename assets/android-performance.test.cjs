@@ -189,6 +189,11 @@ test('startup defers non-home work and nearby ETA fanout is globally capped', ()
   assert.match(app, /accuracy <= WALK_ARRIVAL_RADIUS_M/);
   assert.match(bridge, /else if \(!anyWatchProviderEnabled\(\)\) [\s\S]*?emitLocationError\("unavailable"\)/);
   assert.match(bridge, /override fun onProviderDisabled\(provider: String\)[\s\S]*?emitLocationError\("unavailable"\)/);
+  assert.match(app, /if rerouting\(\) \|\| fix\.unavailable \|\| fix\.denied/);
+  assert.ok(
+    app.indexOf('} else if fix.unavailable {') < app.indexOf('} else if off_route() {'),
+    'location unavailable must take priority over a stale off-route card',
+  );
   assert.match(nearby, /gmb_service_minutes\(&etas, &service\)\.is_some\(\)\s*\|\|/);
   assert.doesNotMatch(nearby, /operator_timeout\(/);
   const acquisitions = nearby.match(/eta_slot\(\)\.await/g) || [];

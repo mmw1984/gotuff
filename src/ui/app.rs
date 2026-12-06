@@ -10644,13 +10644,13 @@ fn WalkNavigationScreen(
     });
 
     let reroute = move |_| {
-        if rerouting() {
+        let fix = telemetry();
+        if rerouting() || fix.unavailable || fix.denied {
             return;
         }
         haptic(Haptic::Light);
         rerouting.set(true);
         let plan = active_plan();
-        let fix = telemetry();
         spawn(async move {
             let from = api::journey::Coordinates {
                 lat: fix.lat,
@@ -10710,9 +10710,10 @@ fn WalkNavigationScreen(
             .replace("目的地", &plan.dest_label)
             .replace("Destination", &plan.dest_label)
     });
+    let location_blocked = fix.unavailable || fix.denied;
     let card_class = if arrived() {
         "walk-nav-instruction arrived"
-    } else if off_route() {
+    } else if off_route() && !location_blocked {
         "walk-nav-instruction off-route"
     } else {
         "walk-nav-instruction"
@@ -10724,6 +10725,16 @@ fn WalkNavigationScreen(
                     div { class: "walk-nav-instruction-body",
                         strong { class: "walk-nav-distance", "{text(lang, Text::Arrived)}" }
                         span { class: "walk-nav-text", "{plan.dest_label}" }
+                    }
+                } else if fix.unavailable {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "{text(lang, Text::LocationUnavailable)}" }
+                        span { class: "walk-nav-text", "{text(lang, Text::EnableLocationHint)}" }
+                    }
+                } else if fix.denied {
+                    div { class: "walk-nav-instruction-body",
+                        strong { class: "walk-nav-distance", "{text(lang, Text::NoLocationPermission)}" }
+                        span { class: "walk-nav-text", "{text(lang, Text::GrantLocationHint)}" }
                     }
                 } else if off_route() {
                     div { class: "walk-nav-instruction-body",
@@ -10741,16 +10752,6 @@ fn WalkNavigationScreen(
                         disabled: rerouting(),
                         onclick: reroute,
                         "{text(lang, Text::Replan)}"
-                    }
-                } else if fix.unavailable {
-                    div { class: "walk-nav-instruction-body",
-                        strong { class: "walk-nav-distance", "{text(lang, Text::LocationUnavailable)}" }
-                        span { class: "walk-nav-text", "{text(lang, Text::EnableLocationHint)}" }
-                    }
-                } else if fix.denied {
-                    div { class: "walk-nav-instruction-body",
-                        strong { class: "walk-nav-distance", "{text(lang, Text::NoLocationPermission)}" }
-                        span { class: "walk-nav-text", "{text(lang, Text::GrantLocationHint)}" }
                     }
                 } else {
                     ManeuverIcon { maneuver }
