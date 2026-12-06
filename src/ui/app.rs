@@ -8469,6 +8469,9 @@ fn MtrStationSheet(
                         .map_err(|error| error.to_string()),
                 ));
                 Delay::new(Duration::from_secs(30)).await;
+                while !*APP_FOREGROUND.peek() {
+                    Delay::new(Duration::from_secs(1)).await;
+                }
             }
         }
     });
@@ -10936,7 +10939,7 @@ fn SearchWord(#[props(default = false)] live: bool, lang: Lang) -> Element {
     use_future(move || async move {
         loop {
             Delay::new(Duration::from_secs(5)).await;
-            if is_live() {
+            if is_live() && *APP_FOREGROUND.peek() {
                 let current = *SEARCH_WORD_FLIPPED.peek();
                 *SEARCH_WORD_FLIPPED.write() = !current;
             }
