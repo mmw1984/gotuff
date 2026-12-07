@@ -7273,10 +7273,13 @@ fn RouteDetail(
                                 }
                                 div { class: if earlier_expanded() { "timeline-earlier open" } else { "timeline-earlier" },
                                     div { class: "timeline-earlier-in",
-                                        if earlier_expanded() {
-                                            for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
-                                                {render_stop(index, stop)}
-                                            }
+                                        // Earlier stops stay mounted while collapsed: unmounting them
+                                        // on close made the rows vanish instantly and left an empty
+                                        // box shrinking behind them. visibility:hidden in the
+                                        // collapsed state keeps them out of hit-testing, keyboard
+                                        // and the a11y tree.
+                                        for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
+                                            {render_stop(index, stop)}
                                         }
                                     }
                                 }

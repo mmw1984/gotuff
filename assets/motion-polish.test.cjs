@@ -56,6 +56,12 @@ test('prewarmed Search does not hide the Home search pill', () => {
   assert.match(mapping[1], /:not\(\.search-prewarm\)/);
 });
 
+test('earlier timeline stops stay mounted for the collapse animation', () => {
+  const block = app.match(/timeline-earlier-in[\s\S]{0,600}?route_stops\.iter\(\)/);
+  assert.ok(block);
+  assert.doesNotMatch(block[0], /if earlier_expanded\(\) \{/);
+});
+
 test('MTR exit markers release will-change after their entrance', () => {
   const factory = map.match(/function mtrExitMarkerElement\(exit\) \{[\s\S]*?function updateMtrExitMarkers/);
   assert.ok(factory);
