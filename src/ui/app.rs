@@ -9275,6 +9275,16 @@ fn FavouritesSheet(
     rsx! {
         div {
             class: "sheet-backdrop favourites-backdrop",
+            onpointerdown: move |event| {
+                // A fresh pointerdown while a drag is still active can only
+                // mean the old drag's release was lost in the reordered DOM
+                // — a single pointer cannot press twice, and reorder is a
+                // one-handed gesture. Finish it instead of leaving the card
+                // lifted in the dragging state forever.
+                if drag().is_some_and(|state| state.pointer_id != event.pointer_id()) {
+                    finish_drag();
+                }
+            },
             onpointermove: move |event| {
                 let Some(state) = drag() else {
                     return;
@@ -9291,6 +9301,9 @@ fn FavouritesSheet(
                     if let Some(state) = drag.write().as_mut() {
                         state.current = target;
                     }
+                    // Save on every step, not just at release: a lost
+                    // pointerup must not roll the order back on restart.
+                    store::save(&favourites.peek());
                 }
             },
             onpointerup: move |event| {
@@ -9484,25 +9497,39 @@ fn FavouriteCard(
                         let start_y = event.client_coordinates().y;
                         let pointer_id = event.pointer_id();
                         haptic(Haptic::Light);
+                        // The drag state must exist from the very first
+                        // frame: the pointerup ending a quick drag can land
+                        // before the async measurement roundtrip finishes,
+                        // and a state that appears after its own release is
+                        // never cleared — the card stayed lifted in the
+                        // dragging state forever.
+                        drag.set(Some(FavouriteDrag {
+                            pointer_id,
+                            start_y,
+                            row_height: 64.0,
+                            from: index,
+                            current: index,
+                        }));
                         spawn(async move {
                             let evaluation = document::eval(&format!(
                                 "try {{ document.querySelectorAll(\".favourite-grip\")[{index}].setPointerCapture({pointer_id}); }} catch (_) {{}}\
                                  const card = document.querySelector(\".favourites-list .favourite-card\");\
                                  return card ? card.getBoundingClientRect().height + 9 : 0;"
                             ));
-                            let row_height = evaluation
-                                .join::<f64>()
-                                .await
-                                .ok()
-                                .filter(|height| *height >= 8.0)
-                                .unwrap_or(64.0);
-                            drag.set(Some(FavouriteDrag {
-                                pointer_id,
-                                start_y,
-                                row_height,
-                                from: index,
-                                current: index,
-                            }));
+                            let Ok(height) = evaluation.join::<f64>().await else {
+                                return;
+                            };
+                            if height < 8.0 {
+                                return;
+                            }
+                            // Refine the measurement only while this drag is
+                            // still active — writing into a later drag (or
+                            // resurrecting a finished one) corrupts the state.
+                            if let Some(state) = drag.write().as_mut() {
+                                if state.pointer_id == pointer_id {
+                                    state.row_height = height;
+                                }
+                            }
                         });
                     },
                     AssetMaskIcon {
