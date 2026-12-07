@@ -1900,45 +1900,68 @@ const METRES_PER_DEGREE: f64 = 111_194.9;
 /// Walking speed used when PedRoute returns a path but no usable directions.
 const WALK_METRES_PER_MINUTE: f64 = 75.0;
 
-/// Open water in the middle of Victoria Harbour, traced conservatively
-/// inside the shoreline so waterfront promenades and piers stay outside.
-/// There is no pedestrian harbour crossing at all, so a straight line
-/// through this water cannot be walked — and any real footpath detouring
-/// around the harbour is nothing like the straight-line estimate the
-/// offline walk synthesis uses, so offering it would strand the rider.
-/// (lon, lat) vertices, clockwise.
-const HARBOUR_WATER: &[(f64, f64)] = &[
+/// Open water in and around Victoria Harbour, traced conservatively inside
+/// the shoreline so waterfront promenades and piers stay outside. There is
+/// no pedestrian harbour crossing at all, so a straight line through this
+/// water cannot be walked — and any real footpath detouring around the
+/// harbour is nothing like the straight-line estimate the offline walk
+/// synthesis uses, so offering it would strand the rider.
+/// (lon, lat) vertices per polygon, clockwise.
+const HARBOUR_WATER: &[&[(f64, f64)]] = &[
     // Central harbour core, south of the Tsim Sha Tsui peninsula tip and
-    // north of the island piers.
-    (114.148, 22.2890),
-    (114.150, 22.2922),
-    (114.170, 22.2925),
-    (114.182, 22.2925),
-    // Eastern mid-channel band: the island shore bulges north past North
-    // Point, so the south edge stays clear of it — shore-parallel walks
-    // along the island north coast must never clip the polygon.
-    (114.205, 22.2955),
-    (114.222, 22.2935),
-    (114.222, 22.2915),
-    (114.205, 22.2925),
-    (114.190, 22.2910),
-    (114.175, 22.2895),
-    (114.160, 22.2890),
+    // north of the island piers, extended into the eastern mid-channel
+    // band. The island shore bulges north past North Point, so the south
+    // edge stays clear of it — shore-parallel walks along the island
+    // north coast must never clip the polygon.
+    &[
+        (114.148, 22.2890),
+        (114.150, 22.2922),
+        (114.170, 22.2925),
+        (114.182, 22.2925),
+        (114.205, 22.2955),
+        (114.222, 22.2935),
+        (114.222, 22.2915),
+        (114.205, 22.2925),
+        (114.190, 22.2910),
+        (114.175, 22.2895),
+        (114.160, 22.2890),
+    ],
+    // Western harbour and Sulphur Channel, south of the West Kowloon
+    // reclamation and north of the Kennedy Town shore.
+    &[
+        (114.118, 22.2870),
+        (114.122, 22.2935),
+        (114.140, 22.2955),
+        (114.147, 22.2930),
+        (114.147, 22.2895),
+        (114.130, 22.2875),
+    ],
+    // Lei Yue Mun channel, between the Shau Kei Wan shore and Yau Tong.
+    &[
+        (114.222, 22.2885),
+        (114.228, 22.2928),
+        (114.238, 22.2932),
+        (114.243, 22.2900),
+        (114.238, 22.2868),
+        (114.228, 22.2865),
+    ],
 ];
 
 fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
-    let mut inside = false;
-    let n = HARBOUR_WATER.len();
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = HARBOUR_WATER[i];
-        let (xj, yj) = HARBOUR_WATER[j];
-        if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
-            inside = !inside;
+    HARBOUR_WATER.iter().any(|polygon| {
+        let mut inside = false;
+        let n = polygon.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = polygon[i];
+            let (xj, yj) = polygon[j];
+            if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
+                inside = !inside;
+            }
+            j = i;
         }
-        j = i;
-    }
-    inside
+        inside
+    })
 }
 
 /// Does the straight line between the endpoints pass through harbour
@@ -3498,6 +3521,18 @@ mod tests {
             assert!(
                 crosses_harbour_water(tst, destination),
                 "TST to {destination:?} crosses the harbour"
+            );
+        }
+        // The western harbour and Lei Yue Mun channel are just as uncrossable.
+        for (from, to) in [
+            (pt(22.2835, 114.1350), pt(22.3020, 114.1550)), // HKU to West Kowloon
+            (pt(22.2815, 114.1280), tst),                   // Kennedy Town to TST
+            (pt(22.2850, 114.2220), pt(22.2970, 114.2370)), // Sai Wan Ho to Yau Tong
+            (pt(22.2910, 114.2000), pt(22.3100, 114.2250)), // North Point to Kwun Tong
+        ] {
+            assert!(
+                crosses_harbour_water(from, to),
+                "{from:?} to {to:?} crosses unwalkable water"
             );
         }
         // Land-side trips must never be suppressed — including walks along
