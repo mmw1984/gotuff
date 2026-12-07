@@ -6040,7 +6040,10 @@ fn FerryDetail(
                                     .format("%H:%M")
                                     .to_string();
                                 rsx! {
-                            div { class: "ferry-sailing", key: "{dep.trip_id}",
+                            // Frequency-based trips share one trip_id across
+                            // every sailing they spawn — the key needs the
+                            // departure time or rows reconcile onto each other.
+                            div { class: "ferry-sailing", key: "{dep.trip_id}-{dep.departure_time.timestamp()}",
                                 span { class: "ferry-sailing-clock",
                                     "{clock}"
                                 }
