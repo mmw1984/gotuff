@@ -1393,11 +1393,15 @@ pub fn App() -> Element {
             let mut batches = batches;
             loop {
                 if *screen.peek() != Screen::Home || !*APP_FOREGROUND.peek() {
-                    // A network fetch already in flight when Home was hidden is
-                    // allowed to finish; after that the task exits instead of
-                    // waking underneath Search or Route. Returning Home starts
-                    // a fresh task through the effect above.
-                    break;
+                    // Idle instead of exiting: the effect above is supposed to
+                    // respawn this task when Home returns, but if that respawn
+                    // is ever missed the nearby sheet freezes forever — rows
+                    // were observed stuck for minutes until a lucky navigation
+                    // restarted the effect. Sleeping here costs nothing (no
+                    // network while hidden) and the loop simply resumes
+                    // fetching when Home is visible again.
+                    Delay::new(Duration::from_secs(2)).await;
+                    continue;
                 }
                 // Re-evaluate schedule windows + static ETAs each tick so
                 // routes appear/disappear as their service windows move.
@@ -1410,8 +1414,6 @@ pub fn App() -> Element {
                     |operator, rows| {
                         if batches[operator].is_empty() && rows.is_empty() {
                             return;
-                        }
-                        if operator == 6 {
                         }
                         batches[operator] = rows;
                     },
@@ -4573,28 +4575,37 @@ fn NearbyRows(
                                                 }
                                                 strong {
                                                 class: "nearby-eta-num",
-                                                {
-                                                    let label = minutes.to_string();
-                                                    let len = label.chars().count();
-                                                    let digits = label
-                                                        .chars()
-                                                        .enumerate()
-                                                        .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
-                                                        .collect::<Vec<_>>();
-                                                    rsx! {
-                                                        for (i, ch, delay) in digits {
-                                                            span {
-                                                                key: "{i}-{ch}",
-                                                                class: "eta-digit",
-                                                                style: "animation-delay: {delay}ms;",
-                                                                "{ch}"
+                                                if minutes <= 0 {
+                                                    // A train standing at the platform is not
+                                                    // "0 minutes away" — speak the arrival state
+                                                    // like the route detail does.
+                                                    span { class: "eta-digit", "{text(lang, Text::ArrivingNow)}" }
+                                                } else {
+                                                    {
+                                                        let label = minutes.to_string();
+                                                        let len = label.chars().count();
+                                                        let digits = label
+                                                            .chars()
+                                                            .enumerate()
+                                                            .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
+                                                            .collect::<Vec<_>>();
+                                                        rsx! {
+                                                            for (i, ch, delay) in digits {
+                                                                span {
+                                                                    key: "{i}-{ch}",
+                                                                    class: "eta-digit",
+                                                                    style: "animation-delay: {delay}ms;",
+                                                                    "{ch}"
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
                                             }
-                                            span { "{text(lang, Text::MinutesUnit)}" }
+                                            if minutes > 0 {
+                                                span { "{text(lang, Text::MinutesUnit)}" }
+                                            }
                                         } else {
                                             span { class: "nearby-no-eta", "—" }
                                         }
