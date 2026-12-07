@@ -53,7 +53,8 @@ translations! {
     NoStopData => "暫時未有車站資料", "No stop data available";
     NoArrivalData => "暫時未有到站資料", "No arrival data available";
     NoScheduleData => "暫時未有班次資料", "No schedules available";
-    Arriving => "Now", "Now";
+    Arriving => "開出", "Leaving now";
+    ArrivingNow => "到站", "Now";
     FullRoute => "睇完整路線", "Full route";
     CollapseRoute => "收起路線", "Collapse route";
 
@@ -258,7 +259,7 @@ translations! {
     TramScheduled => "預定", "Sched.";
     TerminusDepartures => "總站出發", "Terminus departures";
     AllDirections => "所有方向", "All directions";
-    DepartingSoon => "Now", "Now";
+    DepartingSoon => "即將開出", "Departing soon";
     ServiceNotice => "服務通告", "Service update";
     DismissToday => "今日不再顯示", "Not today";
     DismissForever => "永久忽略", "Never show again";
@@ -361,7 +362,7 @@ pub fn favourite_stop_count(lang: Lang, count: usize) -> String {
 /// Formats an ETA in minutes. Zero and overdue ETAs both display as arriving.
 pub fn format_minutes(lang: Lang, minutes: Option<i64>) -> String {
     match minutes {
-        Some(..=0) => text(lang, Text::Arriving).to_owned(),
+        Some(..=0) => text(lang, Text::ArrivingNow).to_owned(),
         Some(minutes) => minute_count(lang, minutes),
         None => text(lang, Text::NoData).to_owned(),
     }

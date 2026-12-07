@@ -7359,7 +7359,7 @@ fn RouteDetail(
                                                     key: "{key}",
                                                     class: "wrc-eta",
                                                     span {
-                                                        class: "{eta_num_class(&eta.label, eta.live)}",
+                                                        class: "{eta_num_class(&eta.label, eta.live, eta.minutes)}",
                                                         span { class: "eta-digits",
                                                         {
                                                             let label = eta.label.as_str();
@@ -8289,7 +8289,7 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
 }
 
 fn tram_route_eta_label(departure: &tram::Departure, _lang: Lang) -> String {
-    format_route_minutes(departure.minutes_until)
+    format_route_minutes(departure.minutes_until, _lang)
 }
 
 async fn fetch_route_etas(
@@ -8480,7 +8480,7 @@ async fn fetch_route_etas(
                     .into_iter()
                     .take(3)
                     .map(|minutes| EtaDisplay {
-                        label: format_route_minutes(minutes),
+                        label: format_route_minutes(minutes, lang),
                         clock: clock_from_minutes(minutes),
                         live: true,
                         minutes: Some(minutes),
@@ -8504,7 +8504,7 @@ async fn fetch_route_etas(
                 })
                 .take(3)
                 .map(|(minutes, departure_epoch_ms)| EtaDisplay {
-                    label: format_route_minutes(minutes),
+                    label: format_route_minutes(minutes, lang),
                     clock: clock_from_minutes(minutes),
                     live: true,
                     minutes: Some(minutes),
@@ -8573,15 +8573,17 @@ fn departure_wait_ms(rounded_minutes: i64, departure_epoch_ms: Option<i64>, now_
 
 /// Big ETA number cell: any unexpected long word label gets the smaller .text
 /// variant so it stays on one line inside the narrow cell.
-fn eta_num_class(label: &str, live: bool) -> String {
+fn eta_num_class(label: &str, live: bool, minutes: Option<i64>) -> String {
     let mut class = String::from("wrc-eta-num");
     if live {
         class.push_str(" live");
     }
-    // "Now" is the primary zero-minute state and keeps the big numeric size;
-    // longer word labels use the compact text variant.
+    // The zero-minute state is the primary readout and keeps the big
+    // numeric size in either language; longer word labels use the compact
+    // text variant.
     let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
-    if is_word && label != "Now" {
+    let is_now = minutes.is_some_and(|minutes| minutes <= 0);
+    if is_word && !is_now {
         class.push_str(" text");
     }
     class
@@ -8640,7 +8642,7 @@ fn joint_counterpart(route: &BusRoute) -> Option<(&'static str, &'static str)> {
 fn eta_display(value: Option<&str>, lang: Lang) -> EtaDisplay {
     let minutes = value.and_then(|value| api::minutes_until(Some(value)));
     let label = minutes
-        .map(format_route_minutes)
+        .map(|minutes| format_route_minutes(minutes, lang))
         .unwrap_or_else(|| text(lang, Text::NoData).to_owned());
     EtaDisplay {
         label,
@@ -8754,9 +8756,9 @@ fn remove_favourite(mut favourites: Signal<Vec<Favourite>>, item: &Favourite) {
     favourites.set(items);
 }
 
-pub fn format_route_minutes(minutes: i64) -> String {
+pub fn format_route_minutes(minutes: i64, lang: Lang) -> String {
     if minutes <= 0 {
-        "Now".to_owned()
+        text(lang, Text::ArrivingNow).to_owned()
     } else if minutes < 60 {
         format!("{minutes}m")
     } else {
@@ -8916,7 +8918,7 @@ fn MtrStationSheet(
                                                 div { class: "train-eta",
                                                     match train.minutes() {
                                                         Some(minutes) => rsx! {
-                                                            strong { "{format_route_minutes(minutes)}" }
+                                                            strong { "{format_route_minutes(minutes, lang)}" }
                                                             span { "{text(lang, Text::MinutesUnit)}" }
                                                             LiveEtaIcon {}
                                                         },
@@ -11596,6 +11598,7 @@ mod tests {
 
     use std::collections::HashSet;
 
+    use crate::i18n::Lang;
     use super::{
         default_search_entries, departure_wait_ms, eta_num_class, format_route_minutes,
         pin_eta_candidate, search_entries, tram_route_eta_label,
@@ -11675,18 +11678,20 @@ mod tests {
 
     #[test]
     fn route_minutes_are_formatted_for_the_map_sheet() {
-        assert_eq!(format_route_minutes(0), "Now");
-        assert_eq!(format_route_minutes(7), "7m");
-        assert_eq!(format_route_minutes(60), "1h00m");
-        assert_eq!(format_route_minutes(70), "1h10m");
+        assert_eq!(format_route_minutes(0, Lang::En), "Now");
+        assert_eq!(format_route_minutes(0, Lang::ZhHk), "到站");
+        assert_eq!(format_route_minutes(7, Lang::En), "7m");
+        assert_eq!(format_route_minutes(60, Lang::En), "1h00m");
+        assert_eq!(format_route_minutes(70, Lang::En), "1h10m");
     }
 
     #[test]
     fn now_keeps_the_big_eta_size() {
-        assert_eq!(eta_num_class("Now", true), "wrc-eta-num live");
-        assert_eq!(eta_num_class("7m", true), "wrc-eta-num live");
-        assert_eq!(eta_num_class("即將開出", true), "wrc-eta-num live text");
-        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "Now");
+        assert_eq!(eta_num_class("Now", true, Some(0)), "wrc-eta-num live");
+        assert_eq!(eta_num_class("7m", true, Some(7)), "wrc-eta-num live");
+        assert_eq!(eta_num_class("即將開出", true, None), "wrc-eta-num live text");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "到站");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(0)), "Now");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(3)), "3 分鐘");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(3)), "3 min");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, None), "No data available");
@@ -11733,13 +11738,13 @@ mod tests {
             route_code: None,
             tram_no: None,
         };
-        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "Now");
+        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "到站");
 
         let departing = crate::api::tram::Departure {
             estimated_dep_time: Some("2026-11-26T22:00:00+08:00".into()),
             ..departure
         };
-        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "Now");
+        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "到站");
     }
 
     #[test]
