@@ -50,6 +50,12 @@ test('search morph keyframes stay off layout and shadow paint properties', () =>
   assert.match(css, /\.route-keypad button:active::before \{\s*animation: keypad-key-hit-fill/);
 });
 
+test('prewarmed Search does not hide the Home search pill', () => {
+  const mapping = map.match(/"shell-has-search":\s*"([^"]+)"/);
+  assert.ok(mapping);
+  assert.match(mapping[1], /:not\(\.search-prewarm\)/);
+});
+
 test('MTR exit markers release will-change after their entrance', () => {
   const factory = map.match(/function mtrExitMarkerElement\(exit\) \{[\s\S]*?function updateMtrExitMarkers/);
   assert.ok(factory);

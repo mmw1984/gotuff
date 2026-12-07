@@ -679,7 +679,10 @@
     "shell-has-active-route": ":scope > .route-detail:not([data-dismissed])",
     "shell-has-dismissed-route": ":scope > .route-detail[data-dismissed]",
     "shell-has-station": ":scope > .sheet-backdrop > .station-sheet",
-    "shell-has-search": ":scope > .search-screen",
+    // The hidden prewarm is a full .search-screen so its subtree styles and
+    // rasterizes ahead of the first open, but it must not count as an open
+    // Search here — shell-has-search hides the Home pill that opens it.
+    "shell-has-search": ":scope > .search-screen:not(.search-prewarm)",
     "shell-has-cover-page": ":scope > :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen)",
     "shell-has-closing-walk": ":scope > .walk-nav[data-closing]",
     "shell-has-open-walk": ":scope > .walk-nav:not([data-closing])",
