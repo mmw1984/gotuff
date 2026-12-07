@@ -42,6 +42,11 @@ test('search morph keyframes stay off layout and shadow paint properties', () =>
     assert.doesNotMatch(body, /^\s*(inset|border-radius|box-shadow)\s*:/m, `${name} must not animate layout/paint-heavy geometry`);
   }
   assert.match(css, /\.search-keypad-fill \{\s*animation: search-b-bubble-open/);
+  const keypadHit = keyframes.find(([name]) => name === 'keypad-key-hit');
+  assert.ok(keypadHit);
+  assert.doesNotMatch(keypadHit[1], /^\s*(inset|border-radius|box-shadow|background(?:-color)?)\s*:/m);
+  assert.match(css, /\.route-keypad button::before \{[^}]*opacity: 0/);
+  assert.match(css, /\.route-keypad button:active::before \{\s*animation: keypad-key-hit-fill/);
 });
 
 test('Search prewarm is re-armed after each closing animation', () => {

@@ -2346,34 +2346,59 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .route-keypad button {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
   transition:
     transform 190ms cubic-bezier(0.2, 1.35, 0.32, 1),
-    border-radius 130ms ease-out,
-    background-color 130ms ease-out,
     color 130ms ease-out;
+}
+
+/* The key highlight is a fixed-shape overlay. Animating only opacity and the
+   button's transform keeps press feedback off layout and repainting geometry. */
+.route-keypad button::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(28, 41, 43, 0.1);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
 }
 
 .route-keypad button:active {
   animation: keypad-key-hit 220ms cubic-bezier(0.2, 1.25, 0.32, 1) both;
 }
 
+.route-keypad button:active::before {
+  animation: keypad-key-hit-fill 220ms cubic-bezier(0.2, 1.25, 0.32, 1) both;
+}
+
 @keyframes keypad-key-hit {
   0% {
-    border-radius: 8px;
-    background: rgba(28, 41, 43, 0);
     transform: scale(1);
   }
 
   38% {
-    border-radius: 16px;
-    background: rgba(28, 41, 43, 0.1);
     transform: scale(0.86);
   }
 
   100% {
-    border-radius: 16px;
-    background: rgba(28, 41, 43, 0.04);
     transform: scale(1);
+  }
+}
+
+@keyframes keypad-key-hit-fill {
+  0% {
+    opacity: 0;
+  }
+
+  38% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0.4;
   }
 }
 
