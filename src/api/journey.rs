@@ -2019,14 +2019,20 @@ fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
 /// water before the first quarter of the line, so any window fixed to the
 /// line's geometry misses them.
 fn crosses_harbour_water(from: Coordinates, to: Coordinates) -> bool {
-    const SAMPLES: usize = 24;
     /// Minimum unbroken wet run that only a genuine crossing can produce.
     const CROSSING_RUN_METRES: f64 = 350.0;
-    let step_metres = distance_metres(from, to) / SAMPLES as f64;
+    // Sample density scales with the line: a fixed count strides so far on
+    // a long line that even a wide crossing catches only a couple of
+    // samples — Causeway Bay to Yau Ma Tei measured 320 m of a 450 m wet
+    // segment at 24 samples, slipping under the gate. One sample every
+    // 25 m measures the run honestly on any line length.
+    let total_metres = distance_metres(from, to);
+    let samples = ((total_metres / 25.0).ceil() as usize).clamp(24, 240);
+    let step_metres = total_metres / samples as f64;
     let mut longest_run = 0usize;
     let mut run = 0usize;
-    for step in 1..SAMPLES {
-        let t = step as f64 / SAMPLES as f64;
+    for step in 1..samples {
+        let t = step as f64 / samples as f64;
         if point_in_harbour_water(
             from.lon + (to.lon - from.lon) * t,
             from.lat + (to.lat - from.lat) * t,
@@ -3664,6 +3670,8 @@ mod tests {
             (pt(22.2794, 114.2289), pt(22.3050, 114.2600)), // Shau Kei Wan to Tseung Kwan O
             (pt(22.2877, 114.1525), pt(22.3048, 114.1614)), // Macao Ferry Terminal to Kowloon Station
             (pt(22.2868, 114.1585), pt(22.3193, 114.1694)), // Central Star Ferry waterfront to Mong Kok
+            (pt(22.2805, 114.1835), pt(22.3125, 114.1700)), // Causeway Bay to Yau Ma Tei
+            (pt(22.2879, 114.2126), pt(22.2880, 114.2370)), // Quarry Bay to Yau Tong
         ] {
             assert!(
                 crosses_harbour_water(from, to),
