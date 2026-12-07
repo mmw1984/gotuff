@@ -293,7 +293,7 @@
     let bottom = 0;
     let left = 0;
     let right = 0;
-    const searchHeader = ".search-screen .search-header";
+    const searchHeader = ".search-screen:not(.search-prewarm) .search-header";
     for (const selector of [searchHeader, ".mode-chips", ".nearby-sheet"]) {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       if (!rect || rect.height <= 0) {
@@ -477,7 +477,7 @@
     // shrink below would fight the release animation. --search-drag-delta
     // seeds search-b-shell-out exactly like a finger drag on the grip does.
     const searchScreen =
-      document.querySelector(".search-screen:not(.search-under)");
+      document.querySelector(".search-screen:not(.search-under):not(.search-prewarm)");
     if (searchScreen && document.documentElement.dataset.searchAnim === "b") {
       clearTimeout(backTimer);
       if (!backPanel) {
@@ -499,7 +499,7 @@
     }
     if (!backTarget) {
       if (document.querySelector(".walk-nav, .destination-picker")) return;
-      backTarget = document.querySelector(".amenity-spot:not(.nav-under), .amenity-screen:not(.under-spot), .favourites-sheet, .station-sheet, .search-screen:not(.search-under), .route-detail, .nearby-sheet.expanded");
+      backTarget = document.querySelector(".amenity-spot:not(.nav-under), .amenity-screen:not(.under-spot), .favourites-sheet, .station-sheet, .search-screen:not(.search-under):not(.search-prewarm), .route-detail, .nearby-sheet.expanded");
       if (!backTarget) return;
       backStyle = backTarget.getAttribute("style");
     }
