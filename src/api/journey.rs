@@ -1908,18 +1908,22 @@ const WALK_METRES_PER_MINUTE: f64 = 75.0;
 /// offline walk synthesis uses, so offering it would strand the rider.
 /// (lon, lat) vertices, clockwise.
 const HARBOUR_WATER: &[(f64, f64)] = &[
-    (114.126, 22.2870),
-    (114.140, 22.2910),
-    (114.155, 22.2922),
-    (114.178, 22.2928),
-    (114.205, 22.2922),
-    (114.224, 22.2890),
-    (114.228, 22.2855),
-    (114.215, 22.2840),
-    (114.196, 22.2860),
-    (114.175, 22.2878),
-    (114.150, 22.2878),
-    (114.130, 22.2850),
+    // Central harbour core, south of the Tsim Sha Tsui peninsula tip and
+    // north of the island piers.
+    (114.148, 22.2890),
+    (114.150, 22.2922),
+    (114.170, 22.2925),
+    (114.182, 22.2925),
+    // Eastern mid-channel band: the island shore bulges north past North
+    // Point, so the south edge stays clear of it — shore-parallel walks
+    // along the island north coast must never clip the polygon.
+    (114.205, 22.2955),
+    (114.222, 22.2935),
+    (114.222, 22.2915),
+    (114.205, 22.2925),
+    (114.190, 22.2910),
+    (114.175, 22.2895),
+    (114.160, 22.2890),
 ];
 
 fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
@@ -3496,11 +3500,14 @@ mod tests {
                 "TST to {destination:?} crosses the harbour"
             );
         }
-        // Land-side trips must never be suppressed.
+        // Land-side trips must never be suppressed — including walks along
+        // the island north shore, where the water bulges close.
         for (from, to) in [
             (pt(22.3193, 114.1694), pt(22.3380, 114.1750)), // Mong Kok to Cornwall St
             (tst, pt(22.3030, 114.1820)),                   // TST to Hung Hom
             (pt(22.2815, 114.1580), pt(22.2790, 114.1720)), // Central to Wan Chai
+            (pt(22.2910, 114.2000), pt(22.2880, 114.2120)), // North Point to Quarry Bay
+            (pt(22.2915, 114.1980), pt(22.2895, 114.2100)), // island shore promenade
         ] {
             assert!(
                 !crosses_harbour_water(from, to),
