@@ -482,10 +482,64 @@ pub async fn plan(
                 });
                 options.truncate(6);
             }
-            return options;
+            return with_walk_option(options, origin, destination).await;
         }
     }
-    plan_offline(origin, destination, cloud_routing).await
+    let options = plan_offline(origin, destination, cloud_routing).await;
+    with_walk_option(options, origin, destination).await
+}
+
+/// Walking is always an option for short trips, but neither source reliably
+/// offers one: MOTIS stops returning direct walks past a distance threshold,
+/// and the offline graph is transit-only. Without a synthesized walk the
+/// picker can rank a two-hour night-bus detour for a trip walkable in half
+/// an hour — or a one-hour bus loop for a three-minute walk.
+async fn with_walk_option(
+    mut options: Vec<JourneyOption>,
+    origin: Coordinates,
+    destination: Coordinates,
+) -> Vec<JourneyOption> {
+    let walk_only = |option: &JourneyOption| {
+        option
+            .itinerary
+            .legs
+            .iter()
+            .all(|leg| matches!(leg, Leg::Walk { .. }))
+    };
+    if options.iter().any(walk_only) {
+        return options;
+    }
+    // Past a few kilometres walking is never the helpful answer, and solving
+    // it costs a PedRoute roundtrip on every plan.
+    if distance_metres(origin, destination) > 4_000.0 {
+        return options;
+    }
+    let Some(ped) = pedroute(origin, destination).await else {
+        return options;
+    };
+    let minutes = (ped.minutes.max(1.0)) as f32;
+    options.push(JourneyOption {
+        adjusted_minutes: minutes,
+        itinerary: Itinerary {
+            legs: vec![Leg::Walk {
+                from: origin,
+                to: destination,
+                estimated_minutes: minutes,
+            }],
+            estimated_minutes: minutes,
+        },
+        adjusts: vec![LegAdjust {
+            delta_minutes: 0.0,
+            wait: None,
+            walk_minutes: Some(ped.minutes),
+            walk_metres: Some(ped.metres),
+            walk_path: ped.path.clone(),
+            walk_steps: Some(ped.steps.clone()),
+        }],
+    });
+    options.sort_by(|a, b| a.adjusted_minutes.total_cmp(&b.adjusted_minutes));
+    options.truncate(6);
+    options
 }
 
 fn uncorrected_options(itineraries: Vec<Itinerary>) -> Vec<JourneyOption> {
