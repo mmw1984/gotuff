@@ -1549,6 +1549,10 @@ pub fn App() -> Element {
                 }
                 "search-closed" => {
                     *SEARCH_CLOSING.write() = false;
+                    // The first open consumes the hidden prewarmed Search tree.
+                    // Re-arm it after the close lands or every later open pays
+                    // the full list/keypad mount cost inside the morph.
+                    warm_search.set(None);
                 }
                 "home-sheet" => {
                     let expanded = nearby_sheet_expanded();

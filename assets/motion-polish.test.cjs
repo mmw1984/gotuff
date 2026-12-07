@@ -44,6 +44,10 @@ test('search morph keyframes stay off layout and shadow paint properties', () =>
   assert.match(css, /\.search-keypad-fill \{\s*animation: search-b-bubble-open/);
 });
 
+test('Search prewarm is re-armed after each closing animation', () => {
+  assert.match(app, /"search-closed" => \{\s*\*SEARCH_CLOSING\.write\(\) = false;\s*\/\/ The first open consumes[\s\S]*?warm_search\.set\(None\);/);
+});
+
 test('Search sends only its own opening and closing animation completions to Rust', () => {
   const listener = app.match(/document\.addEventListener\("animationend", \(event\) => \{[^]*?\}, true\);/);
   assert.ok(listener);
