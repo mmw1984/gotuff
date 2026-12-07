@@ -1914,14 +1914,18 @@ const HARBOUR_WATER: &[&[(f64, f64)]] = &[
     // pier-to-pier trips like North Point to Hung Hom cross open water
     // there — while the south edge stays clear of the island shore bulge.
     // The western end reaches north towards the West Kowloon shore so the
-    // corridor out of the Macao Ferry Terminal is wet all the way across.
+    // corridor out of the Macao Ferry Terminal is wet all the way across —
+    // but the north edge notches back down east of the harbour entrance so
+    // the Harbour City and West Kowloon Cultural District shore stays dry:
+    // a K11 Musea to Palace Museum walk hugs that shore the whole way.
     &[
         (114.148, 22.2890),
         (114.150, 22.2922),
         (114.152, 22.2945),
-        (114.156, 22.2970),
-        (114.160, 22.2980),
-        (114.170, 22.2965),
+        (114.156, 22.2972),
+        (114.1605, 22.2978),
+        (114.1635, 22.2960),
+        (114.170, 22.2948),
         (114.182, 22.2932),
         (114.188, 22.2960),
         (114.196, 22.2972),
@@ -3666,6 +3670,8 @@ mod tests {
             (pt(22.2880, 114.2370), pt(22.3100, 114.2250)), // Yau Tong to Kwun Tong
             (pt(22.2880, 114.2370), pt(22.2995, 114.2320)), // Yau Tong to Lam Tin
             (pt(22.3030, 114.1825), pt(22.3010, 114.1900)), // Hung Hom promenade
+            (pt(22.2949, 114.1744), pt(22.3045, 114.1546)), // K11 Musea to Palace Museum
+            (pt(22.2940, 114.1730), pt(22.3045, 114.1546)), // K11 west door to Palace Museum
         ] {
             assert!(
                 !crosses_harbour_water(from, to),
