@@ -3895,7 +3895,7 @@ body.nav-exiting .app-shell.shell-has-closing-walk > .amenity-spot.nav-under {
   font-variant-numeric: tabular-nums;
 }
 
-/* Seamless expand: grid-rows animates 0fr → 1fr like .amenity-detail. */
+/* Seamless expand: grid-rows animates 0fr → 1fr. */
 .timeline-earlier {
   display: grid;
   grid-template-rows: 0fr;
@@ -6965,27 +6965,6 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
   height: 20px;
 }
 
-/* Seamless expand: grid-rows animates 0fr → 1fr like the route sheets. */
-.amenity-detail {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 280ms cubic-bezier(0.215, 0.61, 0.355, 1);
-}
-
-.amenity-detail.open {
-  grid-template-rows: 1fr;
-}
-
-.amenity-detail-in {
-  min-height: 0;
-  overflow: hidden;
-  padding: 0 20px;
-}
-
-.amenity-detail.open .amenity-detail-in {
-  padding-bottom: 16px;
-}
-
 .amenity-fields {
   display: flex;
   flex-direction: column;
@@ -7353,7 +7332,6 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
 
 @media (prefers-reduced-motion: reduce) {
   .amenity-screen,
-  .amenity-detail,
   .amenity-chev {
     animation: none;
     transition: none;
