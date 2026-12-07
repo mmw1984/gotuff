@@ -368,6 +368,12 @@ fn train_rows(
             let train = trains
                 .iter()
                 .min_by_key(|train| minute_key(train.minutes()))?;
+            // After the last train the MTR API serves tomorrow morning's
+            // first departure with a multi-hour countdown — the same noise
+            // the ferry and tram horizons already filter out.
+            if train.minutes().is_some_and(|minutes| minutes > 120) {
+                return None;
+            }
             Some(NearbyDeparture {
                 kind: DepartureKind::Mtr {
                     line_code: line.code.clone(),
