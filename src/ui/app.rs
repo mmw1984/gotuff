@@ -9123,12 +9123,16 @@ fn FavouriteCardBody(item: Favourite, lang: Lang) -> Element {
                         src: asset!("/assets/logos/mtr.svg"),
                         alt: "MTR",
                     }
-                    span {
-                        class: "nearby-line-pill",
-                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
-                        // Route-page saves show their bound route like an
-                        // MTR line pill; station bookmarks read "輕鐵".
-                        span { "{route.clone().unwrap_or_else(|| text(lang, Text::LightRail).to_owned())}" }
+                    // Route-page saves show their bound route like an MTR
+                    // line pill. Station bookmarks carry no route, and a
+                    // plain "輕鐵" pill would repeat the mode label right
+                    // beside it — so they show the roundel on its own.
+                    if let Some(route) = route {
+                        span {
+                            class: "nearby-line-pill",
+                            style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
+                            span { "{route}" }
+                        }
                     }
                 }
             },
