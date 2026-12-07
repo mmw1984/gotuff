@@ -1913,10 +1913,15 @@ const HARBOUR_WATER: &[&[(f64, f64)]] = &[
     // northwards, so the north edge rises towards the Kowloon shore —
     // pier-to-pier trips like North Point to Hung Hom cross open water
     // there — while the south edge stays clear of the island shore bulge.
+    // The western end reaches north towards the West Kowloon shore so the
+    // corridor out of the Macao Ferry Terminal is wet all the way across.
     &[
         (114.148, 22.2890),
         (114.150, 22.2922),
-        (114.170, 22.2930),
+        (114.152, 22.2945),
+        (114.156, 22.2970),
+        (114.160, 22.2980),
+        (114.170, 22.2965),
         (114.182, 22.2932),
         (114.188, 22.2960),
         (114.196, 22.2972),
@@ -1948,9 +1953,9 @@ const HARBOUR_WATER: &[&[(f64, f64)]] = &[
     &[
         (114.1465, 22.2905),
         (114.1485, 22.2975),
-        (114.1530, 22.2995),
-        (114.1540, 22.2990),
-        (114.1490, 22.2905),
+        (114.1535, 22.2998),
+        (114.1560, 22.2985),
+        (114.1520, 22.2925),
         (114.1480, 22.2892),
     ],
     // Lei Yue Mun channel, between the Shau Kei Wan shore and Yau Tong.
@@ -3640,6 +3645,7 @@ mod tests {
             (pt(22.2940, 114.1995), pt(22.3000, 114.1870)), // North Point pier to Hung Hom pier
             (pt(22.2896, 114.1435), pt(22.3035, 114.1545)), // Sun Yat Sen Park to West Kowloon
             (pt(22.2794, 114.2289), pt(22.3050, 114.2600)), // Shau Kei Wan to Tseung Kwan O
+            (pt(22.2877, 114.1525), pt(22.3048, 114.1614)), // Macao Ferry Terminal to Kowloon Station
         ] {
             assert!(
                 crosses_harbour_water(from, to),
@@ -3700,6 +3706,17 @@ mod tests {
                     lon: 114.1870,
                 },
                 "North Point pier to Hung Hom pier",
+            ),
+            (
+                Coordinates {
+                    lat: 22.2877,
+                    lon: 114.1525,
+                },
+                Coordinates {
+                    lat: 22.3048,
+                    lon: 114.1614,
+                },
+                "Macao Ferry Terminal to Kowloon Station",
             ),
         ] {
             let options = plan(origin, destination, false).await;
