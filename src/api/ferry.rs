@@ -169,16 +169,18 @@ async fn dataset() -> Result<Arc<Dataset>, String> {
         let url = format!("{ZH_BASE}{file}.txt");
         async move { super::get_text(&url, ZH_BASE).await }
     };
-    let (routes, stops, trips, calendar, exceptions, frequencies, routes_zh, stops_zh) = futures::try_join!(
+    let (routes, stops, trips, calendar, exceptions, frequencies) = futures::try_join!(
         fetch("routes"),
         fetch("stops"),
         fetch("trips"),
         fetch("calendar"),
         fetch("calendar_dates"),
         fetch("frequencies"),
-        fetch_zh("routes"),
-        fetch_zh("stops"),
     )?;
+    // The TC mirror only carries display names — a failure must not cost
+    // the whole timetable; fall back to the English names.
+    let routes_zh = fetch_zh("routes").await.unwrap_or_default();
+    let stops_zh = fetch_zh("stops").await.unwrap_or_default();
     let times = fetch("stop_times").await?;
     let mut parsed = Dataset::parse([
         &routes,
@@ -559,7 +561,17 @@ impl Dataset {
                 .then(a.trip_id.cmp(&b.trip_id))
         });
         result.dedup_by(|a, b| a.trip_id == b.trip_id && a.departure_time == b.departure_time);
-        result.truncate(limit);
+        // Cap per route+destination rather than globally: a frequent
+        // service sharing the pier must not crowd other routes out of
+        // the window before they even appear.
+        let mut counts: HashMap<(String, String), usize> = HashMap::new();
+        result.retain(|departure| {
+            let count = counts
+                .entry((departure.route_id.clone(), departure.destination.clone()))
+                .or_insert(0);
+            *count += 1;
+            *count <= limit
+        });
         Ok(result)
     }
 }
