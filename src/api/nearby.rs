@@ -928,6 +928,13 @@ async fn trams(
         let Some(next) = departures.iter().min_by_key(|row| row.minutes_until) else {
             continue;
         };
+        // Tram times are computed from the timetable regardless of the
+        // service day — after the last tram the "next" one is tomorrow
+        // morning, hours away, and the row is noise beside live night
+        // buses. Same two-hour horizon as the ferries.
+        if next.minutes_until > 120 {
+            continue;
+        }
         rows.push(NearbyDeparture {
             kind: DepartureKind::Tram {
                 stop_code: code,
