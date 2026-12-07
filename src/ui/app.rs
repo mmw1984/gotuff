@@ -356,6 +356,20 @@ impl RouteSelection {
         }
     }
 
+    /// Operator wordmark for display. `operator()` stays in English because it
+    /// keys live-data lookups; the badge a user reads is localized — KMB/CTB
+    /// render as brand logos upstream so they never reach this path.
+    fn operator_display(&self, lang: Lang) -> &'static str {
+        match self.operator() {
+            "GMB" => text(lang, Text::GreenMinibus),
+            "LRT" => text(lang, Text::LightRail),
+            "MTR" => text(lang, Text::Mtr),
+            "TRAM" => text(lang, Text::Tram),
+            "FERRY" => text(lang, Text::Ferry),
+            raw => raw,
+        }
+    }
+
     /// Localized terminus name for display; pick the direction-matching
     /// `destination()` when a raw zh name is needed.
     fn destination(&self, lang: Lang) -> Cow<'_, str> {
@@ -7218,7 +7232,7 @@ fn RouteDetail(
                         span {
                             class: "route-wordmark",
                             style: "color: {route.colour()};",
-                            "{route.operator()}"
+                            "{route.operator_display(lang)}"
                         }
                     }
                 }
