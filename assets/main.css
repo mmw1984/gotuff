@@ -1044,7 +1044,10 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 }
 
 .search-prewarm {
-  visibility: hidden;
+  /* Keep the prewarmed tree painted at an imperceptible opacity. Exactly zero
+     is optimized like visibility:hidden, so the first open would still pay the
+     full raster cost inside the morph. */
+  opacity: 0.001;
   pointer-events: none;
 }
 

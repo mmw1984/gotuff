@@ -4761,7 +4761,7 @@ fn SearchScreen(
             } else if under {
                 "search-screen search-under"
             } else if prewarm {
-                "search-prewarm"
+                "search-screen search-prewarm"
             } else {
                 "search-screen"
             },
