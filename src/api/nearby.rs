@@ -1532,7 +1532,12 @@ pub async fn nearby_departures_within(
         minibus_departures(lat, lon, radius_m, stop_limit).boxed_local(),
         light_rail(lat, lon, radius_m, stop_limit).boxed_local(),
         trams(lat, lon, radius_m, stop_limit).boxed_local(),
-        ferries(lat, lon, radius_m, stop_limit).boxed_local(),
+        with_timeout(
+            "ferries",
+            std::time::Duration::from_secs(10),
+            ferries(lat, lon, radius_m, stop_limit),
+        )
+        .boxed_local(),
     ];
     let mut pending = operators
         .into_iter()
