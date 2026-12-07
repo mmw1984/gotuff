@@ -9176,7 +9176,7 @@ fn FavouriteCard(
         let item = item_for_refresh.clone();
         let mut etas = etas;
         refresh_task.set(Some(spawn(async move {
-            etas.set(favourite_etas(&item).await);
+            etas.set(favourite_etas(&item, lang).await);
         })));
     }));
     let title = item.title(lang);
@@ -9332,18 +9332,10 @@ fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
     )
 }
 
-fn tram_favourite_minutes_label(minutes: i64) -> String {
-    if minutes <= 0 {
-        format_route_minutes(minutes)
-    } else {
-        api::minutes_label(Some(minutes))
-    }
-}
-
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
 /// keeps the slot honest when the feed has nothing.
-async fn favourite_etas(item: &Favourite) -> Vec<String> {
-    let fallback = || vec![api::eta_label(None)];
+async fn favourite_etas(item: &Favourite, lang: Lang) -> Vec<String> {
+    let fallback = || vec![i18n::format_minutes(lang, None)];
     match item {
         Favourite::Bus {
             route,
@@ -9359,7 +9351,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .take(2)
-                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9380,7 +9372,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .take(2)
-                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9401,7 +9393,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = etas
                     .into_iter()
                     .take(2)
-                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9435,15 +9427,15 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 };
                 let labels = trains
                     .into_iter()
-                    .map(|train| api::minutes_label(train.minutes()))
+                    .map(|train| i18n::format_minutes(lang, train.minutes()))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
-                    vec![api::minutes_label(None)]
+                    vec![i18n::format_minutes(lang, None)]
                 } else {
                     labels
                 }
             })
-            .unwrap_or_else(|| vec![api::minutes_label(None)]),
+            .unwrap_or_else(|| vec![i18n::format_minutes(lang, None)]),
         Favourite::Lrt {
             station_id,
             route,
@@ -9488,7 +9480,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = minutes
                     .into_iter()
                     .take(2)
-                    .map(|minutes| api::minutes_label(Some(minutes)))
+                    .map(|minutes| i18n::format_minutes(lang, Some(minutes)))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9526,10 +9518,10 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
             let labels = kept
                 .into_iter()
                 .take(2)
-                .map(|(minutes, ..)| tram_favourite_minutes_label(minutes))
+                .map(|(minutes, ..)| i18n::format_minutes(lang, Some(minutes)))
                 .collect::<Vec<_>>();
             if labels.is_empty() {
-                vec![api::minutes_label(None)]
+                vec![i18n::format_minutes(lang, None)]
             } else {
                 labels
             }
@@ -11294,7 +11286,7 @@ mod tests {
 
     use super::{
         default_search_entries, departure_wait_ms, eta_num_class, format_route_minutes,
-        pin_eta_candidate, search_entries, tram_favourite_minutes_label, tram_route_eta_label,
+        pin_eta_candidate, search_entries, tram_route_eta_label,
         valid_route_digits, valid_route_letters, viewed_route, BusCompany, EtaDisplay, SearchEntry,
         SearchMode,
     };
@@ -11382,8 +11374,10 @@ mod tests {
         assert_eq!(eta_num_class("Now", true), "wrc-eta-num live");
         assert_eq!(eta_num_class("7m", true), "wrc-eta-num live");
         assert_eq!(eta_num_class("即將開出", true), "wrc-eta-num live text");
-        assert_eq!(tram_favourite_minutes_label(0), "Now");
-        assert_eq!(tram_favourite_minutes_label(3), "3 分鐘");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "Now");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(3)), "3 分鐘");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(3)), "3 min");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, None), "No data available");
     }
 
     #[test]
