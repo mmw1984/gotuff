@@ -6,8 +6,8 @@ use futures::{stream, FutureExt, StreamExt};
 use serde::Deserialize;
 
 use super::{
-    catalog, ctb, deserialize_string, get_json, gmb, lrt, minutes_until, mtr, rail_data, schedule,
-    tram, DataResponse,
+    catalog, ctb, deserialize_string, ferry, get_json, gmb, lrt, minutes_until, mtr, rail_data,
+    schedule, tram, DataResponse,
 };
 
 const KMB: &str = "https://data.etabus.gov.hk/v1/transport/kmb";
@@ -45,6 +45,11 @@ pub enum DepartureKind {
     Tram {
         stop_code: String,
         direction: String,
+    },
+    Ferry {
+        pier_id: String,
+        route_id: String,
+        destination: String,
     },
 }
 
@@ -212,6 +217,16 @@ pub fn group_departures(rows: Vec<NearbyDeparture>) -> Vec<NearbyDeparture> {
                 direction.clone(),
                 String::new(),
             ),
+            DepartureKind::Ferry {
+                route_id,
+                destination,
+                ..
+            } => (
+                "FERRY".into(),
+                route_id.clone(),
+                destination.clone(),
+                String::new(),
+            ),
         };
         match grouped.get_mut(&key) {
             Some(previous) => {
@@ -353,6 +368,12 @@ fn train_rows(
             let train = trains
                 .iter()
                 .min_by_key(|train| minute_key(train.minutes()))?;
+            // After the last train the MTR API serves tomorrow morning's
+            // first departure with a multi-hour countdown — the same noise
+            // the ferry and tram horizons already filter out.
+            if train.minutes().is_some_and(|minutes| minutes > 120) {
+                return None;
+            }
             Some(NearbyDeparture {
                 kind: DepartureKind::Mtr {
                     line_code: line.code.clone(),
@@ -767,6 +788,127 @@ async fn light_rail(
     combine(results)
 }
 
+/// Ferry rows mirror the rail pattern: piers are the stops, one row per
+/// route at each nearby pier with a direction page per destination pier.
+/// GTFS headway data is a schedule, not a live feed, so minutes always
+/// carry `scheduled: true` and render dimmed.
+/// Approximate coordinates of every pier in the ferry GTFS feed (lon, lat),
+/// captured from the 2026-12 dataset. `ferries` uses them as a cheap gate:
+/// a user nowhere near any pier skips the multi-megabyte timetable download
+/// entirely instead of blocking the nearby commit behind it. A newly opened
+/// pier missing here only means its rows appear once the app updates — the
+/// 150m margin absorbs small berth relocations.
+const PIER_GATES: &[(f64, f64)] = &[
+    (113.8607, 22.2524), (113.904, 22.2937), (113.9404, 22.2942), (113.9661, 22.3721),
+    (114.0003, 22.2397), (114.002, 22.2644), (114.0022, 22.265), (114.0169, 22.3063),
+    (114.0178, 22.2969), (114.0218, 22.293), (114.023, 22.282), (114.0277, 22.258),
+    (114.0285, 22.2086), (114.0371, 22.2845), (114.0377, 22.2841), (114.0643, 22.3529),
+    (114.1089, 22.2263), (114.1099, 22.2366), (114.1107, 22.3667), (114.1309, 22.2056),
+    (114.1311, 22.2063), (114.1456, 22.2092), (114.1526, 22.2474), (114.1542, 22.2447),
+    (114.1543, 22.2471), (114.1555, 22.2466), (114.1565, 22.2883), (114.1575, 22.288),
+    (114.1584, 22.2879), (114.1587, 22.2996), (114.1594, 22.2876), (114.1603, 22.2873),
+    (114.1611, 22.2869), (114.1621, 22.2866), (114.1626, 22.286), (114.1686, 22.2938),
+    (114.174, 22.2847), (114.1763, 22.283), (114.1764, 22.2952), (114.1893, 22.3003),
+    (114.1903, 22.3011), (114.1943, 22.3179), (114.1999, 22.2938), (114.2009, 22.2942),
+    (114.2101, 22.2174), (114.213, 22.3098), (114.2144, 22.4172), (114.2147, 22.4147),
+    (114.2213, 22.4111), (114.2214, 22.3062), (114.2241, 22.2864), (114.2252, 22.2846),
+    (114.2275, 22.5413), (114.2365, 22.2908), (114.253, 22.1633), (114.261, 22.3012),
+    (114.2631, 22.5297), (114.2698, 22.5504), (114.2755, 22.3814), (114.2814, 22.4408),
+    (114.2887, 22.2548), (114.29, 22.5501), (114.2932, 22.2585), (114.2999, 22.4569),
+    (114.3206, 22.3424), (114.3372, 22.4356), (114.353, 22.3504), (114.3536, 22.4249),
+    (114.3586, 22.4704), (114.3605, 22.4585), (114.3608, 22.3334), (114.4335, 22.5451),
+];
+
+fn near_any_pier_gate(lat: f64, lon: f64, radius_m: f64) -> bool {
+    PIER_GATES
+        .iter()
+        .any(|(pier_lon, pier_lat)| haversine_distance(lat, lon, *pier_lat, *pier_lon) <= radius_m + 150.0)
+}
+
+async fn ferries(
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    stop_limit: usize,
+) -> Result<Vec<NearbyDeparture>, String> {
+    if !near_any_pier_gate(lat, lon, radius_m) {
+        return Ok(Vec::new());
+    }
+    let piers = ferry::piers().await.map_err(|e| {
+        e
+    })?;
+    let mut selected: Vec<_> = piers
+        .iter()
+        .filter_map(|pier| {
+            let distance = haversine_distance(lat, lon, pier.lat, pier.lon);
+            (distance <= radius_m).then_some((pier, distance))
+        })
+        .collect();
+    selected.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.stop_id.cmp(&b.0.stop_id)));
+    selected.truncate(stop_limit);
+    let now = chrono::Utc::now();
+    let mut rows = Vec::new();
+    for (pier, distance_m) in selected {
+        let departures = with_timeout(
+            "ferry departures",
+            ETA_REQUEST_TIMEOUT,
+            ferry::upcoming_departures(&pier.stop_id, now, 24),
+        )
+        .await
+        .unwrap_or_default();
+        // One row per route+direction; the nearest sailing carries the minutes.
+        let mut groups = std::collections::BTreeMap::<(String, String), (i64, &ferry::Departure)>::new();
+        for departure in &departures {
+            let key = (departure.route_id.clone(), departure.destination.clone());
+            groups
+                .entry(key)
+                .and_modify(|existing| {
+                    if departure.minutes_until < existing.0 {
+                        *existing = (departure.minutes_until, departure);
+                    }
+                })
+                .or_insert((departure.minutes_until, departure));
+        }
+        for ((route_id, _), (minutes, departure)) in groups {
+            // Out-of-service hours: the next sailing can be five-plus hours
+            // away, and buses/rail vanish from the nearby list overnight —
+            // a timetable row that far out is noise, not a departure.
+            if minutes > 120 {
+                continue;
+            }
+            rows.push(NearbyDeparture {
+                kind: DepartureKind::Ferry {
+                    pier_id: pier.stop_id.clone(),
+                    route_id: route_id.clone(),
+                    destination: departure.destination.clone(),
+                },
+                route: if departure.route_name_zh.is_empty() {
+                    departure.route_name.clone()
+                } else {
+                    departure.route_name_zh.clone()
+                },
+                colour: "#0077BE".into(),
+                destination: if departure.destination_zh.is_empty() {
+                    departure.destination.clone()
+                } else {
+                    departure.destination_zh.clone()
+                },
+                destination_en: departure.destination.clone(),
+                stop_name: if pier.stop_name_zh.is_empty() {
+                    pier.stop_name.clone()
+                } else {
+                    pier.stop_name_zh.clone()
+                },
+                stop_name_en: pier.stop_name.clone(),
+                minutes: Some(minutes),
+                scheduled: true,
+                distance_m,
+            });
+        }
+    }
+    Ok(rows)
+}
+
 /// Tram rows behave like MTR rows: one row per direction at the nearest
 /// stop, showing the next departure's terminus and ETA.
 async fn trams(
@@ -828,6 +970,13 @@ async fn trams(
         let Some(next) = departures.iter().min_by_key(|row| row.minutes_until) else {
             continue;
         };
+        // Tram times are computed from the timetable regardless of the
+        // service day — after the last tram the "next" one is tomorrow
+        // morning, hours away, and the row is noise beside live night
+        // buses. Same two-hour horizon as the ferries.
+        if next.minutes_until > 120 {
+            continue;
+        }
         rows.push(NearbyDeparture {
             kind: DepartureKind::Tram {
                 stop_code: code,
@@ -1156,6 +1305,15 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
                 direction.clone(),
                 stop_code.clone(),
             ),
+            DepartureKind::Ferry {
+                pier_id,
+                route_id,
+                destination,
+            } => (
+                ("FERRY", route_id.clone()),
+                destination.clone(),
+                pier_id.clone(),
+            ),
         };
         let row_index = *index.entry(row_key).or_insert_with(|| {
             out.push(NearbyRow {
@@ -1277,6 +1435,7 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
             page.kinds.insert(insert_at, row.kind.clone());
         }
         let replace_minutes = match (row.scheduled, page.scheduled) {
+            _ if page.minutes.is_none() && row.minutes.is_some() => true,
             (false, true) => true,
             (true, false) => false,
             _ => minute_key(row.minutes) < minute_key(page.minutes),
@@ -1403,6 +1562,11 @@ pub async fn nearby_departures(
     nearby_departures_within(lat, lon, radius_m, NEARBY_STOP_LIMIT, publish).await
 }
 
+/// Number of operator futures in `nearby_departures_within` — the UI
+/// indexes live batches by operator position and must size its array with
+/// this constant so adding an operator can never panic at runtime.
+pub const OPERATOR_COUNT: usize = 7;
+
 /// Live nearby ETA batches for up to `stop_limit` stops per operator —
 /// wider coverage when the sheet is expanded, like Wheels'
 /// `expand_eta_coverage`.
@@ -1423,6 +1587,12 @@ pub async fn nearby_departures_within(
         minibus_departures(lat, lon, radius_m, stop_limit).boxed_local(),
         light_rail(lat, lon, radius_m, stop_limit).boxed_local(),
         trams(lat, lon, radius_m, stop_limit).boxed_local(),
+        with_timeout(
+            "ferries",
+            std::time::Duration::from_secs(10),
+            ferries(lat, lon, radius_m, stop_limit),
+        )
+        .boxed_local(),
     ];
     let mut pending = operators
         .into_iter()
@@ -1438,6 +1608,10 @@ pub async fn nearby_departures_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+
+    #[test]
 
     #[test]
     fn citybus_requests_every_nearby_stop_route_pair() {

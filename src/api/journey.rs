@@ -451,11 +451,125 @@ pub async fn plan(
     cloud_routing: bool,
 ) -> Vec<JourneyOption> {
     if cloud_routing {
-        if let Some(options) = plan_transitous(origin, destination).await {
-            return options;
+        if let Some(mut options) = plan_transitous(origin, destination).await {
+            // Transitous carries no Hong Kong ferry GTFS, so the cloud never
+            // offers the boat — not even for pier-to-pier harbour crossings.
+            // Merge the internal engine's ferry options in: the bundled pack
+            // models ferry routes with correct speeds and dwell times.
+            let has_ferry = |option: &JourneyOption| {
+                option.itinerary.legs.iter().any(|leg| {
+                    matches!(leg, Leg::Ride { operator: Operator::Ferry, .. })
+                })
+            };
+            if !options.iter().any(has_ferry) {
+                let offline = plan_offline(origin, destination, true).await;
+                let mut signatures: HashSet<String> = options
+                    .iter()
+                    .map(|option| ride_signature(&option.itinerary))
+                    .collect();
+                for option in offline {
+                    if !has_ferry(&option) {
+                        continue;
+                    }
+                    if signatures.insert(ride_signature(&option.itinerary)) {
+                        options.push(option);
+                    }
+                }
+                options.sort_by(|a, b| {
+                    a.adjusted_minutes
+                        .partial_cmp(&b.adjusted_minutes)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                options.truncate(6);
+            }
+            return with_walk_option(options, origin, destination, cloud_routing).await;
         }
     }
-    plan_offline(origin, destination, cloud_routing).await
+    let options = plan_offline(origin, destination, cloud_routing).await;
+    with_walk_option(options, origin, destination, cloud_routing).await
+}
+
+/// Walking is always an option for short trips, but neither source reliably
+/// offers one: MOTIS stops returning direct walks past a distance threshold,
+/// and the offline graph is transit-only. Without a synthesized walk the
+/// picker can rank a two-hour night-bus detour for a trip walkable in half
+/// an hour — or a one-hour bus loop for a three-minute walk.
+async fn with_walk_option(
+    mut options: Vec<JourneyOption>,
+    origin: Coordinates,
+    destination: Coordinates,
+    cloud_routing: bool,
+) -> Vec<JourneyOption> {
+    let walk_only = |option: &JourneyOption| {
+        option
+            .itinerary
+            .legs
+            .iter()
+            .all(|leg| matches!(leg, Leg::Walk { .. }))
+    };
+    if options.iter().any(walk_only) {
+        return options;
+    }
+    // Past a few kilometres walking is never the helpful answer, and solving
+    // it costs a PedRoute roundtrip on every plan.
+    let straight = distance_metres(origin, destination);
+    if straight > 4_000.0 {
+        return options;
+    }
+    // Offline mode is the privacy opt-out: plan_offline deliberately skips
+    // every network correction there, so estimate the walk locally rather
+    // than disclosing the endpoints to PedRoute. With cloud routing on, the
+    // real footpath solve gives both the time and the navigation geometry.
+    if !cloud_routing && crosses_harbour_water(origin, destination) {
+        return options;
+    }
+    let (minutes, adjust) = if cloud_routing {
+        let Some(ped) = pedroute(origin, destination).await else {
+            return options;
+        };
+        (
+            ped.minutes.max(1.0) as f32,
+            LegAdjust {
+                delta_minutes: 0.0,
+                wait: None,
+                walk_minutes: Some(ped.minutes),
+                walk_metres: Some(ped.metres),
+                walk_path: ped.path.clone(),
+                walk_steps: Some(ped.steps.clone()),
+            },
+        )
+    } else {
+        let minutes = (straight / WALK_METRES_PER_MINUTE).max(1.0) as f32;
+        (
+            minutes,
+            LegAdjust {
+                delta_minutes: 0.0,
+                wait: None,
+                walk_minutes: Some(f64::from(minutes)),
+                walk_metres: Some(straight),
+                walk_path: None,
+                walk_steps: None,
+            },
+        )
+    };
+    // Never let the extra card push out transit choices that were already
+    // offered: the walk adds one slot on top of everything we were handed.
+    let keep = (options.len() + 1).max(6);
+    options.push(JourneyOption {
+        adjusted_minutes: minutes,
+        itinerary: Itinerary {
+            legs: vec![Leg::Walk {
+                from: origin,
+                to: destination,
+                estimated_minutes: minutes,
+            }],
+            estimated_minutes: minutes,
+        },
+        adjusts: vec![adjust],
+    });
+    options.sort_by(|a, b| a.adjusted_minutes.total_cmp(&b.adjusted_minutes));
+    options.truncate(keep);
+    options
 }
 
 fn uncorrected_options(itineraries: Vec<Itinerary>) -> Vec<JourneyOption> {
@@ -1786,6 +1900,152 @@ const METRES_PER_DEGREE: f64 = 111_194.9;
 /// Walking speed used when PedRoute returns a path but no usable directions.
 const WALK_METRES_PER_MINUTE: f64 = 75.0;
 
+/// Open water in and around Victoria Harbour, traced conservatively inside
+/// the shoreline so waterfront promenades and piers stay outside. There is
+/// no pedestrian harbour crossing at all, so a straight line through this
+/// water cannot be walked — and any real footpath detouring around the
+/// harbour is nothing like the straight-line estimate the offline walk
+/// synthesis uses, so offering it would strand the rider.
+/// (lon, lat) vertices per polygon, clockwise.
+const HARBOUR_WATER: &[&[(f64, f64)]] = &[
+    // Central harbour core, south of the Tsim Sha Tsui peninsula tip and
+    // north of the island piers. East of Hung Hom the harbour widens
+    // northwards, so the north edge rises towards the Kowloon shore —
+    // pier-to-pier trips like North Point to Hung Hom cross open water
+    // there — while the south edge stays clear of the island shore bulge.
+    // The western end reaches north towards the West Kowloon shore so the
+    // corridor out of the Macao Ferry Terminal is wet all the way across —
+    // but the north edge notches back down east of the harbour entrance so
+    // the Harbour City and West Kowloon Cultural District shore stays dry:
+    // a K11 Musea to Palace Museum walk hugs that shore the whole way.
+    &[
+        (114.148, 22.2890),
+        (114.150, 22.2922),
+        (114.152, 22.2945),
+        (114.156, 22.2972),
+        (114.1605, 22.2978),
+        (114.1635, 22.2960),
+        (114.170, 22.2948),
+        (114.182, 22.2932),
+        (114.188, 22.2960),
+        (114.196, 22.2972),
+        (114.205, 22.2965),
+        (114.222, 22.2935),
+        (114.222, 22.2915),
+        (114.205, 22.2925),
+        (114.190, 22.2910),
+        (114.175, 22.2895),
+        (114.160, 22.2890),
+    ],
+    // Western harbour and Sulphur Channel, south of the West Kowloon
+    // reclamation and north of the Kennedy Town shore. The eastern end of
+    // the south edge hugs the channel centre so promenade walks along the
+    // Sun Yat Sen Memorial Park shore stay outside it.
+    &[
+        (114.118, 22.2870),
+        (114.122, 22.2935),
+        (114.140, 22.2955),
+        (114.1465, 22.2930),
+        (114.1462, 22.2905),
+        (114.140, 22.2893),
+        (114.134, 22.2882),
+        (114.130, 22.2878),
+    ],
+    // The junction water west of the central core, reaching north towards
+    // the West Kowloon shore — a Sun Yat Sen Park to West Kowloon crossing
+    // passes east of the western polygon and north of the central one.
+    &[
+        (114.1465, 22.2905),
+        (114.1485, 22.2975),
+        (114.1535, 22.2998),
+        (114.1560, 22.2985),
+        (114.1520, 22.2925),
+        (114.1480, 22.2892),
+    ],
+    // Lei Yue Mun channel, between the Shau Kei Wan shore and Yau Tong.
+    // The east end tapers sharply: Sam Ka Tsuen village sits immediately
+    // south of the channel mouth and Yau Tong immediately north, so the
+    // polygon keeps to the water between them.
+    &[
+        (114.222, 22.2885),
+        (114.2265, 22.2900),
+        (114.232, 22.2902),
+        (114.238, 22.2908),
+        (114.243, 22.2910),
+        (114.241, 22.2902),
+        (114.2365, 22.2872),
+        (114.232, 22.2862),
+        (114.228, 22.2863),
+    ],
+    // Tathong Channel east of the channel mouth, out towards Tseung Kwan O.
+    &[
+        (114.243, 22.2910),
+        (114.2435, 22.2935),
+        (114.252, 22.2940),
+        (114.258, 22.2925),
+        (114.256, 22.2870),
+        (114.248, 22.2835),
+        (114.243, 22.2865),
+    ],
+];
+
+fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
+    HARBOUR_WATER.iter().any(|polygon| {
+        let mut inside = false;
+        let n = polygon.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = polygon[i];
+            let (xj, yj) = polygon[j];
+            if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    })
+}
+
+/// Does the straight line between the endpoints cross harbour water?
+/// The discriminator is the longest unbroken run of water along the line:
+/// a genuine crossing traverses hundreds of metres of open harbour in one
+/// go, while a shore-hugging walk that grazes a corner of a polygon — the
+/// way a Yau Tong to Lam Tin walk clips the channel mouth — dips in and
+/// back out within a couple of hundred metres. Validated against thirty
+/// Hong Kong OD pairs: every real crossing runs at least 470 m wet, no
+/// shore walk exceeds 290 m. A positional rule (water in the middle half)
+/// was tried first and abandoned: crossings that start on a pier and end
+/// deep inland — Central's Star Ferry waterfront to Mong Kok — leave the
+/// water before the first quarter of the line, so any window fixed to the
+/// line's geometry misses them.
+fn crosses_harbour_water(from: Coordinates, to: Coordinates) -> bool {
+    /// Minimum unbroken wet run that only a genuine crossing can produce.
+    const CROSSING_RUN_METRES: f64 = 350.0;
+    // Sample density scales with the line: a fixed count strides so far on
+    // a long line that even a wide crossing catches only a couple of
+    // samples — Causeway Bay to Yau Ma Tei measured 320 m of a 450 m wet
+    // segment at 24 samples, slipping under the gate. One sample every
+    // 25 m measures the run honestly on any line length.
+    let total_metres = distance_metres(from, to);
+    let samples = ((total_metres / 25.0).ceil() as usize).clamp(24, 240);
+    let step_metres = total_metres / samples as f64;
+    let mut longest_run = 0usize;
+    let mut run = 0usize;
+    for step in 1..samples {
+        let t = step as f64 / samples as f64;
+        if point_in_harbour_water(
+            from.lon + (to.lon - from.lon) * t,
+            from.lat + (to.lat - from.lat) * t,
+        ) {
+            run += 1;
+            longest_run = longest_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    longest_run as f64 * step_metres >= CROSSING_RUN_METRES
+}
+
 /// Ground distance between two nearby points, measured in the local
 /// equirectangular plane centred on `from`.
 fn distance_metres(from: Coordinates, to: Coordinates) -> f64 {
@@ -2510,6 +2770,109 @@ mod tests {
 
     fn point(lat: f64) -> Coordinates {
         Coordinates { lat, lon: 114.17 }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn walk_synthesis_never_displaces_transit_options() {
+        let stop = || {
+            Arc::new(Stop {
+                operator: Operator::Kmb,
+                id: "stop".to_owned(),
+                name_tc: String::new(),
+                name_en: String::new(),
+                coordinates: point(22.3),
+            })
+        };
+        let option = |minutes: f32| JourneyOption {
+            adjusted_minutes: minutes,
+            itinerary: Itinerary {
+                legs: vec![Leg::Ride {
+                    operator: Operator::Kmb,
+                    route: "1".to_owned(),
+                    variant: "test".to_owned(),
+                    boarding_stop: stop(),
+                    alighting_stop: stop(),
+                    stops: 1,
+                    estimated_minutes: minutes,
+                    path: vec![point(22.3), point(22.31)],
+                }],
+                estimated_minutes: minutes,
+            },
+            adjusts: vec![],
+        };
+        // A full picker plus a walk that beats everything: every transit
+        // choice must survive, the walk joins on top.
+        let origin = Coordinates {
+            lat: 22.3193,
+            lon: 114.1694,
+        };
+        let destination = Coordinates {
+            lat: 22.3225,
+            lon: 114.1715,
+        };
+        let handed = vec![
+            option(10.0),
+            option(11.0),
+            option(12.0),
+            option(13.0),
+            option(14.0),
+            option(15.0),
+        ];
+        let planned = with_walk_option(handed, origin, destination, false).await;
+        let transit = planned
+            .iter()
+            .filter(|option| {
+                option
+                    .itinerary
+                    .legs
+                    .iter()
+                    .any(|leg| matches!(leg, Leg::Ride { .. }))
+            })
+            .count();
+        assert_eq!(transit, 6, "all six transit options survive the walk card");
+        assert!(
+            planned.iter().any(|option| {
+                option
+                    .itinerary
+                    .legs
+                    .iter()
+                    .all(|leg| matches!(leg, Leg::Walk { .. }))
+            }),
+            "the walk-only card is present"
+        );
+    }
+
+    #[test]
+    fn internal_planner_offers_ferry_cross_harbour() {
+        // Star Ferry Pier (TST) to Tamar: the harbour crossing should surface
+        // a ferry ride among the internal engine's options.
+        let data = journey().expect("journey graph");
+        let tst = Coordinates {
+            lat: 22.2938,
+            lon: 114.1685,
+        };
+        let tamar = Coordinates {
+            lat: 22.2810,
+            lon: 114.1656,
+        };
+        let itineraries = data.graph.plan(tst, tamar);
+        for itinerary in &itineraries {
+            let modes: Vec<String> = itinerary
+                .legs
+                .iter()
+                .map(|leg| match leg {
+                    Leg::Ride { operator, route, .. } => format!("{operator:?}:{route}"),
+                    Leg::Walk { .. } => "walk".to_owned(),
+                })
+                .collect();
+            println!("{:.0} min {:?}", itinerary.estimated_minutes, modes);
+        }
+        assert!(
+            itineraries.iter().any(|itinerary| itinerary.legs.iter().any(
+                |leg| matches!(leg, Leg::Ride { operator: Operator::Ferry, .. })
+            )),
+            "internal planner must offer a ferry option for the harbour crossing"
+        );
     }
 
     #[test]
@@ -3279,6 +3642,134 @@ mod tests {
         assert!(matches!(itinerary.legs[0], Leg::Walk { .. }));
         assert_eq!(itinerary.estimated_minutes, 3.0);
         assert_eq!(waits, vec![None]);
+    }
+
+    #[test]
+    fn harbour_water_catches_cross_harbour_pairs_only() {
+        let pt = |lat: f64, lon: f64| Coordinates { lat, lon };
+        let tst = pt(22.2937, 114.1686);
+        // No pedestrian crossing exists across the harbour, however short.
+        for destination in [
+            pt(22.2864, 114.1583), // Central Star Ferry pier
+            pt(22.2810, 114.1655), // Tamar
+            pt(22.2800, 114.1720), // Wan Chai
+        ] {
+            assert!(
+                crosses_harbour_water(tst, destination),
+                "TST to {destination:?} crosses the harbour"
+            );
+        }
+        // The western harbour and Lei Yue Mun channel are just as uncrossable.
+        for (from, to) in [
+            (pt(22.2835, 114.1350), pt(22.3020, 114.1550)), // HKU to West Kowloon
+            (pt(22.2815, 114.1280), tst),                   // Kennedy Town to TST
+            (pt(22.2850, 114.2220), pt(22.2970, 114.2370)), // Sai Wan Ho to Yau Tong
+            (pt(22.2910, 114.2000), pt(22.3100, 114.2250)), // North Point to Kwun Tong
+            (pt(22.2940, 114.1995), pt(22.3000, 114.1870)), // North Point pier to Hung Hom pier
+            (pt(22.2896, 114.1435), pt(22.3035, 114.1545)), // Sun Yat Sen Park to West Kowloon
+            (pt(22.2794, 114.2289), pt(22.3050, 114.2600)), // Shau Kei Wan to Tseung Kwan O
+            (pt(22.2877, 114.1525), pt(22.3048, 114.1614)), // Macao Ferry Terminal to Kowloon Station
+            (pt(22.2868, 114.1585), pt(22.3193, 114.1694)), // Central Star Ferry waterfront to Mong Kok
+            (pt(22.2805, 114.1835), pt(22.3125, 114.1700)), // Causeway Bay to Yau Ma Tei
+            (pt(22.2879, 114.2126), pt(22.2880, 114.2370)), // Quarry Bay to Yau Tong
+        ] {
+            assert!(
+                crosses_harbour_water(from, to),
+                "{from:?} to {to:?} crosses unwalkable water"
+            );
+        }
+        // Land-side trips must never be suppressed — including walks along
+        // the island north shore, where the water bulges close, and the
+        // villages squeezed against the Lei Yue Mun channel mouth.
+        for (from, to) in [
+            (pt(22.3193, 114.1694), pt(22.3380, 114.1750)), // Mong Kok to Cornwall St
+            (tst, pt(22.3030, 114.1820)),                   // TST to Hung Hom
+            (pt(22.2815, 114.1580), pt(22.2790, 114.1720)), // Central to Wan Chai
+            (pt(22.2910, 114.2000), pt(22.2880, 114.2120)), // North Point to Quarry Bay
+            (pt(22.2915, 114.1980), pt(22.2895, 114.2100)), // island shore promenade
+            (pt(22.2880, 114.2385), pt(22.2895, 114.2410)), // within Sam Ka Tsuen
+            (pt(22.2896, 114.1435), pt(22.2883, 114.1470)), // Sun Yat Sen promenade
+            (pt(22.2880, 114.2370), pt(22.3100, 114.2250)), // Yau Tong to Kwun Tong
+            (pt(22.2880, 114.2370), pt(22.2995, 114.2320)), // Yau Tong to Lam Tin
+            (pt(22.3030, 114.1825), pt(22.3010, 114.1900)), // Hung Hom promenade
+            (pt(22.2949, 114.1744), pt(22.3045, 114.1546)), // K11 Musea to Palace Museum
+            (pt(22.2940, 114.1730), pt(22.3045, 114.1546)), // K11 west door to Palace Museum
+        ] {
+            assert!(
+                !crosses_harbour_water(from, to),
+                "{from:?} to {to:?} stays on land"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn offline_walk_synthesis_respects_the_harbour_end_to_end() {
+        let walk_only = |option: &JourneyOption| {
+            option
+                .itinerary
+                .legs
+                .iter()
+                .all(|leg| matches!(leg, Leg::Walk { .. }))
+        };
+        // Genuine crossings: the full offline pipeline must not offer a walk.
+        for (origin, destination, label) in [
+            (
+                Coordinates {
+                    lat: 22.2794,
+                    lon: 114.2289,
+                },
+                Coordinates {
+                    lat: 22.3050,
+                    lon: 114.2600,
+                },
+                "Shau Kei Wan to Tseung Kwan O",
+            ),
+            (
+                Coordinates {
+                    lat: 22.2940,
+                    lon: 114.1995,
+                },
+                Coordinates {
+                    lat: 22.3000,
+                    lon: 114.1870,
+                },
+                "North Point pier to Hung Hom pier",
+            ),
+            (
+                Coordinates {
+                    lat: 22.2877,
+                    lon: 114.1525,
+                },
+                Coordinates {
+                    lat: 22.3048,
+                    lon: 114.1614,
+                },
+                "Macao Ferry Terminal to Kowloon Station",
+            ),
+        ] {
+            let options = plan(origin, destination, false).await;
+            assert!(
+                !options.iter().any(walk_only),
+                "{label}: offline planner must not offer a harbour walk"
+            );
+        }
+        // Positive control: a short land-side hop keeps its walk card.
+        let options = plan(
+            Coordinates {
+                lat: 22.3193,
+                lon: 114.1694,
+            },
+            Coordinates {
+                lat: 22.3225,
+                lon: 114.1715,
+            },
+            false,
+        )
+        .await;
+        assert!(
+            options.iter().any(walk_only),
+            "Mong Kok short hop: offline planner must offer the walk"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

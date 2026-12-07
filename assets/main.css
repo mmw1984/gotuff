@@ -910,8 +910,9 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 
 .eta-digit {
   display: inline-block;
-  transform-style: preserve-3d;
-  animation: eta-digit-flip 420ms cubic-bezier(0.3, 1.3, 0.4, 1) both;
+  /* The end state is the element's natural state, so filling forwards would
+     only keep transform/opacity composited after the flip has finished. */
+  animation: eta-digit-flip 420ms cubic-bezier(0.3, 1.3, 0.4, 1) backwards;
 }
 
 @keyframes eta-digit-flip {
@@ -1044,7 +1045,15 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 }
 
 .search-prewarm {
-  visibility: hidden;
+  /* Keep the prewarmed tree painted at an imperceptible opacity. Exactly zero
+     is optimized like visibility:hidden, so the first open would still pay the
+     full raster cost inside the morph.
+     The opacity alone is not a reliable hide: compositors that round or drop
+     tiny alpha values stamp the whole tree over Home (duplicated rows, ghost
+     text). Sinking it under the opaque map keeps the layer warm while making
+     invisibility depend on occlusion instead of alpha precision. */
+  z-index: -1;
+  opacity: 0.001;
   pointer-events: none;
 }
 
@@ -1173,7 +1182,6 @@ body.nav-exiting-search .search-screen.search-under {
   position: absolute;
   inset: 0;
   background: #fff;
-  will-change: clip-path;
 }
 
 /* During morphs the fill pseudo-element paints the surface; the mask's own
@@ -1197,8 +1205,8 @@ body.nav-exiting-search .search-screen.search-under {
   position: absolute;
   inset: 0;
   background: var(--search-pill-fill);
-  box-shadow: var(--search-pill-shadow);
   pointer-events: none;
+  will-change: clip-path;
 }
 
 .search-morph-pill-label {
@@ -1226,10 +1234,9 @@ html:not([data-search-anim="b"]) .search-screen.search-fresh:not([data-search-mo
   pointer-events: none;
 }
 
-/* The morphing surface is the morph-pill fill (an empty pseudo-element
-   animating inset/border-radius on the main thread). The screen itself
-   stays transparent — a composited clip-path animation drops the `round`
-   radii on interpolated frames, which painted square corners mid-morph. */
+/* The morphing surface is one empty fill layer clipped with one composited
+   clip-path animation. Never animate inset/border-radius here: those force
+   main-thread layout and paint on every frame. */
 html:not([data-search-anim="b"]) .search-screen.search-fresh .search-morph-pill-mask::before {
   animation: search-pill-fill-open 480ms var(--search-morph-curve) both;
   animation-play-state: var(--search-open-play-state, running);
@@ -1279,13 +1286,13 @@ html:not([data-search-anim="b"]) .search-screen.search-closing .search-morph-pil
 }
 
 @keyframes search-pill-fill-open {
-  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
-  to { inset: 0; border-radius: var(--search-to-radius, 28px); box-shadow: var(--search-card-shadow); }
+  from { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
+  to { clip-path: inset(0 round var(--search-to-radius, 28px)); }
 }
 
 @keyframes search-pill-fill-close {
-  from { inset: 0; border-radius: var(--search-to-radius, 28px); box-shadow: var(--search-card-shadow); }
-  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
+  from { clip-path: inset(0 round var(--search-to-radius, 28px)); }
+  to { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
 }
 
 @keyframes search-pill-label-open {
@@ -1446,10 +1453,6 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-keypad-clip {
   animation: search-b-bubble-open 460ms var(--search-morph-curve) both;
 }
 
-html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-mask::before {
-  animation: search-b-bubble-open-inset 460ms var(--search-morph-curve) both;
-}
-
 html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-anchor {
   animation-duration: 460ms;
 }
@@ -1462,10 +1465,6 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-label 
    as the surface uncovers them. The keys follow the same curve as the clip. */
 html[data-search-anim="b"] .search-screen.search-closing .search-keypad-clip {
   animation: search-b-bubble-close 300ms var(--search-morph-curve) both;
-}
-
-html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-mask::before {
-  animation: search-b-bubble-close-inset 300ms var(--search-morph-curve) both;
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-anchor {
@@ -1517,27 +1516,25 @@ html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .ro
   box-shadow: none;
 }
 
-/* The bubble's fill lives on its own empty element: its inset/border-radius
-   animate on the main thread, so the rounded corners + shadow render on every
-   frame. A composited clip-path animation drops the `round` radii on
-   interpolated frames, which painted square corners mid-morph. The clip
-   element above it keeps the clip-path animation purely to clip the keypad
-   contents to the same rect. */
+/* The bubble's fill and keypad contents share the same composited clip-path
+   rect. Keeping the fill full-screen and clipping it avoids animating inset,
+   border-radius or box-shadow on the main thread. */
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-keypad-fill {
   position: absolute;
+  inset: 0;
   z-index: 2;
   display: block;
   background: var(--search-pill-fill);
-  box-shadow: var(--search-bubble-shadow);
   pointer-events: none;
+  will-change: clip-path;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh .search-keypad-fill {
-  animation: search-b-bubble-open-inset 460ms var(--search-morph-curve) both;
+  animation: search-b-bubble-open 460ms var(--search-morph-curve) both;
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-keypad-fill {
-  animation: search-b-bubble-close-inset 300ms var(--search-morph-curve) both;
+  animation: search-b-bubble-close 300ms var(--search-morph-curve) both;
 }
 
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-keypad-clip {
@@ -1620,27 +1617,6 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
       var(--search-bubble-side) round 24px);
   }
   to { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
-}
-
-/* Same rects as the clip-path keyframes, but animated through inset +
-   border-radius for .search-keypad-fill so the corners stay rounded on
-   composited frames too. */
-@keyframes search-b-bubble-open-inset {
-  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
-  to { inset: var(--search-bubble-insets); border-radius: 24px; box-shadow: var(--search-bubble-shadow); }
-}
-
-@keyframes search-b-bubble-close-inset {
-  from {
-    inset:
-      calc(var(--search-bubble-top) + var(--search-drag-delta, 0px))
-      var(--search-bubble-side)
-      calc(var(--search-bubble-bottom) - var(--search-drag-delta, 0px))
-      var(--search-bubble-side);
-    border-radius: 24px;
-    box-shadow: var(--search-bubble-shadow);
-  }
-  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
 }
 
 @keyframes search-b-shell-out {
@@ -2379,34 +2355,59 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
 }
 
 .route-keypad button {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
   transition:
     transform 190ms cubic-bezier(0.2, 1.35, 0.32, 1),
-    border-radius 130ms ease-out,
-    background-color 130ms ease-out,
     color 130ms ease-out;
+}
+
+/* The key highlight is a fixed-shape overlay. Animating only opacity and the
+   button's transform keeps press feedback off layout and repainting geometry. */
+.route-keypad button::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(28, 41, 43, 0.1);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
 }
 
 .route-keypad button:active {
   animation: keypad-key-hit 220ms cubic-bezier(0.2, 1.25, 0.32, 1) both;
 }
 
+.route-keypad button:active::before {
+  animation: keypad-key-hit-fill 220ms cubic-bezier(0.2, 1.25, 0.32, 1) both;
+}
+
 @keyframes keypad-key-hit {
   0% {
-    border-radius: 8px;
-    background: rgba(28, 41, 43, 0);
     transform: scale(1);
   }
 
   38% {
-    border-radius: 16px;
-    background: rgba(28, 41, 43, 0.1);
     transform: scale(0.86);
   }
 
   100% {
-    border-radius: 16px;
-    background: rgba(28, 41, 43, 0.04);
     transform: scale(1);
+  }
+}
+
+@keyframes keypad-key-hit-fill {
+  0% {
+    opacity: 0;
+  }
+
+  38% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0.4;
   }
 }
 
@@ -3899,7 +3900,7 @@ body.nav-exiting .app-shell.shell-has-closing-walk > .amenity-spot.nav-under {
   font-variant-numeric: tabular-nums;
 }
 
-/* Seamless expand: grid-rows animates 0fr → 1fr like .amenity-detail. */
+/* Seamless expand: grid-rows animates 0fr → 1fr. */
 .timeline-earlier {
   display: grid;
   grid-template-rows: 0fr;
@@ -6969,27 +6970,6 @@ html[data-search-anim="b"][data-perf="critical"] .search-screen:is(.search-fresh
   height: 20px;
 }
 
-/* Seamless expand: grid-rows animates 0fr → 1fr like the route sheets. */
-.amenity-detail {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 280ms cubic-bezier(0.215, 0.61, 0.355, 1);
-}
-
-.amenity-detail.open {
-  grid-template-rows: 1fr;
-}
-
-.amenity-detail-in {
-  min-height: 0;
-  overflow: hidden;
-  padding: 0 20px;
-}
-
-.amenity-detail.open .amenity-detail-in {
-  padding-bottom: 16px;
-}
-
 .amenity-fields {
   display: flex;
   flex-direction: column;
@@ -7357,7 +7337,6 @@ details.amenity-toilet[open] > .amenity-toilet-head .amenity-toilet-chev {
 
 @media (prefers-reduced-motion: reduce) {
   .amenity-screen,
-  .amenity-detail,
   .amenity-chev {
     animation: none;
     transition: none;
@@ -7501,9 +7480,7 @@ html[data-route-design="unified"] .route-result {
   box-shadow: var(--route-card-shadow);
   color: #1c292b;
   overflow: hidden;
-  transition:
-    transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 150ms ease-out;
+  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 html[data-route-design="unified"] .route-result.joint {
@@ -8190,4 +8167,142 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   body.nav-exiting-search .route-detail[data-dismissed] {
     transition: none !important;
   }
+}
+
+/* ── Ferry ─────────────────────────────────────────────────────────── */
+
+/* Mask-icon boat glyph that sits inside the nearby row's line pill. */
+.nearby-ferry-mark {
+  display: inline-flex;
+  position: relative;
+  top: 4px;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.ferry-detail-mark {
+  color: #fff;
+}
+
+.nearby-ferry-mark .asset-mask-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.ferry-detail {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  background: #fff;
+}
+
+.ferry-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top, 0px) + 18px) 18px 14px;
+  border-bottom: 1px solid #eee;
+}
+
+.ferry-detail-back {
+  flex: 0 0 auto;
+  margin-top: 4px;
+}
+
+.ferry-detail-titles {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ferry-detail-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ferry-detail-mark {
+  width: 34px;
+  height: 34px;
+  padding: 6px;
+  border-radius: 8px;
+  background: #0077be;
+  box-sizing: border-box;
+}
+
+.ferry-detail-mark .asset-mask-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.ferry-detail-route-name {
+  color: #111;
+  font-size: 21px;
+  font-weight: 700;
+}
+
+.ferry-detail-dest {
+  color: #444;
+  font-size: 15px;
+}
+
+.ferry-detail-pier {
+  color: #999;
+  font-size: 13px;
+}
+
+.ferry-detail-body {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px calc(env(safe-area-inset-bottom, 0px) + 24px);
+}
+
+.ferry-detail-section {
+  margin-bottom: 6px;
+  color: #999;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ferry-sailing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 2px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.ferry-sailing-clock {
+  color: #111;
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ferry-sailing-count {
+  color: #0077be;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ferry-detail-note {
+  padding: 18px 2px;
+  color: #999;
+  font-size: 15px;
+}
+
+.ferry-detail-disclaimer {
+  margin-top: 14px;
+  color: #bbb;
+  font-size: 12px;
 }

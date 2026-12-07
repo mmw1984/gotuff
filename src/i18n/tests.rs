@@ -85,8 +85,8 @@ fn formats_error_details() {
 #[test]
 fn formats_minutes_for_positive_due_overdue_and_missing_etas() {
     assert_localized(|lang| format_minutes(lang, Some(3)), "3 分鐘", "3 min");
-    assert_localized(|lang| format_minutes(lang, Some(0)), "Now", "Now");
-    assert_localized(|lang| format_minutes(lang, Some(-1)), "Now", "Now");
+    assert_localized(|lang| format_minutes(lang, Some(0)), "到站", "Now");
+    assert_localized(|lang| format_minutes(lang, Some(-1)), "到站", "Now");
     assert_localized(
         |lang| format_minutes(lang, None),
         "暫時未有資料",

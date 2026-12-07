@@ -53,7 +53,8 @@ translations! {
     NoStopData => "暫時未有車站資料", "No stop data available";
     NoArrivalData => "暫時未有到站資料", "No arrival data available";
     NoScheduleData => "暫時未有班次資料", "No schedules available";
-    Arriving => "Now", "Now";
+    Arriving => "開出", "Leaving now";
+    ArrivingNow => "到站", "Now";
     FullRoute => "睇完整路線", "Full route";
     CollapseRoute => "收起路線", "Collapse route";
 
@@ -151,6 +152,9 @@ translations! {
     Metro => "地鐵", "MTR";
     GreenVan => "綠van", "GMB";
     Tram => "電車", "Tram";
+    Ferry => "渡輪", "Ferry";
+    FerryScheduledNote => "班次按時間表開出，實際時間或會調整", "Sailings follow the published timetable";
+    NextSailings => "即將開出", "Next sailings";
     TramEastTerminus => "筲箕灣", "Shau Kei Wan";
     TramWestTerminus => "堅尼地城", "Kennedy Town";
     TramEndpoints => "堅尼地城 ⇔ 筲箕灣", "Kennedy Town ⇔ Shau Kei Wan";
@@ -227,6 +231,7 @@ translations! {
     RouteOptions => "路線選擇", "Route options";
     PlanningRoute => "規劃緊路線…", "Planning route…";
     NoTransitRoute => "搵唔到公共交通路線", "No transit route found";
+    AlreadyHere => "你已經喺呢度", "You're already here";
     MoveDestinationCloser => "試下將目的地移近啲車站", "Try moving the destination closer to stops";
     Walk => "步行", "Walk";
     Direct => "一程過", "Direct";
@@ -254,7 +259,7 @@ translations! {
     TramScheduled => "預定", "Sched.";
     TerminusDepartures => "總站出發", "Terminus departures";
     AllDirections => "所有方向", "All directions";
-    DepartingSoon => "Now", "Now";
+    DepartingSoon => "即將開出", "Departing soon";
     ServiceNotice => "服務通告", "Service update";
     DismissToday => "今日不再顯示", "Not today";
     DismissForever => "永久忽略", "Never show again";
@@ -357,7 +362,7 @@ pub fn favourite_stop_count(lang: Lang, count: usize) -> String {
 /// Formats an ETA in minutes. Zero and overdue ETAs both display as arriving.
 pub fn format_minutes(lang: Lang, minutes: Option<i64>) -> String {
     match minutes {
-        Some(..=0) => text(lang, Text::Arriving).to_owned(),
+        Some(..=0) => text(lang, Text::ArrivingNow).to_owned(),
         Some(minutes) => minute_count(lang, minutes),
         None => text(lang, Text::NoData).to_owned(),
     }

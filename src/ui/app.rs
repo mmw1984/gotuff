@@ -38,6 +38,7 @@ enum HomeMode {
     Minibus,
     Lrt,
     Tram,
+    Ferry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +272,11 @@ enum RouteSelection {
     Tram {
         direction: tram::Direction,
     },
+    Ferry {
+        pier_id: String,
+        route_id: String,
+        destination: String,
+    },
 }
 
 impl RouteSelection {
@@ -282,6 +288,7 @@ impl RouteSelection {
             // (KTL) — the localized name goes through route_display().
             Self::Rail { code, .. } => code,
             Self::Tram { .. } => "電車", // raw label: route-code fallback, display goes through route_display()
+            Self::Ferry { route_id, .. } => route_id,
         }
     }
 
@@ -326,6 +333,7 @@ impl RouteSelection {
                 }
             }
             Self::Tram { .. } => TRAM_LINE_COLOUR,
+            Self::Ferry { .. } => "#0077BE",
         }
     }
 
@@ -344,6 +352,21 @@ impl RouteSelection {
                 }
             }
             Self::Tram { .. } => "TRAM",
+            Self::Ferry { .. } => "FERRY",
+        }
+    }
+
+    /// Operator wordmark for display. `operator()` stays in English because it
+    /// keys live-data lookups; the badge a user reads is localized — KMB/CTB
+    /// render as brand logos upstream so they never reach this path.
+    fn operator_display(&self, lang: Lang) -> &'static str {
+        match self.operator() {
+            "GMB" => text(lang, Text::GreenMinibus),
+            "LRT" => text(lang, Text::LightRail),
+            "MTR" => text(lang, Text::Mtr),
+            "TRAM" => text(lang, Text::Tram),
+            "FERRY" => text(lang, Text::Ferry),
+            raw => raw,
         }
     }
 
@@ -386,6 +409,7 @@ impl RouteSelection {
                     tram::Direction::Westbound => Text::TramWestTerminus,
                 },
             )),
+            Self::Ferry { destination, .. } => Cow::Borrowed(destination.as_str()),
         }
     }
 }
@@ -1104,6 +1128,26 @@ pub fn App() -> Element {
     // graph build and network update check wait until startup has settled —
     // they are not needed to paint Home.
     use_future(move || async move {
+        spawn(async move {
+            // The ferry GTFS bundle is ~57MB: the first download+parse takes
+            // far longer than the per-operator nearby timeout, so warm it in
+            // the background — nearby ticks pick up ferry rows once the
+            // dataset is cached. This must fire before anything else in the
+            // startup chain can stall, and it must retry: the nearby ticks'
+            // own dataset calls time out and restart forever, so this warm
+            // is the only caller that can ever finish the first download.
+            // No attempt cap: offline-at-launch must not permanently cost
+            // the ferries. The tick's own dataset calls time out and die
+            // mid-download, so this app-lifetime warm is the only caller
+            // whose download can ever finish on a slow or late connection —
+            // once it holds the dataset mutex the load is uncancellable.
+            loop {
+                if api::ferry::piers().await.is_ok() {
+                    break;
+                }
+                Delay::new(Duration::from_secs(30)).await;
+            }
+        });
         api::journey::restore_pack_update().await;
         Delay::new(Duration::from_secs(4)).await;
         api::journey::warm();
@@ -1145,7 +1189,7 @@ pub fn App() -> Element {
         (
             0.0_f64,
             0.0_f64,
-            <[Vec<api::nearby::NearbyDeparture>; 6]>::default(),
+            <[Vec<api::nearby::NearbyDeparture>; api::nearby::OPERATOR_COUNT]>::default(),
         )
     });
     // Wheels' InteractionManager boost: recently opened routes pull their
@@ -1339,7 +1383,7 @@ pub fn App() -> Element {
         let persisted = (*nearby_live.peek()).clone();
         let same_neighbourhood =
             api::nearby::haversine_distance(persisted.0, persisted.1, lat, lon) <= 100.0;
-        let batches: [Vec<api::nearby::NearbyDeparture>; 6] = if same_neighbourhood {
+        let batches: [Vec<api::nearby::NearbyDeparture>; api::nearby::OPERATOR_COUNT] = if same_neighbourhood {
             persisted.2
         } else {
             Default::default()
@@ -1349,11 +1393,15 @@ pub fn App() -> Element {
             let mut batches = batches;
             loop {
                 if *screen.peek() != Screen::Home || !*APP_FOREGROUND.peek() {
-                    // A network fetch already in flight when Home was hidden is
-                    // allowed to finish; after that the task exits instead of
-                    // waking underneath Search or Route. Returning Home starts
-                    // a fresh task through the effect above.
-                    break;
+                    // Idle instead of exiting: the effect above is supposed to
+                    // respawn this task when Home returns, but if that respawn
+                    // is ever missed the nearby sheet freezes forever — rows
+                    // were observed stuck for minutes until a lucky navigation
+                    // restarted the effect. Sleeping here costs nothing (no
+                    // network while hidden) and the loop simply resumes
+                    // fetching when Home is visible again.
+                    Delay::new(Duration::from_secs(2)).await;
+                    continue;
                 }
                 // Re-evaluate schedule windows + static ETAs each tick so
                 // routes appear/disappear as their service windows move.
@@ -1549,6 +1597,10 @@ pub fn App() -> Element {
                 }
                 "search-closed" => {
                     *SEARCH_CLOSING.write() = false;
+                    // The first open consumes the hidden prewarmed Search tree.
+                    // Re-arm it after the close lands or every later open pays
+                    // the full list/keypad mount cost inside the morph.
+                    warm_search.set(None);
                 }
                 "home-sheet" => {
                     let expanded = nearby_sheet_expanded();
@@ -2749,6 +2801,16 @@ if (window.__hkMeasurePill !== measurePill) {
                                     span { "{text(language(), Text::Tram)}" }
                                 }
                                 button {
+                                    class: if enabled_modes == Some(HomeMode::Ferry) { "mode-chip selected ferry-filter" } else { "mode-chip ferry-filter" },
+                                    aria_pressed: enabled_modes == Some(HomeMode::Ferry),
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        toggle_home_mode(home_modes, HomeMode::Ferry);
+                                    },
+                                    span { class: "mode-icon ferry-mode", FerryIcon {} }
+                                    span { "{text(language(), Text::Ferry)}" }
+                                }
+                                button {
                                     class: "mode-chip",
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
@@ -3066,6 +3128,25 @@ if (window.__hkMeasurePill !== measurePill) {
                 | Screen::MtrStation { .. } => rsx! {},
                 Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) => rsx! {},
                 Screen::Search(_) => rsx! {},
+                Screen::Route(route) if matches!(route, RouteSelection::Ferry { .. }) => rsx! {
+                    if let RouteSelection::Ferry { pier_id, route_id, destination } = &route {
+                        FerryDetail {
+                            pier_id: pier_id.clone(),
+                            route_id: route_id.clone(),
+                            destination: destination.clone(),
+                            lang: language(),
+                            on_close: move |_| {
+                                stop_history.set(Vec::new());
+                                close_navigation_back(
+                                    screen,
+                                    navigation_stack,
+                                    stop_history,
+                                    selected_stop,
+                                );
+                            },
+                        }
+                    }
+                },
                 Screen::Route(route) => rsx! {
                     RouteDetail {
                         route,
@@ -3587,10 +3668,11 @@ fn select_route_stop(
 fn refit_revealed_page(final_next: &Screen, leaving: &Screen) {
     let fit = |option: &api::journey::JourneyOption, redraw: bool| {
         let segments = journey_segments(option);
-        let points: Vec<_> = segments
+        let mut points: Vec<_> = segments
             .iter()
             .flat_map(|segment| segment.coordinates.iter().copied())
             .collect();
+        points.extend(journey_endpoint_points(option));
         if redraw {
             map::set_journey(&segments);
         }
@@ -3999,6 +4081,7 @@ fn nearby_for_modes(
                     api::nearby::DepartureKind::Gmb { .. } => HomeMode::Minibus,
                     api::nearby::DepartureKind::Lrt { .. } => HomeMode::Lrt,
                     api::nearby::DepartureKind::Tram { .. } => HomeMode::Tram,
+                    api::nearby::DepartureKind::Ferry { .. } => HomeMode::Ferry,
                 },
             )
         })
@@ -4011,8 +4094,19 @@ fn nearby_for_modes(
 /// available on Home.
 fn keep_eta_rows(rows: &mut Vec<api::nearby::NearbyRow>) {
     for row in rows.iter_mut() {
-        row.pages
-            .retain(|page| page.minutes.is_some() && !page.scheduled);
+        // Ferries have no live feed at all — headway-schedule minutes are the
+        // best the mode can ever offer, so they stay instead of making every
+        // ferry row vanish.
+        let ferry_only = row
+            .pages
+            .iter()
+            .all(|page| page.kinds.iter().all(|kind| matches!(kind, api::nearby::DepartureKind::Ferry { .. })));
+        if ferry_only {
+            row.pages.retain(|page| page.minutes.is_some());
+        } else {
+            row.pages
+                .retain(|page| page.minutes.is_some() && !page.scheduled);
+        }
     }
     rows.retain(|row| !row.pages.is_empty());
 }
@@ -4045,6 +4139,9 @@ fn row_boosted(row: &api::nearby::NearbyRow, boosted: &HashSet<store::ViewedRout
                 .iter()
                 .any(|view| view.transport == Tf::Lrt && view.id == *route),
             Kind::Tram { .. } => boosted.iter().any(|view| view.transport == Tf::Tram),
+            Kind::Ferry { route_id, .. } => boosted
+                .iter()
+                .any(|view| view.transport == Tf::Ferry && &view.id == route_id),
         })
     })
 }
@@ -4109,6 +4206,10 @@ fn open_nearby_row(
         api::nearby::DepartureKind::Tram { direction, .. } => store::ViewedRoute {
             transport: store::TransportFilter::Tram,
             id: format!("TRAM|{direction}"),
+        },
+        api::nearby::DepartureKind::Ferry { route_id, .. } => store::ViewedRoute {
+            transport: store::TransportFilter::Ferry,
+            id: route_id.clone(),
         },
     };
     boost.write().insert(viewed.clone());
@@ -4290,6 +4391,20 @@ fn open_nearby_row(
                 (!stop_code.is_empty()).then(|| stop_code.clone()),
             ));
         }
+        api::nearby::DepartureKind::Ferry {
+            pier_id,
+            route_id,
+            destination,
+        } => {
+            on_navigate.call((
+                Screen::Route(RouteSelection::Ferry {
+                    pier_id: pier_id.clone(),
+                    route_id: route_id.clone(),
+                    destination: destination.clone(),
+                }),
+                None,
+            ));
+        }
     }
 }
 
@@ -4426,6 +4541,19 @@ fn NearbyRows(
                                     }
                                 }
                             },
+                            Some(api::nearby::DepartureKind::Ferry { .. }) => rsx! {
+                                div { class: "nearby-line-info",
+                                    style: "color: {row_colour};",
+                                    span { class: "nearby-ferry-mark",
+                                        AssetMaskIcon { src: asset!("/assets/icons/ferry.svg").to_string() }
+                                    }
+                                    span {
+                                        class: "nearby-line-pill",
+                                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                        span { "{row.route}" }
+                                    }
+                                }
+                            },
                             None => rsx! { span {} },
                                     }
                                     div { class: "nearby-description",
@@ -4447,28 +4575,37 @@ fn NearbyRows(
                                                 }
                                                 strong {
                                                 class: "nearby-eta-num",
-                                                {
-                                                    let label = minutes.to_string();
-                                                    let len = label.chars().count();
-                                                    let digits = label
-                                                        .chars()
-                                                        .enumerate()
-                                                        .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
-                                                        .collect::<Vec<_>>();
-                                                    rsx! {
-                                                        for (i, ch, delay) in digits {
-                                                            span {
-                                                                key: "{i}-{ch}",
-                                                                class: "eta-digit",
-                                                                style: "animation-delay: {delay}ms;",
-                                                                "{ch}"
+                                                if minutes <= 0 {
+                                                    // A train standing at the platform is not
+                                                    // "0 minutes away" — speak the arrival state
+                                                    // like the route detail does.
+                                                    span { class: "eta-digit", "{text(lang, Text::ArrivingNow)}" }
+                                                } else {
+                                                    {
+                                                        let label = minutes.to_string();
+                                                        let len = label.chars().count();
+                                                        let digits = label
+                                                            .chars()
+                                                            .enumerate()
+                                                            .map(|(i, ch)| (i, ch, len.saturating_sub(i + 1) * 30))
+                                                            .collect::<Vec<_>>();
+                                                        rsx! {
+                                                            for (i, ch, delay) in digits {
+                                                                span {
+                                                                    key: "{i}-{ch}",
+                                                                    class: "eta-digit",
+                                                                    style: "animation-delay: {delay}ms;",
+                                                                    "{ch}"
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
                                             }
-                                            span { "{text(lang, Text::MinutesUnit)}" }
+                                            if minutes > 0 {
+                                                span { "{text(lang, Text::MinutesUnit)}" }
+                                            }
                                         } else {
                                             span { class: "nearby-no-eta", "—" }
                                         }
@@ -4586,6 +4723,12 @@ fn NearbyResultRows(
                         i18n::text(lang, i18n::Text::Tram).to_owned(),
                         "result-number",
                         i18n::text(lang, i18n::Text::Tram).to_owned(),
+                    ),
+                    Some(api::nearby::DepartureKind::Ferry { .. }) => (
+                        "linear-gradient(180deg, #0077BE, #00629E)".to_owned(),
+                        row.route.clone(),
+                        "result-number ferry",
+                        i18n::text(lang, i18n::Text::Ferry).to_owned(),
                     ),
                     None => (
                         format!(
@@ -4757,7 +4900,7 @@ fn SearchScreen(
             } else if under {
                 "search-screen search-under"
             } else if prewarm {
-                "search-prewarm"
+                "search-screen search-prewarm"
             } else {
                 "search-screen"
             },
@@ -4909,7 +5052,7 @@ fn SearchScreen(
                                         (text(lang, Text::LightRail).to_owned(), "linear-gradient(180deg, #CDA410, #B6930E)".to_owned())
                                     } else {
                                         let colour = mtr::line_colour(&route.code);
-                                        ("MTR".to_owned(), format!("linear-gradient(180deg, {colour}, {})", darken_hex(colour)))
+                                        (text(lang, Text::Mtr).to_owned(), format!("linear-gradient(180deg, {colour}, {})", darken_hex(colour)))
                                     };
                                     let destination = route.destination.clone();
                                     let code = route.code.clone();
@@ -5768,6 +5911,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<I
             }
             sets
         }
+        RouteSelection::Ferry { .. } => Vec::new(),
     }
 }
 
@@ -5799,6 +5943,159 @@ fn gmb_variant_choice(
         .cloned()
 }
 
+#[component]
+fn FerryDetail(
+    pier_id: String,
+    route_id: String,
+    destination: String,
+    lang: Lang,
+    on_close: EventHandler<()>,
+) -> Element {
+    let mut sailings = use_signal(|| None::<Result<Vec<api::ferry::Departure>, String>>);
+    let mut pier_name = use_signal(String::new);
+    let pier_lookup = pier_id.clone();
+    let pier_fetch = pier_id.clone();
+    let route_fetch = route_id.clone();
+    let dest_fetch = destination.clone();
+    use_future(move || {
+        let pier_lookup = pier_lookup.clone();
+        let pier_fetch = pier_fetch.clone();
+        let route_fetch = route_fetch.clone();
+        let dest_fetch = dest_fetch.clone();
+        async move {
+            if let Ok(piers) = api::ferry::piers().await {
+                if let Some(pier) = piers.iter().find(|pier| pier.stop_id == pier_lookup) {
+                    let name = if pier.stop_name_zh.is_empty() {
+                        pier.stop_name.clone()
+                    } else {
+                        pier.stop_name_zh.clone()
+                    };
+                    pier_name.set(name);
+                }
+            }
+            loop {
+                let result = api::ferry::upcoming_departures(&pier_fetch, chrono::Utc::now(), 40)
+                    .await
+                    .map(|deps| {
+                        // The row passes whichever language the user saw — match
+                        // both destination spellings; fall back to route-only if
+                        // neither matches (dataset drift).
+                        let narrowed: Vec<_> = deps
+                            .iter()
+                            .filter(|dep| {
+                                dep.route_id == route_fetch
+                                    && (dep.destination == dest_fetch
+                                        || dep.destination_zh == dest_fetch)
+                            })
+                            .cloned()
+                            .collect();
+                        let chosen = if narrowed.is_empty() {
+                            deps.into_iter()
+                                .filter(|dep| dep.route_id == route_fetch)
+                                .collect()
+                        } else {
+                            narrowed
+                        };
+                        chosen.into_iter().take(8).collect::<Vec<_>>()
+                    });
+                sailings.set(Some(result));
+                Delay::new(Duration::from_secs(30)).await;
+                while !APP_FOREGROUND() {
+                    Delay::new(Duration::from_secs(2)).await;
+                }
+            }
+        }
+    });
+
+    let hkt = chrono::FixedOffset::east_opt(8 * 3600).expect("valid offset");
+    let heading = match sailings().as_ref().and_then(|result| result.as_ref().ok()).and_then(|deps| deps.first()) {
+        Some(dep) => {
+            if lang == Lang::ZhHk && !dep.route_name_zh.is_empty() {
+                dep.route_name_zh.clone()
+            } else {
+                dep.route_name.clone()
+            }
+        }
+        None => destination.clone(),
+    };
+    let toward = match sailings().as_ref().and_then(|result| result.as_ref().ok()).and_then(|deps| deps.first()) {
+        Some(dep) => {
+            if lang == Lang::ZhHk && !dep.destination_zh.is_empty() {
+                dep.destination_zh.clone()
+            } else {
+                dep.destination.clone()
+            }
+        }
+        None => destination.clone(),
+    };
+
+    rsx! {
+        div { class: "ferry-detail",
+            div { class: "ferry-detail-head",
+                button {
+                    class: "sheet-close ferry-detail-back",
+                    aria_label: text(lang, Text::Back),
+                    onclick: move |_| on_close.call(()),
+                    BackIcon {}
+                }
+                div { class: "ferry-detail-titles",
+                    div { class: "ferry-detail-route",
+                        span { class: "nearby-ferry-mark ferry-detail-mark", AssetMaskIcon { src: asset!("/assets/icons/ferry.svg").to_string() } }
+                        span { class: "ferry-detail-route-name", "{heading}" }
+                    }
+                    div { class: "ferry-detail-dest", "{crate::i18n::destination(lang, &toward)}" }
+                    if !pier_name().is_empty() {
+                        div { class: "ferry-detail-pier", "{pier_name()}" }
+                    }
+                }
+            }
+            div { class: "ferry-detail-body",
+                div { class: "ferry-detail-section", {text(lang, Text::NextSailings)} }
+                match sailings() {
+                    None => rsx! {
+                        div { class: "ferry-detail-note", {text(lang, Text::LoadingDepartures)} }
+                    },
+                    Some(Err(_)) => rsx! {
+                        div { class: "ferry-detail-note", {text(lang, Text::NoDepartures)} }
+                    },
+                    Some(Ok(deps)) if deps.is_empty() => rsx! {
+                        div { class: "ferry-detail-note", {text(lang, Text::NoDepartures)} }
+                    },
+                    Some(Ok(deps)) => rsx! {
+                        for dep in deps.iter() {
+                            {
+                                let clock = dep
+                                    .departure_time
+                                    .with_timezone(&hkt)
+                                    .format("%H:%M")
+                                    .to_string();
+                                rsx! {
+                            // Frequency-based trips share one trip_id across
+                            // every sailing they spawn — the key needs the
+                            // departure time or rows reconcile onto each other.
+                            div { class: "ferry-sailing", key: "{dep.trip_id}-{dep.departure_time.timestamp()}",
+                                span { class: "ferry-sailing-clock",
+                                    "{clock}"
+                                }
+                                span { class: "ferry-sailing-count",
+                                    if dep.minutes_until <= 0 {
+                                        {text(lang, Text::Arriving)}
+                                    } else {
+                                        "{dep.minutes_until} {text(lang, Text::MinutesUnit)}"
+                                    }
+                                }
+                            }
+                                }
+                            }
+                        }
+                    },
+                }
+                div { class: "ferry-detail-disclaimer", {text(lang, Text::FerryScheduledNote)} }
+            }
+        }
+    }
+}
+
 /// Canonical left→right order of the two direction pages on the route card,
 /// independent of which direction is currently selected: outbound/first
 /// direction is page 0, inbound/second is page 1 (Wheels ordering).
@@ -5820,6 +6117,7 @@ fn direction_page_index(route: &RouteSelection) -> usize {
             tram::Direction::Eastbound => 0,
             tram::Direction::Westbound => 1,
         },
+        RouteSelection::Ferry { .. } => 0,
     }
 }
 
@@ -5950,6 +6248,7 @@ fn RouteDetail(
                     tram::Direction::Westbound => tram::Direction::Eastbound,
                 },
             }),
+            RouteSelection::Ferry { .. } => None,
         };
         dir_page_target.set(target);
     }));
@@ -6198,7 +6497,7 @@ fn RouteDetail(
                             let bound = direction.to_string();
                             api::shape::bundled_route("lrt", code, &bound, "")
                         }
-                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
+                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } | RouteSelection::Ferry { .. } => None,
                     };
                     // Rail and trams interpolate markers on their own
                     // geometry: rail rides one track polyline per travel
@@ -6328,7 +6627,7 @@ fn RouteDetail(
                                     .ok()
                                     .filter(|shape| shape.len() >= 2)
                                 }
-                                RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
+                                RouteSelection::Rail { .. } | RouteSelection::Tram { .. } | RouteSelection::Ferry { .. } => None,
                             };
                             (fetched, None, false)
                         }
@@ -6475,6 +6774,7 @@ fn RouteDetail(
                 };
                 map::set_live_buses(selection.route(), "", &[], &stops, &[], kind)
             }
+            RouteSelection::Ferry { .. } => {}
         }
         // Light rail has no ranked-ETA inference yet — every other selection
         // (including metro lines and trams) runs the position loop.
@@ -6726,6 +7026,7 @@ fn RouteDetail(
             direction,
         } => format!("rail-{code}-{light_rail}-{direction}"),
         RouteSelection::Tram { direction } => format!("tram-{direction:?}"),
+        RouteSelection::Ferry { route_id, .. } => format!("ferry-{route_id}"),
     };
     let eta_data = eta_rows();
     let _has_eta_rows = eta_data
@@ -6942,7 +7243,7 @@ fn RouteDetail(
                         span {
                             class: "route-wordmark",
                             style: "color: {route.colour()};",
-                            "{route.operator()}"
+                            "{route.operator_display(lang)}"
                         }
                     }
                 }
@@ -7083,7 +7384,7 @@ fn RouteDetail(
                                                     key: "{key}",
                                                     class: "wrc-eta",
                                                     span {
-                                                        class: "{eta_num_class(&eta.label, eta.live)}",
+                                                        class: "{eta_num_class(&eta.label, eta.live, eta.minutes)}",
                                                         span { class: "eta-digits",
                                                         {
                                                             let label = eta.label.as_str();
@@ -7269,10 +7570,13 @@ fn RouteDetail(
                                 }
                                 div { class: if earlier_expanded() { "timeline-earlier open" } else { "timeline-earlier" },
                                     div { class: "timeline-earlier-in",
-                                        if earlier_expanded() {
-                                            for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
-                                                {render_stop(index, stop)}
-                                            }
+                                        // Earlier stops stay mounted while collapsed: unmounting them
+                                        // on close made the rows vanish instantly and left an empty
+                                        // box shrinking behind them. visibility:hidden in the
+                                        // collapsed state keeps them out of hit-testing, keyboard
+                                        // and the a11y tree.
+                                        for (index, stop) in route_stops.iter().enumerate().take(selected_index.unwrap_or(0)) {
+                                            {render_stop(index, stop)}
                                         }
                                     }
                                 }
@@ -7346,6 +7650,7 @@ fn emit_gmb_selection(
 
 fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
     let (operator, id, direction, service_type) = match route {
+        RouteSelection::Ferry { .. } => return None,
         RouteSelection::Bus(bus) if bus.company == BusCompany::Kmb => (
             catalog::Operator::Kmb,
             bus.route.as_str(),
@@ -7859,6 +8164,9 @@ fn tram_route_geometry(
 
 async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, String> {
     match route {
+        // Ferries render through FerryDetail, which reads sailings straight
+        // from the GTFS headway dataset — there is no stop list to preload.
+        RouteSelection::Ferry { .. } => Ok(Vec::new()),
         RouteSelection::Bus(route) if route.company == BusCompany::Kmb => {
             let (stops_result, all_stops_result) = futures::join!(
                 kmb::route_stops(&route.route, &route.direction, &route.service_type),
@@ -8006,7 +8314,7 @@ async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, Stri
 }
 
 fn tram_route_eta_label(departure: &tram::Departure, _lang: Lang) -> String {
-    format_route_minutes(departure.minutes_until)
+    format_route_minutes(departure.minutes_until, _lang)
 }
 
 async fn fetch_route_etas(
@@ -8015,6 +8323,7 @@ async fn fetch_route_etas(
     lang: Lang,
 ) -> Result<Vec<EtaDisplay>, String> {
     match route {
+        RouteSelection::Ferry { .. } => Ok(Vec::new()),
         RouteSelection::Bus(route) if route.company == BusCompany::Kmb => {
             let direction = route.direction.as_str();
             let etas = kmb::stop_eta(&stop.id, &route.route, &route.service_type).await?;
@@ -8196,7 +8505,7 @@ async fn fetch_route_etas(
                     .into_iter()
                     .take(3)
                     .map(|minutes| EtaDisplay {
-                        label: format_route_minutes(minutes),
+                        label: format_route_minutes(minutes, lang),
                         clock: clock_from_minutes(minutes),
                         live: true,
                         minutes: Some(minutes),
@@ -8220,7 +8529,7 @@ async fn fetch_route_etas(
                 })
                 .take(3)
                 .map(|(minutes, departure_epoch_ms)| EtaDisplay {
-                    label: format_route_minutes(minutes),
+                    label: format_route_minutes(minutes, lang),
                     clock: clock_from_minutes(minutes),
                     live: true,
                     minutes: Some(minutes),
@@ -8289,15 +8598,17 @@ fn departure_wait_ms(rounded_minutes: i64, departure_epoch_ms: Option<i64>, now_
 
 /// Big ETA number cell: any unexpected long word label gets the smaller .text
 /// variant so it stays on one line inside the narrow cell.
-fn eta_num_class(label: &str, live: bool) -> String {
+fn eta_num_class(label: &str, live: bool, minutes: Option<i64>) -> String {
     let mut class = String::from("wrc-eta-num");
     if live {
         class.push_str(" live");
     }
-    // "Now" is the primary zero-minute state and keeps the big numeric size;
-    // longer word labels use the compact text variant.
+    // The zero-minute state is the primary readout and keeps the big
+    // numeric size in either language; longer word labels use the compact
+    // text variant.
     let is_word = !label.chars().next().is_some_and(|c| c.is_ascii_digit());
-    if is_word && label != "Now" {
+    let is_now = minutes.is_some_and(|minutes| minutes <= 0);
+    if is_word && !is_now {
         class.push_str(" text");
     }
     class
@@ -8356,7 +8667,7 @@ fn joint_counterpart(route: &BusRoute) -> Option<(&'static str, &'static str)> {
 fn eta_display(value: Option<&str>, lang: Lang) -> EtaDisplay {
     let minutes = value.and_then(|value| api::minutes_until(Some(value)));
     let label = minutes
-        .map(format_route_minutes)
+        .map(|minutes| format_route_minutes(minutes, lang))
         .unwrap_or_else(|| text(lang, Text::NoData).to_owned());
     EtaDisplay {
         label,
@@ -8398,6 +8709,7 @@ fn station_label<'a>(stop: Option<&'a RouteStop>, tram: bool, lang: Lang) -> Opt
 
 fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite> {
     match route {
+        RouteSelection::Ferry { .. } => None,
         RouteSelection::Bus(route) => Some(Favourite::Bus {
             route: route.route.clone(),
             company: route.company.tag().to_owned(),
@@ -8469,9 +8781,9 @@ fn remove_favourite(mut favourites: Signal<Vec<Favourite>>, item: &Favourite) {
     favourites.set(items);
 }
 
-pub fn format_route_minutes(minutes: i64) -> String {
+pub fn format_route_minutes(minutes: i64, lang: Lang) -> String {
     if minutes <= 0 {
-        "Now".to_owned()
+        text(lang, Text::ArrivingNow).to_owned()
     } else if minutes < 60 {
         format!("{minutes}m")
     } else {
@@ -8631,7 +8943,7 @@ fn MtrStationSheet(
                                                 div { class: "train-eta",
                                                     match train.minutes() {
                                                         Some(minutes) => rsx! {
-                                                            strong { "{format_route_minutes(minutes)}" }
+                                                            strong { "{format_route_minutes(minutes, lang)}" }
                                                             span { "{text(lang, Text::MinutesUnit)}" }
                                                             LiveEtaIcon {}
                                                         },
@@ -8990,6 +9302,16 @@ fn FavouritesSheet(
     rsx! {
         div {
             class: "sheet-backdrop favourites-backdrop",
+            onpointerdown: move |event| {
+                // A fresh pointerdown while a drag is still active can only
+                // mean the old drag's release was lost in the reordered DOM
+                // — a single pointer cannot press twice, and reorder is a
+                // one-handed gesture. Finish it instead of leaving the card
+                // lifted in the dragging state forever.
+                if drag().is_some_and(|state| state.pointer_id != event.pointer_id()) {
+                    finish_drag();
+                }
+            },
             onpointermove: move |event| {
                 let Some(state) = drag() else {
                     return;
@@ -9006,6 +9328,9 @@ fn FavouritesSheet(
                     if let Some(state) = drag.write().as_mut() {
                         state.current = target;
                     }
+                    // Save on every step, not just at release: a lost
+                    // pointerup must not roll the order back on restart.
+                    store::save(&favourites.peek());
                 }
             },
             onpointerup: move |event| {
@@ -9115,12 +9440,16 @@ fn FavouriteCardBody(item: Favourite, lang: Lang) -> Element {
                         src: asset!("/assets/logos/mtr.svg"),
                         alt: "MTR",
                     }
-                    span {
-                        class: "nearby-line-pill",
-                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
-                        // Route-page saves show their bound route like an
-                        // MTR line pill; station bookmarks read "輕鐵".
-                        span { "{route.clone().unwrap_or_else(|| text(lang, Text::LightRail).to_owned())}" }
+                    // Route-page saves show their bound route like an MTR
+                    // line pill. Station bookmarks carry no route, and a
+                    // plain "輕鐵" pill would repeat the mode label right
+                    // beside it — so they show the roundel on its own.
+                    if let Some(route) = route {
+                        span {
+                            class: "nearby-line-pill",
+                            style: "background-image: linear-gradient(180deg, currentcolor 0%, {colour_dark} 100%);",
+                            span { "{route}" }
+                        }
                     }
                 }
             },
@@ -9164,7 +9493,7 @@ fn FavouriteCard(
         let item = item_for_refresh.clone();
         let mut etas = etas;
         refresh_task.set(Some(spawn(async move {
-            etas.set(favourite_etas(&item).await);
+            etas.set(favourite_etas(&item, lang).await);
         })));
     }));
     let title = item.title(lang);
@@ -9195,25 +9524,39 @@ fn FavouriteCard(
                         let start_y = event.client_coordinates().y;
                         let pointer_id = event.pointer_id();
                         haptic(Haptic::Light);
+                        // The drag state must exist from the very first
+                        // frame: the pointerup ending a quick drag can land
+                        // before the async measurement roundtrip finishes,
+                        // and a state that appears after its own release is
+                        // never cleared — the card stayed lifted in the
+                        // dragging state forever.
+                        drag.set(Some(FavouriteDrag {
+                            pointer_id,
+                            start_y,
+                            row_height: 64.0,
+                            from: index,
+                            current: index,
+                        }));
                         spawn(async move {
                             let evaluation = document::eval(&format!(
                                 "try {{ document.querySelectorAll(\".favourite-grip\")[{index}].setPointerCapture({pointer_id}); }} catch (_) {{}}\
                                  const card = document.querySelector(\".favourites-list .favourite-card\");\
                                  return card ? card.getBoundingClientRect().height + 9 : 0;"
                             ));
-                            let row_height = evaluation
-                                .join::<f64>()
-                                .await
-                                .ok()
-                                .filter(|height| *height >= 8.0)
-                                .unwrap_or(64.0);
-                            drag.set(Some(FavouriteDrag {
-                                pointer_id,
-                                start_y,
-                                row_height,
-                                from: index,
-                                current: index,
-                            }));
+                            let Ok(height) = evaluation.join::<f64>().await else {
+                                return;
+                            };
+                            if height < 8.0 {
+                                return;
+                            }
+                            // Refine the measurement only while this drag is
+                            // still active — writing into a later drag (or
+                            // resurrecting a finished one) corrupts the state.
+                            if let Some(state) = drag.write().as_mut() {
+                                if state.pointer_id == pointer_id {
+                                    state.row_height = height;
+                                }
+                            }
                         });
                     },
                     AssetMaskIcon {
@@ -9320,18 +9663,10 @@ fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
     )
 }
 
-fn tram_favourite_minutes_label(minutes: i64) -> String {
-    if minutes <= 0 {
-        format_route_minutes(minutes)
-    } else {
-        api::minutes_label(Some(minutes))
-    }
-}
-
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
 /// keeps the slot honest when the feed has nothing.
-async fn favourite_etas(item: &Favourite) -> Vec<String> {
-    let fallback = || vec![api::eta_label(None)];
+async fn favourite_etas(item: &Favourite, lang: Lang) -> Vec<String> {
+    let fallback = || vec![i18n::format_minutes(lang, None)];
     match item {
         Favourite::Bus {
             route,
@@ -9347,7 +9682,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .take(2)
-                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9368,7 +9703,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                     .into_iter()
                     .take(2)
-                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9389,7 +9724,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = etas
                     .into_iter()
                     .take(2)
-                    .map(|eta| api::eta_label(eta.eta.as_deref()))
+                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9423,15 +9758,15 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 };
                 let labels = trains
                     .into_iter()
-                    .map(|train| api::minutes_label(train.minutes()))
+                    .map(|train| i18n::format_minutes(lang, train.minutes()))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
-                    vec![api::minutes_label(None)]
+                    vec![i18n::format_minutes(lang, None)]
                 } else {
                     labels
                 }
             })
-            .unwrap_or_else(|| vec![api::minutes_label(None)]),
+            .unwrap_or_else(|| vec![i18n::format_minutes(lang, None)]),
         Favourite::Lrt {
             station_id,
             route,
@@ -9476,7 +9811,7 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
                 let labels = minutes
                     .into_iter()
                     .take(2)
-                    .map(|minutes| api::minutes_label(Some(minutes)))
+                    .map(|minutes| i18n::format_minutes(lang, Some(minutes)))
                     .collect::<Vec<_>>();
                 if labels.is_empty() {
                     fallback()
@@ -9514,10 +9849,10 @@ async fn favourite_etas(item: &Favourite) -> Vec<String> {
             let labels = kept
                 .into_iter()
                 .take(2)
-                .map(|(minutes, ..)| tram_favourite_minutes_label(minutes))
+                .map(|(minutes, ..)| i18n::format_minutes(lang, Some(minutes)))
                 .collect::<Vec<_>>();
             if labels.is_empty() {
-                vec![api::minutes_label(None)]
+                vec![i18n::format_minutes(lang, None)]
             } else {
                 labels
             }
@@ -9829,6 +10164,21 @@ fn journey_segments(option: &api::journey::JourneyOption) -> Vec<map::JourneySeg
         .collect()
 }
 
+/// Fit bounds must include the true journey endpoints: walking paths snap
+/// to the pedestrian network, but the pins stay where the user dropped
+/// them — a destination in a park or off the road network otherwise falls
+/// outside the fitted bounds and hides behind the sheet.
+fn journey_endpoint_points(option: &api::journey::JourneyOption) -> Vec<[f64; 2]> {
+    let mut points = Vec::new();
+    if let Some(api::journey::Leg::Walk { from, .. }) = option.itinerary.legs.first() {
+        points.push([from.lon, from.lat]);
+    }
+    if let Some(api::journey::Leg::Walk { to, .. }) = option.itinerary.legs.last() {
+        points.push([to.lon, to.lat]);
+    }
+    points
+}
+
 /// Boarding/alighting dots along the selected itinerary.
 fn journey_stops(option: &api::journey::JourneyOption) -> Vec<map::MapStop> {
     option
@@ -9917,7 +10267,18 @@ fn JourneyScreen(
     on_close: EventHandler<()>,
     on_detail: EventHandler<(api::journey::JourneyOption, String)>,
 ) -> Element {
+    // Picking your own location as the destination is degenerate: every
+    // option collapses to a zero-minute walk. Skip planning entirely and
+    // tell the user they're already here instead of showing a useless card.
+    // 50m covers GPS jitter and pin placement error while leaving genuinely
+    // short walks (~1 minute and up) plannable with walking directions.
+    let already_here =
+        api::nearby::haversine_distance(origin.lat, origin.lon, destination.lat, destination.lon)
+            < 50.0;
     let options = use_resource(move || async move {
+        if already_here {
+            return Vec::new();
+        }
         let use_cloud = cloud_routing();
         wait_for_navigation_paint().await;
         api::journey::plan(origin, destination, use_cloud).await
@@ -9942,10 +10303,11 @@ fn JourneyScreen(
             return;
         };
         let segments = journey_segments(option);
-        let points: Vec<_> = segments
+        let mut points: Vec<_> = segments
             .iter()
             .flat_map(|segment| segment.coordinates.iter().copied())
             .collect();
+        points.extend(journey_endpoint_points(option));
         map::set_journey(&segments);
         map::set_stops(&journey_stops(option));
         map::set_pins(&[
@@ -10032,6 +10394,10 @@ fn JourneyScreen(
                                     span { class: "journey-skeleton-legs" }
                                 }
                             }
+                        }
+                    } else if already_here {
+                        div { class: "journey-message",
+                            "{text(lang, Text::AlreadyHere)}"
                         }
                     } else if list.is_empty() {
                         div { class: "journey-message",
@@ -10303,10 +10669,11 @@ fn JourneyDetailScreen(
 ) -> Element {
     let mut sheet_expanded = use_signal(|| false);
     let segments = journey_segments(&option);
-    let points: Vec<_> = segments
+    let mut points: Vec<_> = segments
         .iter()
         .flat_map(|segment| segment.coordinates.iter().copied())
         .collect();
+    points.extend(journey_endpoint_points(&option));
     use_effect(move || {
         map::set_journey(&segments);
         map::fit_route(&points, None);
@@ -11091,6 +11458,14 @@ fn TramIcon() -> Element {
 }
 
 #[component]
+fn FerryIcon() -> Element {
+    let src = asset!("/assets/icons/ferry.svg").to_string();
+    rsx! {
+        AssetMaskIcon { src }
+    }
+}
+
+#[component]
 fn HomeAddIcon() -> Element {
     let src = asset!("/assets/icons/home-add.svg");
     rsx! {
@@ -11248,9 +11623,10 @@ mod tests {
 
     use std::collections::HashSet;
 
+    use crate::i18n::Lang;
     use super::{
         default_search_entries, departure_wait_ms, eta_num_class, format_route_minutes,
-        pin_eta_candidate, search_entries, tram_favourite_minutes_label, tram_route_eta_label,
+        pin_eta_candidate, search_entries, tram_route_eta_label,
         valid_route_digits, valid_route_letters, viewed_route, BusCompany, EtaDisplay, SearchEntry,
         SearchMode,
     };
@@ -11327,19 +11703,23 @@ mod tests {
 
     #[test]
     fn route_minutes_are_formatted_for_the_map_sheet() {
-        assert_eq!(format_route_minutes(0), "Now");
-        assert_eq!(format_route_minutes(7), "7m");
-        assert_eq!(format_route_minutes(60), "1h00m");
-        assert_eq!(format_route_minutes(70), "1h10m");
+        assert_eq!(format_route_minutes(0, Lang::En), "Now");
+        assert_eq!(format_route_minutes(0, Lang::ZhHk), "到站");
+        assert_eq!(format_route_minutes(7, Lang::En), "7m");
+        assert_eq!(format_route_minutes(60, Lang::En), "1h00m");
+        assert_eq!(format_route_minutes(70, Lang::En), "1h10m");
     }
 
     #[test]
     fn now_keeps_the_big_eta_size() {
-        assert_eq!(eta_num_class("Now", true), "wrc-eta-num live");
-        assert_eq!(eta_num_class("7m", true), "wrc-eta-num live");
-        assert_eq!(eta_num_class("即將開出", true), "wrc-eta-num live text");
-        assert_eq!(tram_favourite_minutes_label(0), "Now");
-        assert_eq!(tram_favourite_minutes_label(3), "3 分鐘");
+        assert_eq!(eta_num_class("Now", true, Some(0)), "wrc-eta-num live");
+        assert_eq!(eta_num_class("7m", true, Some(7)), "wrc-eta-num live");
+        assert_eq!(eta_num_class("即將開出", true, None), "wrc-eta-num live text");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "到站");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(0)), "Now");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(3)), "3 分鐘");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(3)), "3 min");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, None), "No data available");
     }
 
     #[test]
@@ -11383,13 +11763,13 @@ mod tests {
             route_code: None,
             tram_no: None,
         };
-        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "Now");
+        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "到站");
 
         let departing = crate::api::tram::Departure {
             estimated_dep_time: Some("2026-11-26T22:00:00+08:00".into()),
             ..departure
         };
-        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "Now");
+        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "到站");
     }
 
     #[test]

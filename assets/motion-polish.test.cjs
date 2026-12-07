@@ -5,6 +5,7 @@ const { runInNewContext } = require('node:vm');
 
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
+const map = readFileSync(`${__dirname}/map.js`, 'utf8');
 
 test('press feedback uses one control scale and one large-row scale', () => {
   const blocks = [...css.matchAll(/([^{}]+:active[^{}]*)\{([^{}]*scale\([^)]+\)[^{}]*)\}/g)];
@@ -22,6 +23,76 @@ test('press feedback uses one control scale and one large-row scale', () => {
 
 test('compositing hints never name layout-only inset', () => {
   assert.doesNotMatch(css, /will-change:\s*inset\b/);
+});
+
+test('search morph keyframes stay off layout and shadow paint properties', () => {
+  const keyframes = [];
+  for (const match of css.matchAll(/@keyframes\s+([\w-]+)\s*\{/g)) {
+    let depth = 1;
+    let end = match.index + match[0].length;
+    while (depth && end < css.length) {
+      if (css[end] === '{') depth += 1;
+      if (css[end] === '}') depth -= 1;
+      end += 1;
+    }
+    keyframes.push([match[1], css.slice(match.index + match[0].length, end - 1)]);
+  }
+  const searchFrames = keyframes.filter(([name]) => name.startsWith('search-'));
+  assert.ok(searchFrames.length > 0);
+  for (const [name, body] of searchFrames) {
+    assert.doesNotMatch(body, /^\s*(inset|border-radius|box-shadow)\s*:/m, `${name} must not animate layout/paint-heavy geometry`);
+  }
+  assert.match(css, /\.search-keypad-fill \{\s*animation: search-b-bubble-open/);
+  const keypadHit = keyframes.find(([name]) => name === 'keypad-key-hit');
+  assert.ok(keypadHit);
+  assert.doesNotMatch(keypadHit[1], /^\s*(inset|border-radius|box-shadow|background(?:-color)?)\s*:/m);
+  assert.match(css, /\.route-keypad button::before \{[^}]*opacity: 0/);
+  assert.match(css, /\.route-keypad button:active::before \{\s*animation: keypad-key-hit-fill/);
+});
+
+test('prewarmed Search does not hide the Home search pill', () => {
+  const mapping = map.match(/"shell-has-search":\s*"([^"]+)"/);
+  assert.ok(mapping);
+  assert.match(mapping[1], /:not\(\.search-prewarm\)/);
+});
+
+test('earlier timeline stops stay mounted for the collapse animation', () => {
+  const block = app.match(/timeline-earlier-in[\s\S]{0,600}?route_stops\.iter\(\)/);
+  assert.ok(block);
+  assert.doesNotMatch(block[0], /if earlier_expanded\(\) \{/);
+});
+
+test('MTR exit markers release will-change after their entrance', () => {
+  const factory = map.match(/function mtrExitMarkerElement\(exit\) \{[\s\S]*?function updateMtrExitMarkers/);
+  assert.ok(factory);
+  assert.match(factory[0], /animationend", finishIn/);
+  assert.match(factory[0], /inner\.style\.willChange = ""/);
+  assert.match(factory[0], /inner\.style\.opacity = "1"/);
+});
+
+test('ETA digit flips do not stay composited after finishing', () => {
+  const block = css.match(/\.eta-digit \{([^}]*)\}/);
+  assert.ok(block);
+  assert.match(block[1], /animation:\s*eta-digit-flip[^;]*\sbackwards;/);
+  assert.doesNotMatch(block[1], /both;/);
+  assert.doesNotMatch(block[1], /transform-style/);
+});
+
+test('route result press feedback does not interpolate box shadows', () => {
+  const block = css.match(/html\[data-route-design="unified"\] \.route-result \{([^}]*)\}/);
+  assert.ok(block);
+  const transition = block[1].match(/transition:([^;]+);/)?.[1] ?? '';
+  assert.match(transition, /transform/);
+  assert.doesNotMatch(transition, /box-shadow/);
+});
+
+test('Search prewarm is re-armed after each closing animation', () => {
+  assert.match(app, /"search-closed" => \{\s*\*SEARCH_CLOSING\.write\(\) = false;\s*\/\/ The first open consumes[\s\S]*?warm_search\.set\(None\);/);
+  assert.match(app, /else if prewarm \{\s*"search-screen search-prewarm"/);
+  const prewarm = css.match(/\.search-prewarm \{([^}]*)\}/);
+  assert.ok(prewarm);
+  assert.match(prewarm[1], /opacity:\s*0\.001/);
+  assert.doesNotMatch(prewarm[1], /^\s*visibility:\s*hidden/m);
 });
 
 test('Search sends only its own opening and closing animation completions to Rust', () => {

@@ -214,7 +214,7 @@ function setup(kind, { scrollHeight = 2000, clientHeight = 1000, scrollTop = 0, 
         freshSearch = Object.assign(sheet, { matches: (selector) => selector === ".search-fresh" });
         for (const callback of observers.get(root)) callback();
     }, mountPrewarmSearch() {
-        prewarmSearch = sheet;
+        prewarmSearch = Object.assign(sheet, { matches: (selector) => selector === ".search-prewarm" });
         for (const callback of observers.get(root)) callback();
     }, showPrewarmSearch() {
         freshSearch = Object.assign(prewarmSearch, { matches: (selector) => selector === ".search-fresh" });
@@ -365,15 +365,14 @@ test("A does not arm a search screen dismissed before the paint", () => {
     assert.equal(a.attributes.has("data-search-morph-ready"), false);
 });
 
-test("A arms a prewarmed search when its class changes without remounting", () => {
+test("A arms a prewarmed search before its opening class change", () => {
     const a = setup("search", { searchAnim: "a" });
     a.mountPrewarmSearch();
     a.nextFrame();
     assert.equal(a.attributes.has("data-search-morph-ready"), false);
+    a.nextFrame();
+    assert.equal(a.attributes.has("data-search-morph-ready"), true);
     a.showPrewarmSearch();
-    a.nextFrame();
-    assert.equal(a.attributes.has("data-search-morph-ready"), false);
-    a.nextFrame();
     assert.equal(a.attributes.has("data-search-morph-ready"), true);
 });
 

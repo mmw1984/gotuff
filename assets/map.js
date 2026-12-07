@@ -293,7 +293,7 @@
     let bottom = 0;
     let left = 0;
     let right = 0;
-    const searchHeader = ".search-screen .search-header";
+    const searchHeader = ".search-screen:not(.search-prewarm) .search-header";
     for (const selector of [searchHeader, ".mode-chips", ".nearby-sheet"]) {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       if (!rect || rect.height <= 0) {
@@ -477,7 +477,7 @@
     // shrink below would fight the release animation. --search-drag-delta
     // seeds search-b-shell-out exactly like a finger drag on the grip does.
     const searchScreen =
-      document.querySelector(".search-screen:not(.search-under)");
+      document.querySelector(".search-screen:not(.search-under):not(.search-prewarm)");
     if (searchScreen && document.documentElement.dataset.searchAnim === "b") {
       clearTimeout(backTimer);
       if (!backPanel) {
@@ -499,7 +499,7 @@
     }
     if (!backTarget) {
       if (document.querySelector(".walk-nav, .destination-picker")) return;
-      backTarget = document.querySelector(".amenity-spot:not(.nav-under), .amenity-screen:not(.under-spot), .favourites-sheet, .station-sheet, .search-screen:not(.search-under), .route-detail, .nearby-sheet.expanded");
+      backTarget = document.querySelector(".amenity-spot:not(.nav-under), .amenity-screen:not(.under-spot), .favourites-sheet, .station-sheet, .search-screen:not(.search-under):not(.search-prewarm), .route-detail, .nearby-sheet.expanded");
       if (!backTarget) return;
       backStyle = backTarget.getAttribute("style");
     }
@@ -679,7 +679,10 @@
     "shell-has-active-route": ":scope > .route-detail:not([data-dismissed])",
     "shell-has-dismissed-route": ":scope > .route-detail[data-dismissed]",
     "shell-has-station": ":scope > .sheet-backdrop > .station-sheet",
-    "shell-has-search": ":scope > .search-screen",
+    // The hidden prewarm is a full .search-screen so its subtree styles and
+    // rasterizes ahead of the first open, but it must not count as an open
+    // Search here — shell-has-search hides the Home pill that opens it.
+    "shell-has-search": ":scope > .search-screen:not(.search-prewarm)",
     "shell-has-cover-page": ":scope > :is(.route-detail:not([data-return-home]), .destination-picker, .journey-screen)",
     "shell-has-closing-walk": ":scope > .walk-nav[data-closing]",
     "shell-has-open-walk": ":scope > .walk-nav:not([data-closing])",
@@ -3543,8 +3546,20 @@
     inner.appendChild(image);
     element.appendChild(inner);
     requestAnimationFrame(() => {
+      const finishIn = () => {
+        if (inner.dataset.removing === "1" || !inner.isConnected) return;
+        inner.style.animation = "";
+        inner.style.opacity = "1";
+        inner.style.willChange = "";
+      };
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        finishIn();
+        return;
+      }
       inner.style.animation =
         "exitMarkerIn 260ms cubic-bezier(.215,.61,.355,1) forwards";
+      inner.addEventListener("animationend", finishIn, { once: true });
+      setTimeout(finishIn, 420);
     });
     element.__inner = inner;
     return element;

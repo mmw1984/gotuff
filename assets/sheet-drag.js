@@ -728,12 +728,13 @@
     let stagedSearch;
     const armSearch = () => {
         if (document.documentElement.dataset.searchAnim === "b") return;
-        const screen = root.querySelector(":scope > .search-screen.search-fresh");
+        const screen = root.querySelector(":scope > .search-screen.search-fresh")
+            || root.querySelector(":scope > .search-prewarm");
+        if (!screen || screen.hasAttribute("data-search-morph-ready")) return;
         if (stagedSearch === screen) return;
         stagedSearch = screen;
-        if (!screen) return;
         requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (screen.isConnected && screen.matches(".search-fresh")) {
+            if (screen.isConnected && (screen.matches(".search-fresh") || screen.matches(".search-prewarm"))) {
                 screen.setAttribute("data-search-morph-ready", "");
             }
         }));
