@@ -2007,24 +2007,37 @@ fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
 }
 
 /// Does the straight line between the endpoints cross harbour water?
-/// Only the middle half of the line decides: a genuine crossing is wet in
-/// the middle, while a shore-hugging walk that grazes a corner of a
-/// polygon — the way a Yau Tong to Lam Tin walk clips the channel mouth —
-/// only ever touches water near its endpoints. Validated against twenty
-/// Hong Kong OD pairs: every real crossing hits the middle half, no shore
-/// walk does.
+/// The discriminator is the longest unbroken run of water along the line:
+/// a genuine crossing traverses hundreds of metres of open harbour in one
+/// go, while a shore-hugging walk that grazes a corner of a polygon — the
+/// way a Yau Tong to Lam Tin walk clips the channel mouth — dips in and
+/// back out within a couple of hundred metres. Validated against thirty
+/// Hong Kong OD pairs: every real crossing runs at least 470 m wet, no
+/// shore walk exceeds 290 m. A positional rule (water in the middle half)
+/// was tried first and abandoned: crossings that start on a pier and end
+/// deep inland — Central's Star Ferry waterfront to Mong Kok — leave the
+/// water before the first quarter of the line, so any window fixed to the
+/// line's geometry misses them.
 fn crosses_harbour_water(from: Coordinates, to: Coordinates) -> bool {
     const SAMPLES: usize = 24;
-    (1..SAMPLES).any(|step| {
+    /// Minimum unbroken wet run that only a genuine crossing can produce.
+    const CROSSING_RUN_METRES: f64 = 350.0;
+    let step_metres = distance_metres(from, to) / SAMPLES as f64;
+    let mut longest_run = 0usize;
+    let mut run = 0usize;
+    for step in 1..SAMPLES {
         let t = step as f64 / SAMPLES as f64;
-        if !(0.25..=0.75).contains(&t) {
-            return false;
-        }
-        point_in_harbour_water(
+        if point_in_harbour_water(
             from.lon + (to.lon - from.lon) * t,
             from.lat + (to.lat - from.lat) * t,
-        )
-    })
+        ) {
+            run += 1;
+            longest_run = longest_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    longest_run as f64 * step_metres >= CROSSING_RUN_METRES
 }
 
 /// Ground distance between two nearby points, measured in the local
@@ -3650,6 +3663,7 @@ mod tests {
             (pt(22.2896, 114.1435), pt(22.3035, 114.1545)), // Sun Yat Sen Park to West Kowloon
             (pt(22.2794, 114.2289), pt(22.3050, 114.2600)), // Shau Kei Wan to Tseung Kwan O
             (pt(22.2877, 114.1525), pt(22.3048, 114.1614)), // Macao Ferry Terminal to Kowloon Station
+            (pt(22.2868, 114.1585), pt(22.3193, 114.1694)), // Central Star Ferry waterfront to Mong Kok
         ] {
             assert!(
                 crosses_harbour_water(from, to),
