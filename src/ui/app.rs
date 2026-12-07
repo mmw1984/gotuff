@@ -9927,9 +9927,11 @@ fn JourneyScreen(
     // Picking your own location as the destination is degenerate: every
     // option collapses to a zero-minute walk. Skip planning entirely and
     // tell the user they're already here instead of showing a useless card.
+    // 50m covers GPS jitter and pin placement error while leaving genuinely
+    // short walks (~1 minute and up) plannable with walking directions.
     let already_here =
         api::nearby::haversine_distance(origin.lat, origin.lon, destination.lat, destination.lon)
-            < 150.0;
+            < 50.0;
     let options = use_resource(move || async move {
         if already_here {
             return Vec::new();
