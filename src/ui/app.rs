@@ -1122,7 +1122,12 @@ pub fn App() -> Element {
             // startup chain can stall, and it must retry: the nearby ticks'
             // own dataset calls time out and restart forever, so this warm
             // is the only caller that can ever finish the first download.
-            for _ in 0..5 {
+            // No attempt cap: offline-at-launch must not permanently cost
+            // the ferries. The tick's own dataset calls time out and die
+            // mid-download, so this app-lifetime warm is the only caller
+            // whose download can ever finish on a slow or late connection —
+            // once it holds the dataset mutex the load is uncancellable.
+            loop {
                 if api::ferry::piers().await.is_ok() {
                     break;
                 }
