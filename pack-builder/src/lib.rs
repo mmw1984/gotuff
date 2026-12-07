@@ -44,6 +44,8 @@ struct GRoute {
     route_id: String,
     agency_id: String,
     route_short_name: String,
+    #[serde(default)]
+    route_long_name: String,
 }
 #[derive(Deserialize)]
 struct Trip {
@@ -273,7 +275,15 @@ pub fn build_gtfs(
             pattern_sources.push((trip.route_id.clone(), direction.clone()));
             network.routes.push(RoutePattern {
                 operator,
-                route: route.route_short_name.clone(),
+                // Ferries, trams and the Peak Tram publish no short name —
+                // the route identity lives in the long name ("CENTRAL -
+                // CHEUNG CHAU"). Empty short names rendered as a bare dash
+                // in the journey picker.
+                route: if route.route_short_name.is_empty() {
+                    route.route_long_name.clone()
+                } else {
+                    route.route_short_name.clone()
+                },
                 variant: format!("td:{}:{}:{}", trip.route_id, direction, index),
                 stop_ids: ids.clone(),
             });

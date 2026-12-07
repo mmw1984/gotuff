@@ -10085,6 +10085,26 @@ fn open_favourite(
 
 /// Line colour for a journey leg, matching the operator colours used by the
 /// rest of the app (nearby rows, search results).
+/// Picker/detail label for a ride leg. `route_label` is empty for operators
+/// whose GTFS feed publishes no short name (every ferry, tram and the Peak
+/// Tram) — the bundled pack is built from short names only — so fall back to
+/// the localized operator name rather than rendering a bare dash.
+fn journey_leg_label(operator: api::journey::Operator, route: &str, lang: Lang) -> Cow<'_, str> {
+    use api::journey::Operator;
+    let label = api::journey::route_label(operator, route);
+    if !label.is_empty() {
+        return Cow::Borrowed(label);
+    }
+    Cow::Borrowed(match operator {
+        Operator::Ferry => text(lang, Text::Ferry),
+        Operator::Tram => text(lang, Text::Tram),
+        Operator::Mtr => text(lang, Text::Mtr),
+        Operator::LightRail => text(lang, Text::LightRail),
+        Operator::Gmb => text(lang, Text::GreenMinibus),
+        _ => label,
+    })
+}
+
 fn journey_operator_colour(operator: api::journey::Operator, route: &str) -> &'static str {
     use api::journey::Operator;
     match operator {
@@ -10479,7 +10499,7 @@ fn JourneyScreen(
                                                                     span {
                                                                         class: "journey-leg-route",
                                                                         style: "--operator-color: {journey_operator_colour(*operator, route)};",
-                                                                        "{api::journey::route_label(*operator, route)}"
+                                                                        "{journey_leg_label(*operator, route, lang)}"
                                                                     }
                                                                     if let Some(wait) = wait {
                                                                         span {
@@ -10542,7 +10562,7 @@ fn JourneyScreen(
                                                                             key: "sib-{leg_index}",
                                                                             class: "journey-sibling-route",
                                                                             style: "--operator-color: {journey_operator_colour(*operator, route)};",
-                                                                            "{api::journey::route_label(*operator, route)}"
+                                                                            "{journey_leg_label(*operator, route, lang)}"
                                                                         }
                                                                     }
                                                                 }
@@ -10848,7 +10868,7 @@ fn JourneyDetailScreen(
                                             div { class: "journey-detail-route",
                                                 strong {
                                                     style: "--operator-color: {journey_operator_colour(*operator, route)};",
-                                                    "{api::journey::route_label(*operator, route)}"
+                                                    "{journey_leg_label(*operator, route, lang)}"
                                                 }
                                                 if let Some(wait) = adjust.wait {
                                                     span {
@@ -10881,7 +10901,7 @@ fn JourneyDetailScreen(
                                                             span {
                                                                 class: "journey-leg-route",
                                                                 style: "--operator-color: {journey_operator_colour(pattern.operator, &pattern.route)};",
-                                                                "{api::journey::route_label(pattern.operator, &pattern.route)}"
+                                                                "{journey_leg_label(pattern.operator, &pattern.route, lang)}"
                                                             }
                                                             if let Some(next) = next {
                                                                 span { class: "journey-wait sched", "{next}′" }
