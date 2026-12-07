@@ -49,6 +49,14 @@ test('search morph keyframes stay off layout and shadow paint properties', () =>
   assert.match(css, /\.route-keypad button:active::before \{\s*animation: keypad-key-hit-fill/);
 });
 
+test('route result press feedback does not interpolate box shadows', () => {
+  const block = css.match(/html\[data-route-design="unified"\] \.route-result \{([^}]*)\}/);
+  assert.ok(block);
+  const transition = block[1].match(/transition:([^;]+);/)?.[1] ?? '';
+  assert.match(transition, /transform/);
+  assert.doesNotMatch(transition, /box-shadow/);
+});
+
 test('Search prewarm is re-armed after each closing animation', () => {
   assert.match(app, /"search-closed" => \{\s*\*SEARCH_CLOSING\.write\(\) = false;\s*\/\/ The first open consumes[\s\S]*?warm_search\.set\(None\);/);
   assert.match(app, /else if prewarm \{\s*"search-screen search-prewarm"/);
