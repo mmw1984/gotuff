@@ -553,8 +553,8 @@ async fn with_walk_option(
         )
     };
     // Never let the extra card push out transit choices that were already
-    // offered: keep at least as many options as we were handed.
-    let keep = options.len().max(6);
+    // offered: the walk adds one slot on top of everything we were handed.
+    let keep = (options.len() + 1).max(6);
     options.push(JourneyOption {
         adjusted_minutes: minutes,
         itinerary: Itinerary {
@@ -1927,23 +1927,33 @@ const HARBOUR_WATER: &[&[(f64, f64)]] = &[
         (114.160, 22.2890),
     ],
     // Western harbour and Sulphur Channel, south of the West Kowloon
-    // reclamation and north of the Kennedy Town shore.
+    // reclamation and north of the Kennedy Town shore. The eastern end of
+    // the south edge hugs the channel centre so promenade walks along the
+    // Sun Yat Sen Memorial Park shore stay outside it.
     &[
         (114.118, 22.2870),
         (114.122, 22.2935),
         (114.140, 22.2955),
-        (114.147, 22.2930),
-        (114.147, 22.2895),
-        (114.130, 22.2875),
+        (114.1465, 22.2930),
+        (114.1462, 22.2905),
+        (114.140, 22.2893),
+        (114.134, 22.2882),
+        (114.130, 22.2878),
     ],
     // Lei Yue Mun channel, between the Shau Kei Wan shore and Yau Tong.
+    // The east end tapers sharply: Sam Ka Tsuen village sits immediately
+    // south of the channel mouth and Yau Tong immediately north, so the
+    // polygon keeps to the water between them.
     &[
         (114.222, 22.2885),
-        (114.228, 22.2928),
-        (114.238, 22.2932),
-        (114.243, 22.2900),
-        (114.238, 22.2868),
-        (114.228, 22.2865),
+        (114.2265, 22.2900),
+        (114.232, 22.2902),
+        (114.238, 22.2908),
+        (114.243, 22.2910),
+        (114.241, 22.2902),
+        (114.2365, 22.2872),
+        (114.232, 22.2862),
+        (114.228, 22.2863),
     ],
 ];
 
@@ -1966,16 +1976,22 @@ fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
 
 /// Does the straight line between the endpoints pass through harbour
 /// water? Endpoints are excluded (piers and waterfronts are legitimate
-/// walk ends); the middle samples decide.
+/// walk ends). A genuine crossing spends a long stretch over the harbour,
+/// so the line must sample water at least three times — one or two hits
+/// mean it merely clipped a corner of the shore, the way a Yau Tong to
+/// Kwun Tong walk grazes the coastline without ever needing a boat.
 fn crosses_harbour_water(from: Coordinates, to: Coordinates) -> bool {
     const SAMPLES: usize = 24;
-    (1..SAMPLES).any(|step| {
-        let t = step as f64 / SAMPLES as f64;
-        point_in_harbour_water(
-            from.lon + (to.lon - from.lon) * t,
-            from.lat + (to.lat - from.lat) * t,
-        )
-    })
+    let hits = (1..SAMPLES)
+        .filter(|step| {
+            let t = *step as f64 / SAMPLES as f64;
+            point_in_harbour_water(
+                from.lon + (to.lon - from.lon) * t,
+                from.lat + (to.lat - from.lat) * t,
+            )
+        })
+        .count();
+    hits >= 3
 }
 
 /// Ground distance between two nearby points, measured in the local
@@ -2704,7 +2720,75 @@ mod tests {
         Coordinates { lat, lon: 114.17 }
     }
 
-    #[test]
+    #[tokio::test(flavor = "current_thread")]
+    async fn walk_synthesis_never_displaces_transit_options() {
+        let stop = || {
+            Arc::new(Stop {
+                operator: Operator::Kmb,
+                id: "stop".to_owned(),
+                name_tc: String::new(),
+                name_en: String::new(),
+                coordinates: point(22.3),
+            })
+        };
+        let option = |minutes: f32| JourneyOption {
+            adjusted_minutes: minutes,
+            itinerary: Itinerary {
+                legs: vec![Leg::Ride {
+                    operator: Operator::Kmb,
+                    route: "1".to_owned(),
+                    variant: "test".to_owned(),
+                    boarding_stop: stop(),
+                    alighting_stop: stop(),
+                    stops: 1,
+                    estimated_minutes: minutes,
+                    path: vec![point(22.3), point(22.31)],
+                }],
+                estimated_minutes: minutes,
+            },
+            adjusts: vec![],
+        };
+        // A full picker plus a walk that beats everything: every transit
+        // choice must survive, the walk joins on top.
+        let origin = Coordinates {
+            lat: 22.3193,
+            lon: 114.1694,
+        };
+        let destination = Coordinates {
+            lat: 22.3225,
+            lon: 114.1715,
+        };
+        let handed = vec![
+            option(10.0),
+            option(11.0),
+            option(12.0),
+            option(13.0),
+            option(14.0),
+            option(15.0),
+        ];
+        let planned = with_walk_option(handed, origin, destination, false).await;
+        let transit = planned
+            .iter()
+            .filter(|option| {
+                option
+                    .itinerary
+                    .legs
+                    .iter()
+                    .any(|leg| matches!(leg, Leg::Ride { .. }))
+            })
+            .count();
+        assert_eq!(transit, 6, "all six transit options survive the walk card");
+        assert!(
+            planned.iter().any(|option| {
+                option
+                    .itinerary
+                    .legs
+                    .iter()
+                    .all(|leg| matches!(leg, Leg::Walk { .. }))
+            }),
+            "the walk-only card is present"
+        );
+    }
 
     #[test]
     fn internal_planner_offers_ferry_cross_harbour() {
@@ -3536,13 +3620,17 @@ mod tests {
             );
         }
         // Land-side trips must never be suppressed — including walks along
-        // the island north shore, where the water bulges close.
+        // the island north shore, where the water bulges close, and the
+        // villages squeezed against the Lei Yue Mun channel mouth.
         for (from, to) in [
             (pt(22.3193, 114.1694), pt(22.3380, 114.1750)), // Mong Kok to Cornwall St
             (tst, pt(22.3030, 114.1820)),                   // TST to Hung Hom
             (pt(22.2815, 114.1580), pt(22.2790, 114.1720)), // Central to Wan Chai
             (pt(22.2910, 114.2000), pt(22.2880, 114.2120)), // North Point to Quarry Bay
             (pt(22.2915, 114.1980), pt(22.2895, 114.2100)), // island shore promenade
+            (pt(22.2880, 114.2385), pt(22.2895, 114.2410)), // within Sam Ka Tsuen
+            (pt(22.2896, 114.1435), pt(22.2883, 114.1470)), // Sun Yat Sen promenade
+            (pt(22.2880, 114.2370), pt(22.3100, 114.2250)), // Yau Tong to Kwun Tong
         ] {
             assert!(
                 !crosses_harbour_water(from, to),

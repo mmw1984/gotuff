@@ -792,12 +792,48 @@ async fn light_rail(
 /// route at each nearby pier with a direction page per destination pier.
 /// GTFS headway data is a schedule, not a live feed, so minutes always
 /// carry `scheduled: true` and render dimmed.
+/// Approximate coordinates of every pier in the ferry GTFS feed (lon, lat),
+/// captured from the 2026-12 dataset. `ferries` uses them as a cheap gate:
+/// a user nowhere near any pier skips the multi-megabyte timetable download
+/// entirely instead of blocking the nearby commit behind it. A newly opened
+/// pier missing here only means its rows appear once the app updates — the
+/// 150m margin absorbs small berth relocations.
+const PIER_GATES: &[(f64, f64)] = &[
+    (113.8607, 22.2524), (113.904, 22.2937), (113.9404, 22.2942), (113.9661, 22.3721),
+    (114.0003, 22.2397), (114.002, 22.2644), (114.0022, 22.265), (114.0169, 22.3063),
+    (114.0178, 22.2969), (114.0218, 22.293), (114.023, 22.282), (114.0277, 22.258),
+    (114.0285, 22.2086), (114.0371, 22.2845), (114.0377, 22.2841), (114.0643, 22.3529),
+    (114.1089, 22.2263), (114.1099, 22.2366), (114.1107, 22.3667), (114.1309, 22.2056),
+    (114.1311, 22.2063), (114.1456, 22.2092), (114.1526, 22.2474), (114.1542, 22.2447),
+    (114.1543, 22.2471), (114.1555, 22.2466), (114.1565, 22.2883), (114.1575, 22.288),
+    (114.1584, 22.2879), (114.1587, 22.2996), (114.1594, 22.2876), (114.1603, 22.2873),
+    (114.1611, 22.2869), (114.1621, 22.2866), (114.1626, 22.286), (114.1686, 22.2938),
+    (114.174, 22.2847), (114.1763, 22.283), (114.1764, 22.2952), (114.1893, 22.3003),
+    (114.1903, 22.3011), (114.1943, 22.3179), (114.1999, 22.2938), (114.2009, 22.2942),
+    (114.2101, 22.2174), (114.213, 22.3098), (114.2144, 22.4172), (114.2147, 22.4147),
+    (114.2213, 22.4111), (114.2214, 22.3062), (114.2241, 22.2864), (114.2252, 22.2846),
+    (114.2275, 22.5413), (114.2365, 22.2908), (114.253, 22.1633), (114.261, 22.3012),
+    (114.2631, 22.5297), (114.2698, 22.5504), (114.2755, 22.3814), (114.2814, 22.4408),
+    (114.2887, 22.2548), (114.29, 22.5501), (114.2932, 22.2585), (114.2999, 22.4569),
+    (114.3206, 22.3424), (114.3372, 22.4356), (114.353, 22.3504), (114.3536, 22.4249),
+    (114.3586, 22.4704), (114.3605, 22.4585), (114.3608, 22.3334), (114.4335, 22.5451),
+];
+
+fn near_any_pier_gate(lat: f64, lon: f64, radius_m: f64) -> bool {
+    PIER_GATES
+        .iter()
+        .any(|(pier_lon, pier_lat)| haversine_distance(lat, lon, *pier_lat, *pier_lon) <= radius_m + 150.0)
+}
+
 async fn ferries(
     lat: f64,
     lon: f64,
     radius_m: f64,
     stop_limit: usize,
 ) -> Result<Vec<NearbyDeparture>, String> {
+    if !near_any_pier_gate(lat, lon, radius_m) {
+        return Ok(Vec::new());
+    }
     let piers = ferry::piers().await.map_err(|e| {
         e
     })?;
