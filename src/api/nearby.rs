@@ -828,6 +828,12 @@ async fn ferries(
                 .or_insert((departure.minutes_until, departure));
         }
         for ((route_id, _), (minutes, departure)) in groups {
+            // Out-of-service hours: the next sailing can be five-plus hours
+            // away, and buses/rail vanish from the nearby list overnight —
+            // a timetable row that far out is noise, not a departure.
+            if minutes > 120 {
+                continue;
+            }
             rows.push(NearbyDeparture {
                 kind: DepartureKind::Ferry {
                     pier_id: pier.stop_id.clone(),
