@@ -49,6 +49,14 @@ test('search morph keyframes stay off layout and shadow paint properties', () =>
   assert.match(css, /\.route-keypad button:active::before \{\s*animation: keypad-key-hit-fill/);
 });
 
+test('ETA digit flips do not stay composited after finishing', () => {
+  const block = css.match(/\.eta-digit \{([^}]*)\}/);
+  assert.ok(block);
+  assert.match(block[1], /animation:\s*eta-digit-flip[^;]*\sbackwards;/);
+  assert.doesNotMatch(block[1], /both;/);
+  assert.doesNotMatch(block[1], /transform-style/);
+});
+
 test('route result press feedback does not interpolate box shadows', () => {
   const block = css.match(/html\[data-route-design="unified"\] \.route-result \{([^}]*)\}/);
   assert.ok(block);
