@@ -3614,9 +3614,18 @@ mod tests {
         };
         assert_eq!(*operator, Operator::Mtr);
         assert_eq!(route, "TWL");
+        // Rail patterns in the pack come from the bundled CSVs (the TD feed
+        // no longer carries heavy rail), keyed by direction variant — the
+        // important binding is that the cloud leg resolves onto a real pack
+        // pattern so the stop ids align.
         assert!(
-            variant.starts_with("td:MTR-TWL:"),
-            "cloud ride resolves to a timetable variant: {variant}"
+            pack().network()
+                .routes
+                .iter()
+                .any(|pattern| pattern.operator == Operator::Mtr
+                    && pattern.route == "TWL"
+                    && pattern.variant == *variant),
+            "cloud ride resolves to a pack TWL pattern: {variant}"
         );
         assert_eq!(boarding_stop.id, "MTR-MOK");
     }

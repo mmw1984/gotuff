@@ -102,7 +102,13 @@ fn operator(agency: &str) -> Result<Operator> {
         "CTB" => Operator::Citybus,
         "GMB" => Operator::Gmb,
         "LWB" => Operator::LongWin,
-        "KMB+CTB" | "LWB+CTB" => Operator::JointBus,
+        // The TD feed now publishes cross-harbour routes under joint
+        // agencies instead of split KMB/CTB rows. The app's timetable
+        // lookups expect those patterns on the KMB/LWB side (the CTB leg
+        // is evaluated through the joint-stop alias), so map them onto
+        // the primary operator — matching what the split rows produced.
+        "KMB+CTB" => Operator::Kmb,
+        "LWB+CTB" => Operator::LongWin,
         "NLB" => Operator::Nlb,
         "LRTFeeder" | "MTRB" => Operator::MtrBus,
         "LR" => Operator::LightRail,
@@ -137,6 +143,60 @@ fn gtfs_date(value: &str) -> Result<NaiveDate> {
     NaiveDate::parse_from_str(value, "%Y%m%d").map_err(error)
 }
 
+/// The feed mashes every operator's variant of a joint stop into one
+/// string: "[CTB] 曉翠街, 小西灣道|[KMB+CTB] 曉翠街/<BR>曉翠街, 小西灣道…".
+/// Keep the first variant — the richest, with the street name — and drop
+/// the agency prefix.
+fn clean_stop_name(raw: &str) -> String {
+    let first = raw
+        .split('|')
+        .next()
+        .unwrap_or(raw)
+        .split("<BR>")
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    let stripped = if first.starts_with('[') {
+        match first.find(']') {
+            Some(end) => first[end + 1..].trim(),
+            None => first,
+        }
+    } else {
+        first
+    };
+    if stripped.is_empty() {
+        first.to_owned()
+    } else {
+        stripped.to_owned()
+    }
+}
+
+/// Curated GTFS route_id -> GMB region mapping, captured from the
+/// etagmb API (the GTFS feed itself publishes no region, and route
+/// numbers collide across HKI/KLN/NT). Refresh by re-fetching
+/// `/route/{region}` then `/route/{region}/{code}` per code.
+fn gmb_regions() -> std::collections::HashMap<&'static str, &'static str> {
+    let mut map = std::collections::HashMap::new();
+    for line in include_str!("../data/gmb_regions.csv").lines().skip(1) {
+        let mut parts = line.split(',');
+        if let (Some(id), Some(region), _) = (parts.next(), parts.next(), parts.next()) {
+            map.insert(id, region);
+        }
+    }
+    map
+}
+
+/// Great-circle distance in metres — used only to spread a trip's
+/// published end-to-end duration across untimed intermediate segments.
+fn haversine_metres(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let r = 6_371_000.0_f64;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * r * a.sqrt().asin()
+}
+
 pub fn build_gtfs(
     en: impl Read + Seek,
     tc: Option<impl Read + Seek>,
@@ -146,12 +206,18 @@ pub fn build_gtfs(
     let mut zip = ZipArchive::new(en).map_err(error)?;
     let stops: BTreeMap<_, _> = zip_rows::<GStop>(&mut zip, "stops.txt")?
         .into_iter()
-        .map(|stop| (stop.stop_id.clone(), stop))
+        .map(|mut stop| {
+            stop.stop_name = clean_stop_name(&stop.stop_name);
+            (stop.stop_id.clone(), stop)
+        })
         .collect();
     let chinese: HashMap<_, _> = if let Some(tc) = tc {
         zip_rows::<GStop>(&mut ZipArchive::new(tc).map_err(error)?, "stops.txt")?
             .into_iter()
-            .map(|stop| (stop.stop_id, stop.stop_name))
+            .map(|stop| {
+                let name = clean_stop_name(&stop.stop_name);
+                (stop.stop_id, name)
+            })
             .collect()
     } else {
         HashMap::new()
@@ -241,6 +307,7 @@ pub fn build_gtfs(
     let mut patterns = BTreeMap::new();
     let mut trip_patterns = HashMap::new();
     let mut used_stops = HashSet::new();
+    let regions = gmb_regions();
     let frequencies = zip_rows::<Frequency>(&mut zip, "frequencies.txt")?;
     let frequency_trips: HashSet<_> = frequencies.iter().map(|row| row.trip_id.as_str()).collect();
     let mut headways = Vec::new();
@@ -271,6 +338,56 @@ pub fn build_gtfs(
                         .unwrap_or(0);
                 }
             }
+            // The feed no longer times intermediate stops — only the
+            // origin departure and terminus arrival are published. With
+            // every segment zero the intermediate-stop timetable layer
+            // goes blind, so distribute the published end-to-end duration
+            // across segments in proportion to the distance between
+            // consecutive stops. Imperfect (buses do not hold constant
+            // speed) but grounded in the real total and the real geometry.
+            if seconds.iter().all(|s| *s == 0) && ids.len() > 2 {
+                let first = visits.first();
+                let last = visits.last();
+                if let (Some(first), Some(last)) = (first, last) {
+                    if !first.departure_time.is_empty() && !last.arrival_time.is_empty() {
+                        let total = time_seconds(&last.arrival_time)?
+                            .checked_sub(time_seconds(&first.departure_time)?)
+                            .unwrap_or(0);
+                        if total > 0 {
+                            let leg_distances: Vec<f64> = ids
+                                .windows(2)
+                                .map(|pair| {
+                                    let a = stops.get(&pair[0]);
+                                    let b = stops.get(&pair[1]);
+                                    match (a, b) {
+                                        (Some(a), Some(b)) => {
+                                            haversine_metres(a.stop_lat, a.stop_lon, b.stop_lat, b.stop_lon)
+                                        }
+                                        _ => 0.0,
+                                    }
+                                })
+                                .collect();
+                            let distance_sum: f64 = leg_distances.iter().sum();
+                            if distance_sum > 0.0 {
+                                let mut allocated = 0u32;
+                                for (i, distance) in leg_distances.iter().enumerate() {
+                                    let share = (f64::from(total) * distance / distance_sum) as u32;
+                                    seconds[i] = share.min(u32::from(u16::MAX)) as u16;
+                                    allocated += share;
+                                }
+                                // Zero-fill guard: a segment rounded down to
+                                // zero would read as "no data" downstream.
+                                for s in seconds.iter_mut() {
+                                    if *s == 0 {
+                                        *s = 1;
+                                    }
+                                }
+                                let _ = allocated;
+                            }
+                        }
+                    }
+                }
+            }
             segments.push(seconds);
             pattern_sources.push((trip.route_id.clone(), direction.clone()));
             network.routes.push(RoutePattern {
@@ -281,6 +398,15 @@ pub fn build_gtfs(
                 // in the journey picker.
                 route: if route.route_short_name.is_empty() {
                     route.route_long_name.clone()
+                } else if operator == Operator::Gmb {
+                    // GMB numbers collide across regions — the app keys
+                    // them "HKI-1"-style. The feed dropped the region
+                    // prefix from short names, so restore it from the
+                    // curated route_id mapping.
+                    match regions.get(route.route_id.as_str()) {
+                        Some(region) => format!("{region}-{}", route.route_short_name),
+                        None => route.route_short_name.clone(),
+                    }
                 } else {
                     route.route_short_name.clone()
                 },
