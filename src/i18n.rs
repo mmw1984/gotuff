@@ -227,6 +227,7 @@ translations! {
     RouteOptions => "路線選擇", "Route options";
     PlanningRoute => "規劃緊路線…", "Planning route…";
     NoTransitRoute => "搵唔到公共交通路線", "No transit route found";
+    AlreadyHere => "你已經喺呢度", "You're already here";
     MoveDestinationCloser => "試下將目的地移近啲車站", "Try moving the destination closer to stops";
     Walk => "步行", "Walk";
     Direct => "一程過", "Direct";

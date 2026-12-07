@@ -9924,7 +9924,16 @@ fn JourneyScreen(
     on_close: EventHandler<()>,
     on_detail: EventHandler<(api::journey::JourneyOption, String)>,
 ) -> Element {
+    // Picking your own location as the destination is degenerate: every
+    // option collapses to a zero-minute walk. Skip planning entirely and
+    // tell the user they're already here instead of showing a useless card.
+    let already_here =
+        api::nearby::haversine_distance(origin.lat, origin.lon, destination.lat, destination.lon)
+            < 150.0;
     let options = use_resource(move || async move {
+        if already_here {
+            return Vec::new();
+        }
         let use_cloud = cloud_routing();
         wait_for_navigation_paint().await;
         api::journey::plan(origin, destination, use_cloud).await
@@ -10039,6 +10048,10 @@ fn JourneyScreen(
                                     span { class: "journey-skeleton-legs" }
                                 }
                             }
+                        }
+                    } else if already_here {
+                        div { class: "journey-message",
+                            "{text(lang, Text::AlreadyHere)}"
                         }
                     } else if list.is_empty() {
                         div { class: "journey-message",
