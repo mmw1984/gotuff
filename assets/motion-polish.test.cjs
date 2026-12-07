@@ -24,6 +24,26 @@ test('compositing hints never name layout-only inset', () => {
   assert.doesNotMatch(css, /will-change:\s*inset\b/);
 });
 
+test('search morph keyframes stay off layout and shadow paint properties', () => {
+  const keyframes = [];
+  for (const match of css.matchAll(/@keyframes\s+([\w-]+)\s*\{/g)) {
+    let depth = 1;
+    let end = match.index + match[0].length;
+    while (depth && end < css.length) {
+      if (css[end] === '{') depth += 1;
+      if (css[end] === '}') depth -= 1;
+      end += 1;
+    }
+    keyframes.push([match[1], css.slice(match.index + match[0].length, end - 1)]);
+  }
+  const searchFrames = keyframes.filter(([name]) => name.startsWith('search-'));
+  assert.ok(searchFrames.length > 0);
+  for (const [name, body] of searchFrames) {
+    assert.doesNotMatch(body, /^\s*(inset|border-radius|box-shadow)\s*:/m, `${name} must not animate layout/paint-heavy geometry`);
+  }
+  assert.match(css, /\.search-keypad-fill \{\s*animation: search-b-bubble-open/);
+});
+
 test('Search sends only its own opening and closing animation completions to Rust', () => {
   const listener = app.match(/document\.addEventListener\("animationend", \(event\) => \{[^]*?\}, true\);/);
   assert.ok(listener);
