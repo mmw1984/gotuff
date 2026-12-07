@@ -482,11 +482,11 @@ pub async fn plan(
                 });
                 options.truncate(6);
             }
-            return with_walk_option(options, origin, destination).await;
+            return with_walk_option(options, origin, destination, cloud_routing).await;
         }
     }
     let options = plan_offline(origin, destination, cloud_routing).await;
-    with_walk_option(options, origin, destination).await
+    with_walk_option(options, origin, destination, cloud_routing).await
 }
 
 /// Walking is always an option for short trips, but neither source reliably
@@ -498,6 +498,7 @@ async fn with_walk_option(
     mut options: Vec<JourneyOption>,
     origin: Coordinates,
     destination: Coordinates,
+    cloud_routing: bool,
 ) -> Vec<JourneyOption> {
     let walk_only = |option: &JourneyOption| {
         option
@@ -511,13 +512,46 @@ async fn with_walk_option(
     }
     // Past a few kilometres walking is never the helpful answer, and solving
     // it costs a PedRoute roundtrip on every plan.
-    if distance_metres(origin, destination) > 4_000.0 {
+    let straight = distance_metres(origin, destination);
+    if straight > 4_000.0 {
         return options;
     }
-    let Some(ped) = pedroute(origin, destination).await else {
-        return options;
+    // Offline mode is the privacy opt-out: plan_offline deliberately skips
+    // every network correction there, so estimate the walk locally rather
+    // than disclosing the endpoints to PedRoute. With cloud routing on, the
+    // real footpath solve gives both the time and the navigation geometry.
+    let (minutes, adjust) = if cloud_routing {
+        let Some(ped) = pedroute(origin, destination).await else {
+            return options;
+        };
+        (
+            ped.minutes.max(1.0) as f32,
+            LegAdjust {
+                delta_minutes: 0.0,
+                wait: None,
+                walk_minutes: Some(ped.minutes),
+                walk_metres: Some(ped.metres),
+                walk_path: ped.path.clone(),
+                walk_steps: Some(ped.steps.clone()),
+            },
+        )
+    } else {
+        let minutes = (straight / WALK_METRES_PER_MINUTE).max(1.0) as f32;
+        (
+            minutes,
+            LegAdjust {
+                delta_minutes: 0.0,
+                wait: None,
+                walk_minutes: Some(f64::from(minutes)),
+                walk_metres: Some(straight),
+                walk_path: None,
+                walk_steps: None,
+            },
+        )
     };
-    let minutes = (ped.minutes.max(1.0)) as f32;
+    // Never let the extra card push out transit choices that were already
+    // offered: keep at least as many options as we were handed.
+    let keep = options.len().max(6);
     options.push(JourneyOption {
         adjusted_minutes: minutes,
         itinerary: Itinerary {
@@ -528,17 +562,10 @@ async fn with_walk_option(
             }],
             estimated_minutes: minutes,
         },
-        adjusts: vec![LegAdjust {
-            delta_minutes: 0.0,
-            wait: None,
-            walk_minutes: Some(ped.minutes),
-            walk_metres: Some(ped.metres),
-            walk_path: ped.path.clone(),
-            walk_steps: Some(ped.steps.clone()),
-        }],
+        adjusts: vec![adjust],
     });
     options.sort_by(|a, b| a.adjusted_minutes.total_cmp(&b.adjusted_minutes));
-    options.truncate(6);
+    options.truncate(keep);
     options
 }
 
