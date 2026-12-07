@@ -3591,10 +3591,11 @@ fn select_route_stop(
 fn refit_revealed_page(final_next: &Screen, leaving: &Screen) {
     let fit = |option: &api::journey::JourneyOption, redraw: bool| {
         let segments = journey_segments(option);
-        let points: Vec<_> = segments
+        let mut points: Vec<_> = segments
             .iter()
             .flat_map(|segment| segment.coordinates.iter().copied())
             .collect();
+        points.extend(journey_endpoint_points(option));
         if redraw {
             map::set_journey(&segments);
         }
@@ -9836,6 +9837,21 @@ fn journey_segments(option: &api::journey::JourneyOption) -> Vec<map::JourneySeg
         .collect()
 }
 
+/// Fit bounds must include the true journey endpoints: walking paths snap
+/// to the pedestrian network, but the pins stay where the user dropped
+/// them — a destination in a park or off the road network otherwise falls
+/// outside the fitted bounds and hides behind the sheet.
+fn journey_endpoint_points(option: &api::journey::JourneyOption) -> Vec<[f64; 2]> {
+    let mut points = Vec::new();
+    if let Some(api::journey::Leg::Walk { from, .. }) = option.itinerary.legs.first() {
+        points.push([from.lon, from.lat]);
+    }
+    if let Some(api::journey::Leg::Walk { to, .. }) = option.itinerary.legs.last() {
+        points.push([to.lon, to.lat]);
+    }
+    points
+}
+
 /// Boarding/alighting dots along the selected itinerary.
 fn journey_stops(option: &api::journey::JourneyOption) -> Vec<map::MapStop> {
     option
@@ -9960,10 +9976,11 @@ fn JourneyScreen(
             return;
         };
         let segments = journey_segments(option);
-        let points: Vec<_> = segments
+        let mut points: Vec<_> = segments
             .iter()
             .flat_map(|segment| segment.coordinates.iter().copied())
             .collect();
+        points.extend(journey_endpoint_points(option));
         map::set_journey(&segments);
         map::set_stops(&journey_stops(option));
         map::set_pins(&[
@@ -10325,10 +10342,11 @@ fn JourneyDetailScreen(
 ) -> Element {
     let mut sheet_expanded = use_signal(|| false);
     let segments = journey_segments(&option);
-    let points: Vec<_> = segments
+    let mut points: Vec<_> = segments
         .iter()
         .flat_map(|segment| segment.coordinates.iter().copied())
         .collect();
+    points.extend(journey_endpoint_points(&option));
     use_effect(move || {
         map::set_journey(&segments);
         map::fit_route(&points, None);
