@@ -520,6 +520,9 @@ async fn with_walk_option(
     // every network correction there, so estimate the walk locally rather
     // than disclosing the endpoints to PedRoute. With cloud routing on, the
     // real footpath solve gives both the time and the navigation geometry.
+    if !cloud_routing && crosses_harbour_water(origin, destination) {
+        return options;
+    }
     let (minutes, adjust) = if cloud_routing {
         let Some(ped) = pedroute(origin, destination).await else {
             return options;
@@ -1896,6 +1899,57 @@ const METRES_PER_DEGREE: f64 = 111_194.9;
 
 /// Walking speed used when PedRoute returns a path but no usable directions.
 const WALK_METRES_PER_MINUTE: f64 = 75.0;
+
+/// Open water in the middle of Victoria Harbour, traced conservatively
+/// inside the shoreline so waterfront promenades and piers stay outside.
+/// There is no pedestrian harbour crossing at all, so a straight line
+/// through this water cannot be walked — and any real footpath detouring
+/// around the harbour is nothing like the straight-line estimate the
+/// offline walk synthesis uses, so offering it would strand the rider.
+/// (lon, lat) vertices, clockwise.
+const HARBOUR_WATER: &[(f64, f64)] = &[
+    (114.126, 22.2870),
+    (114.140, 22.2910),
+    (114.155, 22.2922),
+    (114.178, 22.2928),
+    (114.205, 22.2922),
+    (114.224, 22.2890),
+    (114.228, 22.2855),
+    (114.215, 22.2840),
+    (114.196, 22.2860),
+    (114.175, 22.2878),
+    (114.150, 22.2878),
+    (114.130, 22.2850),
+];
+
+fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
+    let mut inside = false;
+    let n = HARBOUR_WATER.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = HARBOUR_WATER[i];
+        let (xj, yj) = HARBOUR_WATER[j];
+        if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Does the straight line between the endpoints pass through harbour
+/// water? Endpoints are excluded (piers and waterfronts are legitimate
+/// walk ends); the middle samples decide.
+fn crosses_harbour_water(from: Coordinates, to: Coordinates) -> bool {
+    const SAMPLES: usize = 24;
+    (1..SAMPLES).any(|step| {
+        let t = step as f64 / SAMPLES as f64;
+        point_in_harbour_water(
+            from.lon + (to.lon - from.lon) * t,
+            from.lat + (to.lat - from.lat) * t,
+        )
+    })
+}
 
 /// Ground distance between two nearby points, measured in the local
 /// equirectangular plane centred on `from`.
@@ -3425,6 +3479,34 @@ mod tests {
         assert!(matches!(itinerary.legs[0], Leg::Walk { .. }));
         assert_eq!(itinerary.estimated_minutes, 3.0);
         assert_eq!(waits, vec![None]);
+    }
+
+    #[test]
+    fn harbour_water_catches_cross_harbour_pairs_only() {
+        let pt = |lat: f64, lon: f64| Coordinates { lat, lon };
+        let tst = pt(22.2937, 114.1686);
+        // No pedestrian crossing exists across the harbour, however short.
+        for destination in [
+            pt(22.2864, 114.1583), // Central Star Ferry pier
+            pt(22.2810, 114.1655), // Tamar
+            pt(22.2800, 114.1720), // Wan Chai
+        ] {
+            assert!(
+                crosses_harbour_water(tst, destination),
+                "TST to {destination:?} crosses the harbour"
+            );
+        }
+        // Land-side trips must never be suppressed.
+        for (from, to) in [
+            (pt(22.3193, 114.1694), pt(22.3380, 114.1750)), // Mong Kok to Cornwall St
+            (tst, pt(22.3030, 114.1820)),                   // TST to Hung Hom
+            (pt(22.2815, 114.1580), pt(22.2790, 114.1720)), // Central to Wan Chai
+        ] {
+            assert!(
+                !crosses_harbour_water(from, to),
+                "{from:?} to {to:?} stays on land"
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
