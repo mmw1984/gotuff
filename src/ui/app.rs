@@ -5041,7 +5041,7 @@ fn SearchScreen(
                                         (text(lang, Text::LightRail).to_owned(), "linear-gradient(180deg, #CDA410, #B6930E)".to_owned())
                                     } else {
                                         let colour = mtr::line_colour(&route.code);
-                                        ("MTR".to_owned(), format!("linear-gradient(180deg, {colour}, {})", darken_hex(colour)))
+                                        (text(lang, Text::Mtr).to_owned(), format!("linear-gradient(180deg, {colour}, {})", darken_hex(colour)))
                                     };
                                     let destination = route.destination.clone();
                                     let code = route.code.clone();
