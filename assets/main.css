@@ -8168,3 +8168,141 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
     transition: none !important;
   }
 }
+
+/* ── Ferry ─────────────────────────────────────────────────────────── */
+
+/* Mask-icon boat glyph that sits inside the nearby row's line pill. */
+.nearby-ferry-mark {
+  display: inline-flex;
+  position: relative;
+  top: 4px;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.ferry-detail-mark {
+  color: #fff;
+}
+
+.nearby-ferry-mark .asset-mask-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.ferry-detail {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  background: #fff;
+}
+
+.ferry-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top, 0px) + 18px) 18px 14px;
+  border-bottom: 1px solid #eee;
+}
+
+.ferry-detail-back {
+  flex: 0 0 auto;
+  margin-top: 4px;
+}
+
+.ferry-detail-titles {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ferry-detail-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ferry-detail-mark {
+  width: 34px;
+  height: 34px;
+  padding: 6px;
+  border-radius: 8px;
+  background: #0077be;
+  box-sizing: border-box;
+}
+
+.ferry-detail-mark .asset-mask-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.ferry-detail-route-name {
+  color: #111;
+  font-size: 21px;
+  font-weight: 700;
+}
+
+.ferry-detail-dest {
+  color: #444;
+  font-size: 15px;
+}
+
+.ferry-detail-pier {
+  color: #999;
+  font-size: 13px;
+}
+
+.ferry-detail-body {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px calc(env(safe-area-inset-bottom, 0px) + 24px);
+}
+
+.ferry-detail-section {
+  margin-bottom: 6px;
+  color: #999;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ferry-sailing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 2px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.ferry-sailing-clock {
+  color: #111;
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ferry-sailing-count {
+  color: #0077be;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ferry-detail-note {
+  padding: 18px 2px;
+  color: #999;
+  font-size: 15px;
+}
+
+.ferry-detail-disclaimer {
+  margin-top: 14px;
+  color: #bbb;
+  font-size: 12px;
+}

@@ -38,6 +38,7 @@ enum HomeMode {
     Minibus,
     Lrt,
     Tram,
+    Ferry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +272,11 @@ enum RouteSelection {
     Tram {
         direction: tram::Direction,
     },
+    Ferry {
+        pier_id: String,
+        route_id: String,
+        destination: String,
+    },
 }
 
 impl RouteSelection {
@@ -282,6 +288,7 @@ impl RouteSelection {
             // (KTL) — the localized name goes through route_display().
             Self::Rail { code, .. } => code,
             Self::Tram { .. } => "電車", // raw label: route-code fallback, display goes through route_display()
+            Self::Ferry { route_id, .. } => route_id,
         }
     }
 
@@ -326,6 +333,7 @@ impl RouteSelection {
                 }
             }
             Self::Tram { .. } => TRAM_LINE_COLOUR,
+            Self::Ferry { .. } => "#0077BE",
         }
     }
 
@@ -344,6 +352,7 @@ impl RouteSelection {
                 }
             }
             Self::Tram { .. } => "TRAM",
+            Self::Ferry { .. } => "FERRY",
         }
     }
 
@@ -386,6 +395,7 @@ impl RouteSelection {
                     tram::Direction::Westbound => Text::TramWestTerminus,
                 },
             )),
+            Self::Ferry { destination, .. } => Cow::Borrowed(destination.as_str()),
         }
     }
 }
@@ -1104,6 +1114,21 @@ pub fn App() -> Element {
     // graph build and network update check wait until startup has settled —
     // they are not needed to paint Home.
     use_future(move || async move {
+        spawn(async move {
+            // The ferry GTFS bundle is ~57MB: the first download+parse takes
+            // far longer than the per-operator nearby timeout, so warm it in
+            // the background — nearby ticks pick up ferry rows once the
+            // dataset is cached. This must fire before anything else in the
+            // startup chain can stall, and it must retry: the nearby ticks'
+            // own dataset calls time out and restart forever, so this warm
+            // is the only caller that can ever finish the first download.
+            for _ in 0..5 {
+                if api::ferry::piers().await.is_ok() {
+                    break;
+                }
+                Delay::new(Duration::from_secs(30)).await;
+            }
+        });
         api::journey::restore_pack_update().await;
         Delay::new(Duration::from_secs(4)).await;
         api::journey::warm();
@@ -1145,7 +1170,7 @@ pub fn App() -> Element {
         (
             0.0_f64,
             0.0_f64,
-            <[Vec<api::nearby::NearbyDeparture>; 6]>::default(),
+            <[Vec<api::nearby::NearbyDeparture>; api::nearby::OPERATOR_COUNT]>::default(),
         )
     });
     // Wheels' InteractionManager boost: recently opened routes pull their
@@ -1339,7 +1364,7 @@ pub fn App() -> Element {
         let persisted = (*nearby_live.peek()).clone();
         let same_neighbourhood =
             api::nearby::haversine_distance(persisted.0, persisted.1, lat, lon) <= 100.0;
-        let batches: [Vec<api::nearby::NearbyDeparture>; 6] = if same_neighbourhood {
+        let batches: [Vec<api::nearby::NearbyDeparture>; api::nearby::OPERATOR_COUNT] = if same_neighbourhood {
             persisted.2
         } else {
             Default::default()
@@ -1366,6 +1391,8 @@ pub fn App() -> Element {
                     |operator, rows| {
                         if batches[operator].is_empty() && rows.is_empty() {
                             return;
+                        }
+                        if operator == 6 {
                         }
                         batches[operator] = rows;
                     },
@@ -2753,6 +2780,16 @@ if (window.__hkMeasurePill !== measurePill) {
                                     span { "{text(language(), Text::Tram)}" }
                                 }
                                 button {
+                                    class: if enabled_modes == Some(HomeMode::Ferry) { "mode-chip selected ferry-filter" } else { "mode-chip ferry-filter" },
+                                    aria_pressed: enabled_modes == Some(HomeMode::Ferry),
+                                    onclick: move |_| {
+                                        haptic(Haptic::Light);
+                                        toggle_home_mode(home_modes, HomeMode::Ferry);
+                                    },
+                                    span { class: "mode-icon ferry-mode", FerryIcon {} }
+                                    span { "{text(language(), Text::Ferry)}" }
+                                }
+                                button {
                                     class: "mode-chip",
                                     onclick: move |_| {
                                         haptic(Haptic::Light);
@@ -3070,6 +3107,25 @@ if (window.__hkMeasurePill !== measurePill) {
                 | Screen::MtrStation { .. } => rsx! {},
                 Screen::Toilets | Screen::Water | Screen::AmenitySpot(_) => rsx! {},
                 Screen::Search(_) => rsx! {},
+                Screen::Route(route) if matches!(route, RouteSelection::Ferry { .. }) => rsx! {
+                    if let RouteSelection::Ferry { pier_id, route_id, destination } = &route {
+                        FerryDetail {
+                            pier_id: pier_id.clone(),
+                            route_id: route_id.clone(),
+                            destination: destination.clone(),
+                            lang: language(),
+                            on_close: move |_| {
+                                stop_history.set(Vec::new());
+                                close_navigation_back(
+                                    screen,
+                                    navigation_stack,
+                                    stop_history,
+                                    selected_stop,
+                                );
+                            },
+                        }
+                    }
+                },
                 Screen::Route(route) => rsx! {
                     RouteDetail {
                         route,
@@ -4004,6 +4060,7 @@ fn nearby_for_modes(
                     api::nearby::DepartureKind::Gmb { .. } => HomeMode::Minibus,
                     api::nearby::DepartureKind::Lrt { .. } => HomeMode::Lrt,
                     api::nearby::DepartureKind::Tram { .. } => HomeMode::Tram,
+                    api::nearby::DepartureKind::Ferry { .. } => HomeMode::Ferry,
                 },
             )
         })
@@ -4016,8 +4073,19 @@ fn nearby_for_modes(
 /// available on Home.
 fn keep_eta_rows(rows: &mut Vec<api::nearby::NearbyRow>) {
     for row in rows.iter_mut() {
-        row.pages
-            .retain(|page| page.minutes.is_some() && !page.scheduled);
+        // Ferries have no live feed at all — headway-schedule minutes are the
+        // best the mode can ever offer, so they stay instead of making every
+        // ferry row vanish.
+        let ferry_only = row
+            .pages
+            .iter()
+            .all(|page| page.kinds.iter().all(|kind| matches!(kind, api::nearby::DepartureKind::Ferry { .. })));
+        if ferry_only {
+            row.pages.retain(|page| page.minutes.is_some());
+        } else {
+            row.pages
+                .retain(|page| page.minutes.is_some() && !page.scheduled);
+        }
     }
     rows.retain(|row| !row.pages.is_empty());
 }
@@ -4050,6 +4118,9 @@ fn row_boosted(row: &api::nearby::NearbyRow, boosted: &HashSet<store::ViewedRout
                 .iter()
                 .any(|view| view.transport == Tf::Lrt && view.id == *route),
             Kind::Tram { .. } => boosted.iter().any(|view| view.transport == Tf::Tram),
+            Kind::Ferry { route_id, .. } => boosted
+                .iter()
+                .any(|view| view.transport == Tf::Ferry && &view.id == route_id),
         })
     })
 }
@@ -4114,6 +4185,10 @@ fn open_nearby_row(
         api::nearby::DepartureKind::Tram { direction, .. } => store::ViewedRoute {
             transport: store::TransportFilter::Tram,
             id: format!("TRAM|{direction}"),
+        },
+        api::nearby::DepartureKind::Ferry { route_id, .. } => store::ViewedRoute {
+            transport: store::TransportFilter::Ferry,
+            id: route_id.clone(),
         },
     };
     boost.write().insert(viewed.clone());
@@ -4295,6 +4370,20 @@ fn open_nearby_row(
                 (!stop_code.is_empty()).then(|| stop_code.clone()),
             ));
         }
+        api::nearby::DepartureKind::Ferry {
+            pier_id,
+            route_id,
+            destination,
+        } => {
+            on_navigate.call((
+                Screen::Route(RouteSelection::Ferry {
+                    pier_id: pier_id.clone(),
+                    route_id: route_id.clone(),
+                    destination: destination.clone(),
+                }),
+                None,
+            ));
+        }
     }
 }
 
@@ -4428,6 +4517,19 @@ fn NearbyRows(
                                         class: "nearby-line-pill",
                                         style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
                                         span { "{text(lang, Text::Tram)}" }
+                                    }
+                                }
+                            },
+                            Some(api::nearby::DepartureKind::Ferry { .. }) => rsx! {
+                                div { class: "nearby-line-info",
+                                    style: "color: {row_colour};",
+                                    span { class: "nearby-ferry-mark",
+                                        AssetMaskIcon { src: asset!("/assets/icons/ferry.svg").to_string() }
+                                    }
+                                    span {
+                                        class: "nearby-line-pill",
+                                        style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
+                                        span { "{row.route}" }
                                     }
                                 }
                             },
@@ -4591,6 +4693,12 @@ fn NearbyResultRows(
                         i18n::text(lang, i18n::Text::Tram).to_owned(),
                         "result-number",
                         i18n::text(lang, i18n::Text::Tram).to_owned(),
+                    ),
+                    Some(api::nearby::DepartureKind::Ferry { .. }) => (
+                        "linear-gradient(180deg, #0077BE, #00629E)".to_owned(),
+                        row.route.clone(),
+                        "result-number ferry",
+                        i18n::text(lang, i18n::Text::Ferry).to_owned(),
                     ),
                     None => (
                         format!(
@@ -5773,6 +5881,7 @@ async fn inferred_arrivals(route: &RouteSelection, stops: &[RouteStop]) -> Vec<I
             }
             sets
         }
+        RouteSelection::Ferry { .. } => Vec::new(),
     }
 }
 
@@ -5804,6 +5913,156 @@ fn gmb_variant_choice(
         .cloned()
 }
 
+#[component]
+fn FerryDetail(
+    pier_id: String,
+    route_id: String,
+    destination: String,
+    lang: Lang,
+    on_close: EventHandler<()>,
+) -> Element {
+    let mut sailings = use_signal(|| None::<Result<Vec<api::ferry::Departure>, String>>);
+    let mut pier_name = use_signal(String::new);
+    let pier_lookup = pier_id.clone();
+    let pier_fetch = pier_id.clone();
+    let route_fetch = route_id.clone();
+    let dest_fetch = destination.clone();
+    use_future(move || {
+        let pier_lookup = pier_lookup.clone();
+        let pier_fetch = pier_fetch.clone();
+        let route_fetch = route_fetch.clone();
+        let dest_fetch = dest_fetch.clone();
+        async move {
+            if let Ok(piers) = api::ferry::piers().await {
+                if let Some(pier) = piers.iter().find(|pier| pier.stop_id == pier_lookup) {
+                    let name = if pier.stop_name_zh.is_empty() {
+                        pier.stop_name.clone()
+                    } else {
+                        pier.stop_name_zh.clone()
+                    };
+                    pier_name.set(name);
+                }
+            }
+            loop {
+                let result = api::ferry::upcoming_departures(&pier_fetch, chrono::Utc::now(), 40)
+                    .await
+                    .map(|deps| {
+                        // The row passes whichever language the user saw — match
+                        // both destination spellings; fall back to route-only if
+                        // neither matches (dataset drift).
+                        let narrowed: Vec<_> = deps
+                            .iter()
+                            .filter(|dep| {
+                                dep.route_id == route_fetch
+                                    && (dep.destination == dest_fetch
+                                        || dep.destination_zh == dest_fetch)
+                            })
+                            .cloned()
+                            .collect();
+                        let chosen = if narrowed.is_empty() {
+                            deps.into_iter()
+                                .filter(|dep| dep.route_id == route_fetch)
+                                .collect()
+                        } else {
+                            narrowed
+                        };
+                        chosen.into_iter().take(8).collect::<Vec<_>>()
+                    });
+                sailings.set(Some(result));
+                Delay::new(Duration::from_secs(30)).await;
+                while !APP_FOREGROUND() {
+                    Delay::new(Duration::from_secs(2)).await;
+                }
+            }
+        }
+    });
+
+    let hkt = chrono::FixedOffset::east_opt(8 * 3600).expect("valid offset");
+    let heading = match sailings().as_ref().and_then(|result| result.as_ref().ok()).and_then(|deps| deps.first()) {
+        Some(dep) => {
+            if lang == Lang::ZhHk && !dep.route_name_zh.is_empty() {
+                dep.route_name_zh.clone()
+            } else {
+                dep.route_name.clone()
+            }
+        }
+        None => destination.clone(),
+    };
+    let toward = match sailings().as_ref().and_then(|result| result.as_ref().ok()).and_then(|deps| deps.first()) {
+        Some(dep) => {
+            if lang == Lang::ZhHk && !dep.destination_zh.is_empty() {
+                dep.destination_zh.clone()
+            } else {
+                dep.destination.clone()
+            }
+        }
+        None => destination.clone(),
+    };
+
+    rsx! {
+        div { class: "ferry-detail",
+            div { class: "ferry-detail-head",
+                button {
+                    class: "sheet-close ferry-detail-back",
+                    aria_label: text(lang, Text::Back),
+                    onclick: move |_| on_close.call(()),
+                    BackIcon {}
+                }
+                div { class: "ferry-detail-titles",
+                    div { class: "ferry-detail-route",
+                        span { class: "nearby-ferry-mark ferry-detail-mark", AssetMaskIcon { src: asset!("/assets/icons/ferry.svg").to_string() } }
+                        span { class: "ferry-detail-route-name", "{heading}" }
+                    }
+                    div { class: "ferry-detail-dest", "{crate::i18n::destination(lang, &toward)}" }
+                    if !pier_name().is_empty() {
+                        div { class: "ferry-detail-pier", "{pier_name()}" }
+                    }
+                }
+            }
+            div { class: "ferry-detail-body",
+                div { class: "ferry-detail-section", {text(lang, Text::NextSailings)} }
+                match sailings() {
+                    None => rsx! {
+                        div { class: "ferry-detail-note", {text(lang, Text::LoadingDepartures)} }
+                    },
+                    Some(Err(_)) => rsx! {
+                        div { class: "ferry-detail-note", {text(lang, Text::NoDepartures)} }
+                    },
+                    Some(Ok(deps)) if deps.is_empty() => rsx! {
+                        div { class: "ferry-detail-note", {text(lang, Text::NoDepartures)} }
+                    },
+                    Some(Ok(deps)) => rsx! {
+                        for dep in deps.iter() {
+                            {
+                                let clock = dep
+                                    .departure_time
+                                    .with_timezone(&hkt)
+                                    .format("%H:%M")
+                                    .to_string();
+                                rsx! {
+                            div { class: "ferry-sailing", key: "{dep.trip_id}",
+                                span { class: "ferry-sailing-clock",
+                                    "{clock}"
+                                }
+                                span { class: "ferry-sailing-count",
+                                    if dep.minutes_until <= 0 {
+                                        {text(lang, Text::Arriving)}
+                                    } else {
+                                        "{dep.minutes_until} {text(lang, Text::MinutesUnit)}"
+                                    }
+                                }
+                            }
+                                }
+                            }
+                        }
+                    },
+                }
+                div { class: "ferry-detail-disclaimer", {text(lang, Text::FerryScheduledNote)} }
+            }
+        }
+    }
+}
+
 /// Canonical left→right order of the two direction pages on the route card,
 /// independent of which direction is currently selected: outbound/first
 /// direction is page 0, inbound/second is page 1 (Wheels ordering).
@@ -5825,6 +6084,7 @@ fn direction_page_index(route: &RouteSelection) -> usize {
             tram::Direction::Eastbound => 0,
             tram::Direction::Westbound => 1,
         },
+        RouteSelection::Ferry { .. } => 0,
     }
 }
 
@@ -5955,6 +6215,7 @@ fn RouteDetail(
                     tram::Direction::Westbound => tram::Direction::Eastbound,
                 },
             }),
+            RouteSelection::Ferry { .. } => None,
         };
         dir_page_target.set(target);
     }));
@@ -6203,7 +6464,7 @@ fn RouteDetail(
                             let bound = direction.to_string();
                             api::shape::bundled_route("lrt", code, &bound, "")
                         }
-                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
+                        RouteSelection::Rail { .. } | RouteSelection::Tram { .. } | RouteSelection::Ferry { .. } => None,
                     };
                     // Rail and trams interpolate markers on their own
                     // geometry: rail rides one track polyline per travel
@@ -6333,7 +6594,7 @@ fn RouteDetail(
                                     .ok()
                                     .filter(|shape| shape.len() >= 2)
                                 }
-                                RouteSelection::Rail { .. } | RouteSelection::Tram { .. } => None,
+                                RouteSelection::Rail { .. } | RouteSelection::Tram { .. } | RouteSelection::Ferry { .. } => None,
                             };
                             (fetched, None, false)
                         }
@@ -6480,6 +6741,7 @@ fn RouteDetail(
                 };
                 map::set_live_buses(selection.route(), "", &[], &stops, &[], kind)
             }
+            RouteSelection::Ferry { .. } => {}
         }
         // Light rail has no ranked-ETA inference yet — every other selection
         // (including metro lines and trams) runs the position loop.
@@ -6731,6 +6993,7 @@ fn RouteDetail(
             direction,
         } => format!("rail-{code}-{light_rail}-{direction}"),
         RouteSelection::Tram { direction } => format!("tram-{direction:?}"),
+        RouteSelection::Ferry { route_id, .. } => format!("ferry-{route_id}"),
     };
     let eta_data = eta_rows();
     let _has_eta_rows = eta_data
@@ -7354,6 +7617,7 @@ fn emit_gmb_selection(
 
 fn bundled_route_stops(route: &RouteSelection) -> Option<Vec<RouteStop>> {
     let (operator, id, direction, service_type) = match route {
+        RouteSelection::Ferry { .. } => return None,
         RouteSelection::Bus(bus) if bus.company == BusCompany::Kmb => (
             catalog::Operator::Kmb,
             bus.route.as_str(),
@@ -7867,6 +8131,9 @@ fn tram_route_geometry(
 
 async fn load_route_stops(route: &RouteSelection) -> Result<Vec<RouteStop>, String> {
     match route {
+        // Ferries render through FerryDetail, which reads sailings straight
+        // from the GTFS headway dataset — there is no stop list to preload.
+        RouteSelection::Ferry { .. } => Ok(Vec::new()),
         RouteSelection::Bus(route) if route.company == BusCompany::Kmb => {
             let (stops_result, all_stops_result) = futures::join!(
                 kmb::route_stops(&route.route, &route.direction, &route.service_type),
@@ -8023,6 +8290,7 @@ async fn fetch_route_etas(
     lang: Lang,
 ) -> Result<Vec<EtaDisplay>, String> {
     match route {
+        RouteSelection::Ferry { .. } => Ok(Vec::new()),
         RouteSelection::Bus(route) if route.company == BusCompany::Kmb => {
             let direction = route.direction.as_str();
             let etas = kmb::stop_eta(&stop.id, &route.route, &route.service_type).await?;
@@ -8406,6 +8674,7 @@ fn station_label<'a>(stop: Option<&'a RouteStop>, tram: bool, lang: Lang) -> Opt
 
 fn route_favourite(route: &RouteSelection, stop: &RouteStop) -> Option<Favourite> {
     match route {
+        RouteSelection::Ferry { .. } => None,
         RouteSelection::Bus(route) => Some(Favourite::Bus {
             route: route.route.clone(),
             company: route.company.tag().to_owned(),
@@ -11123,6 +11392,14 @@ fn TramIcon() -> Element {
     let src = asset!("/assets/icons/tram.svg");
     rsx! {
         img { class: "asset-image", src, alt: "", width: "22", height: "22" }
+    }
+}
+
+#[component]
+fn FerryIcon() -> Element {
+    let src = asset!("/assets/icons/ferry.svg").to_string();
+    rsx! {
+        AssetMaskIcon { src }
     }
 }
 

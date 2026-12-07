@@ -151,6 +151,9 @@ translations! {
     Metro => "地鐵", "MTR";
     GreenVan => "綠van", "GMB";
     Tram => "電車", "Tram";
+    Ferry => "渡輪", "Ferry";
+    FerryScheduledNote => "班次按時間表開出，實際時間或會調整", "Sailings follow the published timetable";
+    NextSailings => "即將開出", "Next sailings";
     TramEastTerminus => "筲箕灣", "Shau Kei Wan";
     TramWestTerminus => "堅尼地城", "Kennedy Town";
     TramEndpoints => "堅尼地城 ⇔ 筲箕灣", "Kennedy Town ⇔ Shau Kei Wan";

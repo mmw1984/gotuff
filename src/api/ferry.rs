@@ -24,6 +24,7 @@ use futures::lock::Mutex;
 use serde::{Deserialize, Serialize};
 
 const BASE: &str = "https://static.data.gov.hk/td/pt-headway-en/";
+const ZH_BASE: &str = "https://static.data.gov.hk/td/pt-headway-tc/";
 static DATA: Mutex<Option<Arc<Dataset>>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -34,6 +35,10 @@ pub struct Pier {
     pub lat: f64,
     #[serde(rename = "stop_lon")]
     pub lon: f64,
+    /// Traditional Chinese pier name merged from the pt-headway-tc feed —
+    /// empty when the TC dataset has no matching stop id.
+    #[serde(default)]
+    pub stop_name_zh: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -45,6 +50,12 @@ pub struct Departure {
     pub departure_time: DateTime<Utc>,
     pub minutes_until: i64,
     pub approximate: bool,
+    /// Traditional Chinese names merged from the pt-headway-tc dataset —
+    /// empty when the TC feed has no matching id.
+    #[serde(default)]
+    pub route_name_zh: String,
+    #[serde(default)]
+    pub destination_zh: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +138,8 @@ struct Dataset {
     calendars: HashMap<String, Calendar>,
     exceptions: HashMap<(String, NaiveDate), bool>,
     max_seconds: i64,
+    routes_zh: HashMap<String, String>,
+    piers_zh: HashMap<String, String>,
 }
 
 pub async fn piers() -> Result<Arc<Vec<Pier>>, String> {
@@ -152,16 +165,22 @@ async fn dataset() -> Result<Arc<Dataset>, String> {
         let url = format!("{BASE}{file}.txt");
         async move { super::get_text(&url, BASE).await }
     };
-    let (routes, stops, trips, calendar, exceptions, frequencies) = futures::try_join!(
+    let fetch_zh = |file: &str| {
+        let url = format!("{ZH_BASE}{file}.txt");
+        async move { super::get_text(&url, ZH_BASE).await }
+    };
+    let (routes, stops, trips, calendar, exceptions, frequencies, routes_zh, stops_zh) = futures::try_join!(
         fetch("routes"),
         fetch("stops"),
         fetch("trips"),
         fetch("calendar"),
         fetch("calendar_dates"),
         fetch("frequencies"),
+        fetch_zh("routes"),
+        fetch_zh("stops"),
     )?;
     let times = fetch("stop_times").await?;
-    let data = Arc::new(Dataset::parse([
+    let mut parsed = Dataset::parse([
         &routes,
         &stops,
         &trips,
@@ -169,7 +188,37 @@ async fn dataset() -> Result<Arc<Dataset>, String> {
         &calendar,
         &exceptions,
         &frequencies,
-    ])?);
+    ])?;
+    // The English feed ships uppercase-only names; the TC mirror carries the
+    // same ids with Chinese names, so nearby rows can render both languages.
+    // A missing/partial TC file must never break departures — merge what parses.
+    for row in reader(&routes_zh).deserialize::<Route>() {
+        if let Ok(row) = row {
+            if row.route_type == "4" {
+                parsed.routes_zh.insert(row.route_id, row.route_long_name);
+            }
+        }
+    }
+    for row in reader(&stops_zh).deserialize::<Pier>() {
+        if let Ok(row) = row {
+            parsed.piers_zh.insert(row.stop_id, row.stop_name);
+        }
+    }
+    let piers: Vec<Pier> = parsed
+        .piers
+        .iter()
+        .map(|pier| {
+            let mut pier = pier.clone();
+            pier.stop_name_zh = parsed
+                .piers_zh
+                .get(&pier.stop_id)
+                .cloned()
+                .unwrap_or_default();
+            pier
+        })
+        .collect();
+    parsed.piers = Arc::new(piers);
+    let data = Arc::new(parsed);
     *cache = Some(Arc::clone(&data));
     Ok(data)
 }
@@ -212,6 +261,8 @@ impl Dataset {
             calendars: HashMap::new(),
             exceptions: HashMap::new(),
             max_seconds: 0,
+            routes_zh: HashMap::new(),
+            piers_zh: HashMap::new(),
         };
         for row in reader(routes).deserialize::<Route>() {
             let row = row.map_err(csv_error)?;
@@ -234,21 +285,44 @@ impl Dataset {
             }
         }
         let mut pier_ids = std::collections::HashSet::new();
-        for row in reader(times).deserialize::<StopTime>() {
-            let row = row.map_err(csv_error)?;
-            if let Some(trip) = data.trips.get_mut(&row.trip_id) {
-                let time = if row.departure_time.is_empty() {
-                    None
-                } else {
-                    Some(seconds(&row.departure_time)?)
-                };
-                data.max_seconds = data.max_seconds.max(time.unwrap_or_default());
-                pier_ids.insert(row.stop_id.clone());
+        // stop_times.txt is ~51MB and over 95% of its rows belong to road
+        // routes this dataset never uses — deserializing every row through
+        // serde costs seconds of main-thread time in the WebView. Scan lines
+        // manually and skip non-ferry trips after reading only the trip id.
+        // The feed never quotes fields (verified against the published CSV).
+        for line in times.lines().skip(1) {
+            let trip_end = match line.find(',') {
+                Some(end) => end,
+                None => continue,
+            };
+            let trip_id = &line[..trip_end];
+            if !data.trips.contains_key(trip_id) {
+                continue;
+            }
+            let mut fields = line.split(',');
+            let trip_id = fields.next().unwrap_or_default();
+            let _arrival = fields.next();
+            let departure_time = fields.next().unwrap_or_default();
+            let stop_id = fields.next().unwrap_or_default();
+            let sequence: u32 = fields
+                .next()
+                .unwrap_or_default()
+                .parse()
+                .map_err(|_| format!("GTFS 站序錯誤：{line}"))?;
+            let pickup_type = fields.next().unwrap_or_default();
+            let time = if departure_time.is_empty() {
+                None
+            } else {
+                Some(seconds(departure_time)?)
+            };
+            data.max_seconds = data.max_seconds.max(time.unwrap_or_default());
+            pier_ids.insert(stop_id.to_owned());
+            if let Some(trip) = data.trips.get_mut(trip_id) {
                 trip.calls.push(Call {
-                    stop_id: row.stop_id,
+                    stop_id: stop_id.to_owned(),
                     seconds: time,
-                    sequence: row.stop_sequence,
-                    pickup: row.pickup_type.is_empty() || row.pickup_type == "0",
+                    sequence,
+                    pickup: pickup_type.is_empty() || pickup_type == "0",
                 });
             }
         }
@@ -443,6 +517,17 @@ impl Dataset {
                                 departure_time: departure,
                                 minutes_until: super::minutes_until_at(departure, now),
                                 approximate,
+                                route_name_zh: self
+                                    .routes_zh
+                                    .get(&trip.route_id)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                destination_zh: trip
+                                    .calls
+                                    .last()
+                                    .and_then(|last| self.piers_zh.get(&last.stop_id))
+                                    .cloned()
+                                    .unwrap_or_default(),
                             });
                         }
                         Ok(())
@@ -500,6 +585,8 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc)
     }
+
+    #[test]
 
     #[test]
     fn real_piers_and_weekday_departures() {

@@ -451,7 +451,37 @@ pub async fn plan(
     cloud_routing: bool,
 ) -> Vec<JourneyOption> {
     if cloud_routing {
-        if let Some(options) = plan_transitous(origin, destination).await {
+        if let Some(mut options) = plan_transitous(origin, destination).await {
+            // Transitous carries no Hong Kong ferry GTFS, so the cloud never
+            // offers the boat — not even for pier-to-pier harbour crossings.
+            // Merge the internal engine's ferry options in: the bundled pack
+            // models ferry routes with correct speeds and dwell times.
+            let has_ferry = |option: &JourneyOption| {
+                option.itinerary.legs.iter().any(|leg| {
+                    matches!(leg, Leg::Ride { operator: Operator::Ferry, .. })
+                })
+            };
+            if !options.iter().any(has_ferry) {
+                let offline = plan_offline(origin, destination, true).await;
+                let mut signatures: HashSet<String> = options
+                    .iter()
+                    .map(|option| ride_signature(&option.itinerary))
+                    .collect();
+                for option in offline {
+                    if !has_ferry(&option) {
+                        continue;
+                    }
+                    if signatures.insert(ride_signature(&option.itinerary)) {
+                        options.push(option);
+                    }
+                }
+                options.sort_by(|a, b| {
+                    a.adjusted_minutes
+                        .partial_cmp(&b.adjusted_minutes)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                options.truncate(6);
+            }
             return options;
         }
     }
@@ -2510,6 +2540,41 @@ mod tests {
 
     fn point(lat: f64) -> Coordinates {
         Coordinates { lat, lon: 114.17 }
+    }
+
+    #[test]
+
+    #[test]
+    fn internal_planner_offers_ferry_cross_harbour() {
+        // Star Ferry Pier (TST) to Tamar: the harbour crossing should surface
+        // a ferry ride among the internal engine's options.
+        let data = journey().expect("journey graph");
+        let tst = Coordinates {
+            lat: 22.2938,
+            lon: 114.1685,
+        };
+        let tamar = Coordinates {
+            lat: 22.2810,
+            lon: 114.1656,
+        };
+        let itineraries = data.graph.plan(tst, tamar);
+        for itinerary in &itineraries {
+            let modes: Vec<String> = itinerary
+                .legs
+                .iter()
+                .map(|leg| match leg {
+                    Leg::Ride { operator, route, .. } => format!("{operator:?}:{route}"),
+                    Leg::Walk { .. } => "walk".to_owned(),
+                })
+                .collect();
+            println!("{:.0} min {:?}", itinerary.estimated_minutes, modes);
+        }
+        assert!(
+            itineraries.iter().any(|itinerary| itinerary.legs.iter().any(
+                |leg| matches!(leg, Leg::Ride { operator: Operator::Ferry, .. })
+            )),
+            "internal planner must offer a ferry option for the harbour crossing"
+        );
     }
 
     #[test]

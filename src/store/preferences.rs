@@ -48,6 +48,7 @@ pub enum TransportFilter {
     Mtr,
     Lrt,
     Tram,
+    Ferry,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
