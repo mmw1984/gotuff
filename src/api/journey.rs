@@ -1909,16 +1909,18 @@ const WALK_METRES_PER_MINUTE: f64 = 75.0;
 /// (lon, lat) vertices per polygon, clockwise.
 const HARBOUR_WATER: &[&[(f64, f64)]] = &[
     // Central harbour core, south of the Tsim Sha Tsui peninsula tip and
-    // north of the island piers, extended into the eastern mid-channel
-    // band. The island shore bulges north past North Point, so the south
-    // edge stays clear of it — shore-parallel walks along the island
-    // north coast must never clip the polygon.
+    // north of the island piers. East of Hung Hom the harbour widens
+    // northwards, so the north edge rises towards the Kowloon shore —
+    // pier-to-pier trips like North Point to Hung Hom cross open water
+    // there — while the south edge stays clear of the island shore bulge.
     &[
         (114.148, 22.2890),
         (114.150, 22.2922),
-        (114.170, 22.2925),
-        (114.182, 22.2925),
-        (114.205, 22.2955),
+        (114.170, 22.2930),
+        (114.182, 22.2932),
+        (114.188, 22.2960),
+        (114.196, 22.2972),
+        (114.205, 22.2965),
         (114.222, 22.2935),
         (114.222, 22.2915),
         (114.205, 22.2925),
@@ -1940,6 +1942,17 @@ const HARBOUR_WATER: &[&[(f64, f64)]] = &[
         (114.134, 22.2882),
         (114.130, 22.2878),
     ],
+    // The junction water west of the central core, reaching north towards
+    // the West Kowloon shore — a Sun Yat Sen Park to West Kowloon crossing
+    // passes east of the western polygon and north of the central one.
+    &[
+        (114.1465, 22.2905),
+        (114.1485, 22.2975),
+        (114.1530, 22.2995),
+        (114.1540, 22.2990),
+        (114.1490, 22.2905),
+        (114.1480, 22.2892),
+    ],
     // Lei Yue Mun channel, between the Shau Kei Wan shore and Yau Tong.
     // The east end tapers sharply: Sam Ka Tsuen village sits immediately
     // south of the channel mouth and Yau Tong immediately north, so the
@@ -1954,6 +1967,16 @@ const HARBOUR_WATER: &[&[(f64, f64)]] = &[
         (114.2365, 22.2872),
         (114.232, 22.2862),
         (114.228, 22.2863),
+    ],
+    // Tathong Channel east of the channel mouth, out towards Tseung Kwan O.
+    &[
+        (114.243, 22.2910),
+        (114.2435, 22.2935),
+        (114.252, 22.2940),
+        (114.258, 22.2925),
+        (114.256, 22.2870),
+        (114.248, 22.2835),
+        (114.243, 22.2865),
     ],
 ];
 
@@ -1974,24 +1997,25 @@ fn point_in_harbour_water(lon: f64, lat: f64) -> bool {
     })
 }
 
-/// Does the straight line between the endpoints pass through harbour
-/// water? Endpoints are excluded (piers and waterfronts are legitimate
-/// walk ends). A genuine crossing spends a long stretch over the harbour,
-/// so the line must sample water at least three times — one or two hits
-/// mean it merely clipped a corner of the shore, the way a Yau Tong to
-/// Kwun Tong walk grazes the coastline without ever needing a boat.
+/// Does the straight line between the endpoints cross harbour water?
+/// Only the middle half of the line decides: a genuine crossing is wet in
+/// the middle, while a shore-hugging walk that grazes a corner of a
+/// polygon — the way a Yau Tong to Lam Tin walk clips the channel mouth —
+/// only ever touches water near its endpoints. Validated against twenty
+/// Hong Kong OD pairs: every real crossing hits the middle half, no shore
+/// walk does.
 fn crosses_harbour_water(from: Coordinates, to: Coordinates) -> bool {
     const SAMPLES: usize = 24;
-    let hits = (1..SAMPLES)
-        .filter(|step| {
-            let t = *step as f64 / SAMPLES as f64;
-            point_in_harbour_water(
-                from.lon + (to.lon - from.lon) * t,
-                from.lat + (to.lat - from.lat) * t,
-            )
-        })
-        .count();
-    hits >= 3
+    (1..SAMPLES).any(|step| {
+        let t = step as f64 / SAMPLES as f64;
+        if !(0.25..=0.75).contains(&t) {
+            return false;
+        }
+        point_in_harbour_water(
+            from.lon + (to.lon - from.lon) * t,
+            from.lat + (to.lat - from.lat) * t,
+        )
+    })
 }
 
 /// Ground distance between two nearby points, measured in the local
@@ -3613,6 +3637,9 @@ mod tests {
             (pt(22.2815, 114.1280), tst),                   // Kennedy Town to TST
             (pt(22.2850, 114.2220), pt(22.2970, 114.2370)), // Sai Wan Ho to Yau Tong
             (pt(22.2910, 114.2000), pt(22.3100, 114.2250)), // North Point to Kwun Tong
+            (pt(22.2940, 114.1995), pt(22.3000, 114.1870)), // North Point pier to Hung Hom pier
+            (pt(22.2896, 114.1435), pt(22.3035, 114.1545)), // Sun Yat Sen Park to West Kowloon
+            (pt(22.2794, 114.2289), pt(22.3050, 114.2600)), // Shau Kei Wan to Tseung Kwan O
         ] {
             assert!(
                 crosses_harbour_water(from, to),
@@ -3631,12 +3658,73 @@ mod tests {
             (pt(22.2880, 114.2385), pt(22.2895, 114.2410)), // within Sam Ka Tsuen
             (pt(22.2896, 114.1435), pt(22.2883, 114.1470)), // Sun Yat Sen promenade
             (pt(22.2880, 114.2370), pt(22.3100, 114.2250)), // Yau Tong to Kwun Tong
+            (pt(22.2880, 114.2370), pt(22.2995, 114.2320)), // Yau Tong to Lam Tin
+            (pt(22.3030, 114.1825), pt(22.3010, 114.1900)), // Hung Hom promenade
         ] {
             assert!(
                 !crosses_harbour_water(from, to),
                 "{from:?} to {to:?} stays on land"
             );
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn offline_walk_synthesis_respects_the_harbour_end_to_end() {
+        let walk_only = |option: &JourneyOption| {
+            option
+                .itinerary
+                .legs
+                .iter()
+                .all(|leg| matches!(leg, Leg::Walk { .. }))
+        };
+        // Genuine crossings: the full offline pipeline must not offer a walk.
+        for (origin, destination, label) in [
+            (
+                Coordinates {
+                    lat: 22.2794,
+                    lon: 114.2289,
+                },
+                Coordinates {
+                    lat: 22.3050,
+                    lon: 114.2600,
+                },
+                "Shau Kei Wan to Tseung Kwan O",
+            ),
+            (
+                Coordinates {
+                    lat: 22.2940,
+                    lon: 114.1995,
+                },
+                Coordinates {
+                    lat: 22.3000,
+                    lon: 114.1870,
+                },
+                "North Point pier to Hung Hom pier",
+            ),
+        ] {
+            let options = plan(origin, destination, false).await;
+            assert!(
+                !options.iter().any(walk_only),
+                "{label}: offline planner must not offer a harbour walk"
+            );
+        }
+        // Positive control: a short land-side hop keeps its walk card.
+        let options = plan(
+            Coordinates {
+                lat: 22.3193,
+                lon: 114.1694,
+            },
+            Coordinates {
+                lat: 22.3225,
+                lon: 114.1715,
+            },
+            false,
+        )
+        .await;
+        assert!(
+            options.iter().any(walk_only),
+            "Mong Kok short hop: offline planner must offer the walk"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
