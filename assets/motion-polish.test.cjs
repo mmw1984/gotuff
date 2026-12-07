@@ -5,6 +5,7 @@ const { runInNewContext } = require('node:vm');
 
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const app = readFileSync(`${__dirname}/../src/ui/app.rs`, 'utf8');
+const map = readFileSync(`${__dirname}/map.js`, 'utf8');
 
 test('press feedback uses one control scale and one large-row scale', () => {
   const blocks = [...css.matchAll(/([^{}]+:active[^{}]*)\{([^{}]*scale\([^)]+\)[^{}]*)\}/g)];
@@ -47,6 +48,14 @@ test('search morph keyframes stay off layout and shadow paint properties', () =>
   assert.doesNotMatch(keypadHit[1], /^\s*(inset|border-radius|box-shadow|background(?:-color)?)\s*:/m);
   assert.match(css, /\.route-keypad button::before \{[^}]*opacity: 0/);
   assert.match(css, /\.route-keypad button:active::before \{\s*animation: keypad-key-hit-fill/);
+});
+
+test('MTR exit markers release will-change after their entrance', () => {
+  const factory = map.match(/function mtrExitMarkerElement\(exit\) \{[\s\S]*?function updateMtrExitMarkers/);
+  assert.ok(factory);
+  assert.match(factory[0], /animationend", finishIn/);
+  assert.match(factory[0], /inner\.style\.willChange = ""/);
+  assert.match(factory[0], /inner\.style\.opacity = "1"/);
 });
 
 test('ETA digit flips do not stay composited after finishing', () => {

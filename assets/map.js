@@ -3543,8 +3543,20 @@
     inner.appendChild(image);
     element.appendChild(inner);
     requestAnimationFrame(() => {
+      const finishIn = () => {
+        if (inner.dataset.removing === "1" || !inner.isConnected) return;
+        inner.style.animation = "";
+        inner.style.opacity = "1";
+        inner.style.willChange = "";
+      };
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        finishIn();
+        return;
+      }
       inner.style.animation =
         "exitMarkerIn 260ms cubic-bezier(.215,.61,.355,1) forwards";
+      inner.addEventListener("animationend", finishIn, { once: true });
+      setTimeout(finishIn, 420);
     });
     element.__inner = inner;
     return element;
