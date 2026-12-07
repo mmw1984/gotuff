@@ -1047,7 +1047,12 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 .search-prewarm {
   /* Keep the prewarmed tree painted at an imperceptible opacity. Exactly zero
      is optimized like visibility:hidden, so the first open would still pay the
-     full raster cost inside the morph. */
+     full raster cost inside the morph.
+     The opacity alone is not a reliable hide: compositors that round or drop
+     tiny alpha values stamp the whole tree over Home (duplicated rows, ghost
+     text). Sinking it under the opaque map keeps the layer warm while making
+     invisibility depend on occlusion instead of alpha precision. */
+  z-index: -1;
   opacity: 0.001;
   pointer-events: none;
 }
