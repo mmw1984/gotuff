@@ -585,7 +585,11 @@ pub fn AmenityScreen(
                 label { class: "amenity-pill",
                     span { class: "amenity-title-icon", {kind_glyph(kind)} }
                     input {
-                        value: "{query}",
+                        // Uncontrolled on purpose: filtering a thousand rows
+                        // per keystroke makes the re-render slow enough that
+                        // a controlled value binding clobbers fast typing —
+                        // the render resets the input to stale state and the
+                        // keystroke that arrived in between is lost.
                         placeholder: "{kind.placeholder(lang)}",
                         oninput: move |event| {
                             shown.set(PAGE_SIZE);
