@@ -445,7 +445,14 @@ fn populate_cached_destination_tc(
     if let Some(cache) = cache.try_lock() {
         if let Some(directory) = &*cache {
             populate_destination_tc(rows, &directory.stops);
+            return;
         }
+    }
+    // The network stop directory has not loaded yet (or never will, offline):
+    // fall back to the bundled copy so destinations are not left showing the
+    // English placeholder the mobile feed ships in the tc field.
+    if let Ok(stops) = bundled_stops() {
+        populate_destination_tc(rows, &stops);
     }
 }
 

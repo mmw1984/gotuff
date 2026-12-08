@@ -4584,14 +4584,14 @@ fn NearbyRows(
                                     }
                                     div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
                                         if let Some(minutes) = page.minutes {
-                                            div { class: "nearby-eta-wrap",
-                                                if !page.scheduled {
-                                                    span {
-                                                        class: "nearby-signal",
-                                                        style: "color: {row_colour};",
-                                                        AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
-                                                    }
+                                            if !page.scheduled {
+                                                span {
+                                                    class: "nearby-signal",
+                                                    style: "color: {row_colour};",
+                                                    AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
                                                 }
+                                            }
+                                            div { class: "nearby-eta-wrap",
                                                 strong {
                                                 class: "nearby-eta-num",
                                                 if minutes <= 0 {

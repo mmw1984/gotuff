@@ -873,13 +873,13 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
   display: flex;
 }
 
-/* Wheels: icon centre sits exactly on the digit's top-right corner. */
+/* Wheels: fixed position in the ETA column — anchored to the container
+   (right: 0 of the row) so wider content like "Now" cannot push it off-edge. */
 .nearby-signal {
   position: absolute;
-  top: -1px;
-  right: -1px;
+  top: calc(50% - 20px);
+  right: 0;
   display: flex;
-  transform: translate(50%, -50%);
   animation: nearby-signal-pulse 1.8s ease-in-out infinite;
 }
 
