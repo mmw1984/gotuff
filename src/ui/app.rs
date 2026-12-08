@@ -4598,7 +4598,7 @@ fn NearbyRows(
                                                     // A train standing at the platform is not
                                                     // "0 minutes away" — speak the arrival state
                                                     // like the route detail does.
-                                                    span { class: "eta-digit eta-word", "{text(lang, Text::ArrivingNow)}" }
+                                                    span { class: "eta-digit", "{text(lang, Text::ArrivingNow)}" }
                                                 } else {
                                                     {
                                                         let label = minutes.to_string();
