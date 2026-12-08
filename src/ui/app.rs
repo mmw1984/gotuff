@@ -11078,7 +11078,7 @@ fn JourneyDetailScreen(
                                 let own_label = api::journey::route_label(*operator, route).to_owned();
                                 let close_boarding_ids: HashSet<String> = api::journey::nearest_stops(
                                     boarding_stop.coordinates,
-                                    50.0,
+                                    10.0,
                                     8,
                                 )
                                 .into_iter()
@@ -11105,9 +11105,12 @@ fn JourneyDetailScreen(
                                     // from the wrong stop. But exact-id
                                     // matching is too strict as well: feeds
                                     // file the same physical stop under
-                                    // duplicate records (277X at Wah Ming),
-                                    // so anything within ~50 m counts as this
-                                    // stop — its departure times are the same.
+                                    // duplicate records (277X at Wah Ming:
+                                    // same name, same coordinates). Keep the
+                                    // radius tiny: at 50 m the opposite-side
+                                    // pole across the road qualifies, and on
+                                    // circular routes its loop-around pass
+                                    // then lends bogus times to this stop.
                                     if !pattern.stop_ids.iter().any(|id| {
                                         id == &boarding_stop.id
                                             || close_boarding_ids.contains(id.as_str())
