@@ -143,6 +143,128 @@ fn gtfs_date(value: &str) -> Result<NaiveDate> {
     NaiveDate::parse_from_str(value, "%Y%m%d").map_err(error)
 }
 
+/// Bundled app catalog stop: `[id, name_tc, name_en, lat, lon]`.
+type CatalogStopRow = (String, String, String, f64, f64);
+/// Bundled catalog sequence: `[operator, route, direction, service_type,
+/// [(seq, stop_index)…]]` — the operator namespace a stop belongs to.
+type CatalogSequenceRow = (String, String, String, String, Vec<(u32, usize)>);
+
+type CatalogStopEntry = (String, f64, f64, String);
+
+struct CatalogStops {
+    /// operator prefix -> (native id, lat, lon, lowercase english name)
+    by_operator: std::collections::HashMap<String, Vec<CatalogStopEntry>>,
+    /// (operator prefix, route short name) -> stops that route actually
+    /// serves in the catalog. Terminus bays of one physical terminus carry
+    /// identical names and near-identical coordinates — only the route's
+    /// own stop list can tell the correct bay apart.
+    by_route: std::collections::HashMap<(String, String), Vec<CatalogStopEntry>>,
+}
+
+fn load_catalog() -> CatalogStops {
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    let mut json = Vec::new();
+    GzDecoder::new(&include_bytes!("../../data/route-stops.json.gz")[..])
+        .read_to_end(&mut json)
+        .expect("bundled route-stops archive");
+    let (stops, sequences): (Vec<CatalogStopRow>, Vec<CatalogSequenceRow>) =
+        serde_json::from_slice(&json).expect("route-stops json");
+    let mut by_operator: std::collections::HashMap<String, Vec<(String, f64, f64, String)>> =
+        std::collections::HashMap::new();
+    let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+    let mut by_route: std::collections::HashMap<(String, String), Vec<CatalogStopEntry>> =
+        std::collections::HashMap::new();
+    let mut seen_route: std::collections::HashSet<(String, String, usize)> =
+        std::collections::HashSet::new();
+    for (operator, route, _, _, stop_refs) in &sequences {
+        let prefix = match operator.as_str() {
+            "KMB" => "KMB",
+            "CTB" => "CTB",
+            "GMB" => "GMB",
+            _ => continue,
+        };
+        let key = (prefix.to_owned(), route.clone());
+        for (_, index) in stop_refs {
+            if let Some(row) = stops.get(*index) {
+                let entry: CatalogStopEntry = (
+                    row.0.clone(),
+                    row.3,
+                    row.4,
+                    row.2.to_lowercase(),
+                );
+                if seen.insert((prefix.to_owned(), *index)) {
+                    by_operator
+                        .entry(prefix.to_owned())
+                        .or_default()
+                        .push(entry.clone());
+                }
+                if seen_route.insert((prefix.to_owned(), route.clone(), *index)) {
+                    by_route.entry(key.clone()).or_default().push(entry);
+                }
+            }
+        }
+    }
+    CatalogStops {
+        by_operator,
+        by_route,
+    }
+}
+
+/// The feed renumbered every stop into a sequential integer namespace,
+/// cutting the link to the operator-native ids the app catalog uses
+/// (`KMB-A3ADFC…`). Recover the native id by proximity: the same physical
+/// pole sits within a few metres in both datasets. `operator` selects the
+/// catalog namespace because one pole carries a different native id per
+/// operator.
+fn native_stop_id(
+    catalog: &CatalogStops,
+    operator: Operator,
+    route: &str,
+    lat: f64,
+    lon: f64,
+    name_en: &str,
+) -> Option<String> {
+    let prefix = match operator {
+        Operator::Kmb => "KMB",
+        Operator::Citybus => "CTB",
+        Operator::Gmb => "GMB",
+        _ => return None,
+    };
+    let scoped = catalog
+        .by_route
+        .get(&(prefix.to_owned(), route.to_owned()));
+    let candidates = match scoped {
+        Some(list) if !list.is_empty() => list,
+        _ => catalog.by_operator.get(prefix)?,
+    };
+    let wanted = name_en.to_lowercase();
+    let mut best: Option<(&String, f64, bool)> = None;
+    for (id, clat, clon, cname) in candidates {
+        let distance = haversine_metres(lat, lon, *clat, *clon);
+        if distance > 80.0 {
+            continue;
+        }
+        // Shared road names dominate both feeds; matching the first word
+        // of the stop name is a cheap guard against the opposite-direction
+        // pole across the street.
+        let head = wanted.split(',').next().unwrap_or("").trim();
+        let chead = cname.split(',').next().unwrap_or("").trim();
+        let name_hit = !head.is_empty() && !chead.is_empty() && (chead == head || chead.contains(head) || head.contains(chead));
+        let better = match best {
+            None => true,
+            Some((_, best_d, best_hit)) => {
+                (name_hit && !best_hit)
+                    || (name_hit == best_hit && distance < best_d)
+            }
+        };
+        if better {
+            best = Some((id, distance, name_hit));
+        }
+    }
+    best.map(|(id, _, _)| id.clone())
+}
+
 /// The feed mashes every operator's variant of a joint stop into one
 /// string: "[CTB] 曉翠街, 小西灣道|[KMB+CTB] 曉翠街/<BR>曉翠街, 小西灣道…".
 /// Keep the first variant — the richest, with the street name — and drop
@@ -307,6 +429,11 @@ pub fn build_gtfs(
     let mut patterns = BTreeMap::new();
     let mut trip_patterns = HashMap::new();
     let mut used_stops = HashSet::new();
+    let catalog_stops = load_catalog();
+    let mut native_cache: std::collections::HashMap<(Operator, String, String), Option<String>> =
+        std::collections::HashMap::new();
+    let mut native_hits = 0usize;
+    let mut native_misses = 0usize;
     let regions = gmb_regions();
     let frequencies = zip_rows::<Frequency>(&mut zip, "frequencies.txt")?;
     let frequency_trips: HashSet<_> = frequencies.iter().map(|row| row.trip_id.as_str()).collect();
@@ -321,7 +448,50 @@ pub fn build_gtfs(
             .nth(1)
             .ok_or("TD trip has no direction component")?
             .to_owned();
-        let ids: Vec<_> = visits.iter().map(|row| row.stop_id.clone()).collect();
+        let route_short = route.route_short_name.clone();
+        let ids: Vec<String> = visits
+            .iter()
+            .map(|row| {
+                let gtfs_id = row.stop_id.clone();
+                let cache_key = (operator, route_short.clone(), gtfs_id.clone());
+                if let Some(cached) = native_cache.get(&cache_key) {
+                    if cached.is_some() {
+                        native_hits += 1;
+                    } else {
+                        native_misses += 1;
+                    }
+                    return cached.clone().unwrap_or(gtfs_id);
+                }
+                let rewritten = stops
+                    .get(&row.stop_id)
+                    .and_then(|stop| {
+                        native_stop_id(
+                            &catalog_stops,
+                            operator,
+                            &route_short,
+                            stop.stop_lat,
+                            stop.stop_lon,
+                            &stop.stop_name,
+                        )
+                    })
+                    .map(|native| {
+                        let prefix = match operator {
+                            Operator::Kmb => "KMB",
+                            Operator::Citybus => "CTB",
+                            Operator::Gmb => "GMB",
+                            _ => "",
+                        };
+                        format!("{prefix}-{native}")
+                    });
+                if rewritten.is_some() {
+                    native_hits += 1;
+                } else {
+                    native_misses += 1;
+                }
+                native_cache.insert(cache_key, rewritten.clone());
+                rewritten.unwrap_or(gtfs_id)
+            })
+            .collect();
         let key = (trip.route_id.clone(), direction.clone(), ids.clone());
         let pattern = if let Some(pattern) = patterns.get(&key) {
             *pattern
@@ -369,11 +539,32 @@ pub fn build_gtfs(
                                 .collect();
                             let distance_sum: f64 = leg_distances.iter().sum();
                             if distance_sum > 0.0 {
-                                let mut allocated = 0u32;
-                                for (i, distance) in leg_distances.iter().enumerate() {
-                                    let share = (f64::from(total) * distance / distance_sum) as u32;
-                                    seconds[i] = share.min(u32::from(u16::MAX)) as u16;
-                                    allocated += share;
+                                // Largest-remainder rounding: truncating
+                                // every share would pull each intermediate
+                                // departure systematically early by the
+                                // accumulated fractions.
+                                let mut shares: Vec<(usize, u32, f64)> = leg_distances
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, distance)| {
+                                        let exact = f64::from(total) * distance / distance_sum;
+                                        (i, exact.floor() as u32, exact.fract())
+                                    })
+                                    .collect();
+                                let floored: u32 = shares.iter().map(|(_, f, _)| *f).sum();
+                                let mut remainder = total.saturating_sub(floored) as usize;
+                                shares.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+                                for (_, floor, _) in shares.iter_mut() {
+                                    if remainder == 0 {
+                                        break;
+                                    }
+                                    if *floor > 0 {
+                                        *floor += 1;
+                                        remainder -= 1;
+                                    }
+                                }
+                                for (i, floor, _) in shares {
+                                    seconds[i] = floor.min(u32::from(u16::MAX)) as u16;
                                 }
                                 // Zero-fill guard: a segment rounded down to
                                 // zero would read as "no data" downstream.
@@ -382,7 +573,6 @@ pub fn build_gtfs(
                                         *s = 1;
                                     }
                                 }
-                                let _ = allocated;
                             }
                         }
                     }
@@ -414,16 +604,16 @@ pub fn build_gtfs(
                 stop_ids: ids.clone(),
             });
             patterns.insert(key, index);
-            for id in ids {
+            for (id, visit) in ids.iter().zip(visits.iter()) {
                 if used_stops.insert((operator, id.clone())) {
                     let stop = stops
-                        .get(&id)
-                        .ok_or_else(|| format!("Missing GTFS stop {id}"))?;
+                        .get(&visit.stop_id)
+                        .ok_or_else(|| format!("Missing GTFS stop {}", visit.stop_id))?;
                     network.stops.push(Stop {
                         operator,
                         id: id.clone(),
                         name_en: stop.stop_name.clone(),
-                        name_tc: chinese.get(&id).cloned().unwrap_or_default(),
+                        name_tc: chinese.get(&visit.stop_id).cloned().unwrap_or_default(),
                         coordinates: Coordinates {
                             lat: stop.stop_lat,
                             lon: stop.stop_lon,
@@ -473,7 +663,8 @@ pub fn build_gtfs(
         )
     });
     headways.dedup();
-    Ok(Built {
+        println!("Native stop ids: {native_hits} matched, {native_misses} unmatched");
+Ok(Built {
         network,
         segments,
         headways,
