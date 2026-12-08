@@ -451,6 +451,31 @@ pub fn display_name<'a>(lang: Lang, zh: &'a str, en: &'a str) -> Cow<'a, str> {
     display_en(name(lang, zh, en))
 }
 
+/// The green-minibus data feed publishes variant descriptions in Chinese
+/// only (正常班次 / 特別班次 / 繁忙時段班次…). The vocabulary is a small
+/// fixed set — translate the known shapes in English mode, keep any suffix
+/// the feed adds, and fall back to the raw text for anything new.
+pub fn gmb_variant_description(lang: Lang, description: &str) -> Cow<'_, str> {
+    if lang == Lang::ZhHk {
+        return Cow::Borrowed(description);
+    }
+    let trimmed = description.trim();
+    for (zh, en) in [
+        ("正常班次", "Regular"),
+        ("特別班次", "Special"),
+        ("繁忙時段班次", "Peak hours"),
+    ] {
+        if let Some(suffix) = trimmed.strip_prefix(zh) {
+            let suffix = suffix.trim();
+            if suffix.is_empty() {
+                return Cow::Borrowed(en);
+            }
+            return Cow::Owned(format!("{en} {suffix}"));
+        }
+    }
+    Cow::Borrowed(description)
+}
+
 /// Tokens that keep their all-caps form in title-cased names.
 const ACRONYMS: &[&str] = &[
     "AEL", "BBI", "CTB", "DRL", "EAL", "GMB", "HKIA", "HKU", "ISL", "KMB", "KTL", "LRT", "LWB",

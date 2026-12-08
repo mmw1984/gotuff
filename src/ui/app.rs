@@ -7573,7 +7573,7 @@ fn RouteDetail(
                                                 haptic(Haptic::Light);
                                                 on_swap.call(selection.clone());
                                             },
-                                            "{i18n::gmb_alternative(lang, &target.description, &target.destination)}"
+                                            "{i18n::gmb_alternative(lang, &i18n::gmb_variant_description(lang, &target.description), &i18n::display_name(lang, &target.destination, &target.destination_en))}"
                                         }
                                     }
                                 }
