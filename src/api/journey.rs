@@ -1494,7 +1494,11 @@ pub fn sibling_routes(
     radius_metres: f64,
 ) -> Vec<&'static RoutePattern> {
     let near = |point: Coordinates| -> HashSet<&'static str> {
-        nearest_stops(point, radius_metres, 12)
+        // Dense termini pack more than a dozen platform records into a few
+        // metres (Sha Tin Central, bus interchanges): a twelve-stop cap fills
+        // with co-located poles and the duplicate record of the same physical
+        // stop falls outside it, dropping variants that board right there.
+        nearest_stops(point, radius_metres, 64)
             .into_iter()
             .map(|(stop, _)| stop.id.as_str())
             .collect()
@@ -2807,6 +2811,7 @@ fn load_rail() -> Result<Network, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
 
     fn point(lat: f64) -> Coordinates {
         Coordinates { lat, lon: 114.17 }
