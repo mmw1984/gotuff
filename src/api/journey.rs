@@ -1530,12 +1530,25 @@ fn scheduled_wait(variant: &str) -> Option<(f64, &'static str)> {
     let index = *journey().ok()?.pattern_indices.get(variant)?;
     let hkt = chrono::Utc::now() + chrono::Duration::hours(8);
     let minute = (hkt.time().num_seconds_from_midnight() / 60) as u16;
+    let today = pack().next_departures(index, hkt.date_naive(), minute, 1);
+    if let Some(departure) = today.first() {
+        return Some((
+            (f64::from(*departure) - f64::from(minute)).max(0.0),
+            "sched",
+        ));
+    }
+    // Nothing left today: the next trip may open tomorrow's service date —
+    // overnight routes starting after midnight and peak-only routes alike.
+    // Without this scan the wait collapses to "no data", which the adjuster
+    // reads as free boarding and a night bus can rank as a 40-minute trip
+    // in the middle of the afternoon.
+    let tomorrow = hkt.date_naive() + chrono::Duration::days(1);
     pack()
-        .next_departures(index, hkt.date_naive(), minute, 1)
+        .next_departures(index, tomorrow, 0, 1)
         .first()
         .map(|departure| {
             (
-                (f64::from(*departure) - f64::from(minute)).max(0.0),
+                f64::from(1440 - minute) + f64::from(*departure),
                 "sched",
             )
         })
