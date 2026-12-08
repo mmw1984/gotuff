@@ -11063,28 +11063,51 @@ fn JourneyDetailScreen(
                                 ..
                             } => {
                                 let adjust = &option.adjusts[leg_index];
-                                let deps = api::journey::departures_for_leg(
+                                let sibling_patterns = api::journey::sibling_routes(
+                                    boarding_stop,
+                                    alighting_stop,
+                                    variant,
+                                    250.0,
+                                );
+                                // Departure times merge every same-label variant
+                                // serving this pass: riders think in route
+                                // numbers, and the graph edge can bind to a
+                                // variant whose own trips are done for the day
+                                // (specials) while the regular service still
+                                // runs — or vice versa.
+                                let own_label = api::journey::route_label(*operator, route).to_owned();
+                                let mut dep_minutes: Vec<u16> = api::journey::departures_for_leg(
                                     variant,
                                     boarding_stop,
                                     alighting_stop,
                                     *stops,
                                     3,
                                 );
+                                for pattern in &sibling_patterns {
+                                    if pattern.operator != *operator
+                                        || route_label_key(pattern) != own_label
+                                    {
+                                        continue;
+                                    }
+                                    dep_minutes.extend(api::journey::departures_for_leg(
+                                        &pattern.variant,
+                                        boarding_stop,
+                                        alighting_stop,
+                                        *stops,
+                                        3,
+                                    ));
+                                }
+                                dep_minutes.sort_unstable();
+                                dep_minutes.dedup();
+                                dep_minutes.truncate(3);
+                                let deps = dep_minutes;
                                 // Seed the dedupe set with the leg's own route:
                                 // multi-variant services (e.g. 973 has four
                                 // pack variants) otherwise list the ridden
                                 // route itself as a "同段可搭" alternative.
                                 let mut seen = HashSet::new();
-                                seen.insert((
-                                    *operator,
-                                    api::journey::route_label(*operator, route).to_owned(),
-                                ));
-                                let mut siblings = api::journey::sibling_routes(
-                                        boarding_stop,
-                                        alighting_stop,
-                                        variant,
-                                        250.0,
-                                    )
+                                seen.insert((*operator, own_label.clone()));
+                                let mut siblings = sibling_patterns
                                     .into_iter()
                                     .filter_map(|pattern| {
                                         let next = api::journey::departures_for_leg(
