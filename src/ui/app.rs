@@ -9839,8 +9839,18 @@ fn resolve_joint_counterpart_stop(
             if distance > 250.0 {
                 continue;
             }
-            let shared_name = (!own_en.is_empty() && normalize(&stop.name_en) == own_en)
-                || (!own_tc.is_empty() && normalize(&stop.name_tc) == own_tc);
+            // Operators suffix the same physical stop differently — Citybus
+            // appends the road ("Hong Fu House Cheung Hong Estate, Chung Mei
+            // Road") where KMB stops at the estate name — so a shared name is
+            // equality or a decent-length prefix either way round.
+            let name_match = |a: &str, b: &str| {
+                !a.is_empty()
+                    && !b.is_empty()
+                    && (a == b
+                        || (a.len().min(b.len()) >= 5 && (a.starts_with(b) || b.starts_with(a))))
+            };
+            let shared_name = name_match(&normalize(&stop.name_en), &own_en)
+                || name_match(&normalize(&stop.name_tc), &own_tc);
             if shared_name {
                 if best_named.as_ref().is_none_or(|(d, _)| distance < *d) {
                     best_named = Some((distance, stop.id.clone()));
@@ -11761,6 +11771,22 @@ pub(crate) fn LiveEtaIcon() -> Element {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn joint_948_road_suffix_pairs() {
+        let resolved = super::resolve_joint_counterpart_stop(
+            "948", "O", "1", "D0BE5E470FE2AD0B",
+            crate::api::catalog::Operator::Kmb, "O",
+        );
+        // Citybus suffixes the road name where KMB does not; the stops are
+        // one pole apart and must pair in both directions.
+        assert_eq!(resolved.as_deref(), Some("003114"));
+        let back = super::resolve_joint_counterpart_stop(
+            "948", "O", "1", "003114",
+            crate::api::catalog::Operator::Ctb, "O",
+        );
+        assert_eq!(back.as_deref(), Some("D0BE5E470FE2AD0B"));
+    }
+
     #[test]
     fn walk_arrival_requires_a_precise_fix_and_clears_false_latches() {
         assert_eq!(
