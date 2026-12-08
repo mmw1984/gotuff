@@ -27,6 +27,20 @@ const MANIFEST_URL: &str =
 /// before `pack()` first resolves (see `restore_pack_update`).
 static PACK_OVERRIDE: OnceLock<Vec<u8>> = OnceLock::new();
 
+/// PedRoute serves turn-by-turn text in the language asked for; the UI
+/// language is a session-wide preference the journey planner otherwise never
+/// sees, so the shell publishes it here whenever it changes.
+static DIRECTIONS_ENGLISH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_directions_english(english: bool) {
+    DIRECTIONS_ENGLISH.store(english, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn directions_english() -> bool {
+    DIRECTIONS_ENGLISH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The timetable pack covering every scheduled operator in Hong Kong —
 /// a validated downloaded update when one was restored, else the bundle.
 pub fn pack() -> &'static pack::TransitPack {
@@ -1761,13 +1775,16 @@ struct PedResult {
     steps: Arc<[PedStep]>,
 }
 
-type PedKey = ([u64; 2], [u64; 2]);
+type PedKey = ([u64; 2], [u64; 2], bool);
 
 async fn pedroute(from: Coordinates, to: Coordinates) -> Option<PedResult> {
     static CACHE: OnceLock<Mutex<HashMap<PedKey, PedResult>>> = OnceLock::new();
     let key = (
         [from.lat.to_bits(), from.lon.to_bits()],
         [to.lat.to_bits(), to.lon.to_bits()],
+        // Directions text is baked into the memoised result — a language
+        // switch must not be served the other language's instructions.
+        directions_english(),
     );
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(hit) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
@@ -1786,8 +1803,9 @@ async fn pedroute(from: Coordinates, to: Coordinates) -> Option<PedResult> {
 }
 
 async fn pedroute_solve(from: Coordinates, to: Coordinates) -> Option<PedResult> {
+    let lang = if directions_english() { "en" } else { "zh-HK" };
     let value: serde_json::Value = get_json(&format!(
-        "https://mapapi.hkmapservice.gov.hk/PedRoute/NAServer/route/solve?stops={},{};{},{}&outSR=4326&returnDirections=true&lang=zh-HK&directionsLanguage=zh-HK&outputLines=esriNAOutputLineTrueShape&f=json",
+        "https://mapapi.hkmapservice.gov.hk/PedRoute/NAServer/route/solve?stops={},{};{},{}&outSR=4326&returnDirections=true&lang={lang}&directionsLanguage={lang}&outputLines=esriNAOutputLineTrueShape&f=json",
         from.lon, from.lat, to.lon, to.lat
     ))
     .await

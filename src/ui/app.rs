@@ -1232,6 +1232,13 @@ pub fn App() -> Element {
     let main_css_ready = use_signal(|| false);
     let mut warm_search = use_signal(|| None::<bool>);
 
+    // PedRoute turn-by-turn text is fetched deep in the journey layer, which
+    // never sees UI state — publish the language there whenever it changes so
+    // walking instructions match the UI tongue.
+    use_effect(move || {
+        api::journey::set_directions_english(language() == Lang::En);
+    });
+
     use_effect(move || {
         if !main_css_ready()
             || onboarded() != Some(true)
