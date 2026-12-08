@@ -10314,6 +10314,15 @@ fn journey_leg_label(operator: api::journey::Operator, route: &str, lang: Lang) 
         Operator::Ferry | Operator::Tram | Operator::PeakTram
     ) && lang == Lang::ZhHk
         && label.chars().all(|ch| ch.is_ascii());
+    // Trams are the exception: the GTFS long name is the service's terminus
+    // pairing ("SHAU KEI WAN - KENNEDY TOWN ($2 FOR JOYYOU …)"), which is how
+    // riders tell apart the six overlapping services — translate it rather
+    // than dropping it.
+    if foreign && operator == Operator::Tram {
+        if let Some(pairing) = tram_termini_tc(label) {
+            return Cow::Owned(pairing);
+        }
+    }
     if label.is_empty() || foreign {
         return Cow::Borrowed(match operator {
             Operator::Ferry => text(lang, Text::Ferry),
@@ -10325,6 +10334,27 @@ fn journey_leg_label(operator: api::journey::Operator, route: &str, lang: Lang) 
         });
     }
     Cow::Borrowed(label)
+}
+
+/// The GTFS tram routes are the six fixed terminus pairings; their long names
+/// carry fare-promotion noise ("… ($2 FOR JOYYOU CARD HOLDER AGED 60 TO 64)").
+/// Translate the pairing into the terminus names riders see on the tram itself.
+fn tram_termini_tc(label: &str) -> Option<String> {
+    let base = label.split('(').next()?.trim();
+    let (from, to) = base.split_once(" - ")?;
+    let terminus = |name: &str| -> Option<&'static str> {
+        Some(match name.trim() {
+            "KENNEDY TOWN" => "堅尼地城",
+            "SHEK TONG TSUI" => "石塘咀",
+            "WESTERN MARKET" => "上環(西港城)",
+            "CAUSEWAY BAY" => "銅鑼灣",
+            "HAPPY VALLEY" => "跑馬地",
+            "NORTH POINT" => "北角",
+            "SHAU KEI WAN" => "筲箕灣",
+            _ => return None,
+        })
+    };
+    Some(format!("{} - {}", terminus(from)?, terminus(to)?))
 }
 
 fn journey_operator_colour(operator: api::journey::Operator, route: &str) -> &'static str {
@@ -11845,6 +11875,28 @@ mod tests {
             crate::api::catalog::Operator::Kmb, "I",
         );
         assert_eq!(terminus_back.as_deref(), Some("001664"));
+    }
+
+    #[test]
+    fn tram_termini_pairing_translates_to_chinese() {
+        use crate::api::journey::Operator;
+        use crate::i18n::Lang;
+        let label = super::journey_leg_label(
+            Operator::Tram,
+            "SHAU KEI WAN - KENNEDY TOWN ($2 FOR JOYYOU CARD HOLDER AGED 60 TO 64)",
+            Lang::ZhHk,
+        );
+        assert_eq!(label, "筲箕灣 - 堅尼地城");
+        // Unknown pairings fall back to the operator name.
+        let unknown = super::journey_leg_label(Operator::Tram, "SOMETHING ELSE", Lang::ZhHk);
+        assert_eq!(unknown, "電車");
+        // English UI keeps the feed's long name.
+        let en = super::journey_leg_label(
+            Operator::Tram,
+            "SHAU KEI WAN - KENNEDY TOWN ($2 FOR JOYYOU CARD HOLDER AGED 60 TO 64)",
+            Lang::En,
+        );
+        assert!(en.contains("SHAU KEI WAN"));
     }
 
     #[test]
