@@ -1525,23 +1525,31 @@ pub fn sibling_routes(
 /// Scheduled fallback when no live ETA exists: real departure minutes from
 /// the pack's headways/calendar (covers MTR, ferries and every bus/minibus
 /// without a live match).
-fn scheduled_wait(variant: &str) -> Option<(f64, &'static str)> {
+fn scheduled_wait(
+    variant: &str,
+    boarding: &Stop,
+    alighting: &Stop,
+    stops: usize,
+) -> Option<(f64, &'static str)> {
     use chrono::Timelike;
+    // Offset-corrected scan over today's service date (plus yesterday's
+    // overnight remainder): a vehicle that already left the terminus but has
+    // not reached the boarding stop yet is still catchable, so the last
+    // ferry or bus of the day must not read as an overnight wait.
+    if let Some(first) = departure_times_for_leg(variant, boarding, alighting, stops, 1, None)
+        .first()
+    {
+        let minutes = (*first - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
+        return Some((minutes, "sched"));
+    }
     let index = *journey().ok()?.pattern_indices.get(variant)?;
     let hkt = chrono::Utc::now() + chrono::Duration::hours(8);
     let minute = (hkt.time().num_seconds_from_midnight() / 60) as u16;
-    let today = pack().next_departures(index, hkt.date_naive(), minute, 1);
-    if let Some(departure) = today.first() {
-        return Some((
-            (f64::from(*departure) - f64::from(minute)).max(0.0),
-            "sched",
-        ));
-    }
-    // Nothing left today: the next trip may open tomorrow's service date —
-    // overnight routes starting after midnight and peak-only routes alike.
-    // Without this scan the wait collapses to "no data", which the adjuster
-    // reads as free boarding and a night bus can rank as a 40-minute trip
-    // in the middle of the afternoon.
+    // Nothing catchable today: the next trip may open tomorrow's service
+    // date — overnight routes starting after midnight and peak-only routes
+    // alike. Without this scan the wait collapses to "no data", which the
+    // adjuster reads as free boarding and a night bus can rank as a
+    // 40-minute trip in the middle of the afternoon.
     let tomorrow = hkt.date_naive() + chrono::Duration::days(1);
     pack()
         .next_departures(index, tomorrow, 0, 1)
@@ -2223,10 +2231,17 @@ async fn adjust_timed(
                         .await
                         .map(|minutes| (minutes, "live"))
                         .or_else(|| {
-                            let Leg::Ride { variant, .. } = leg else {
+                            let Leg::Ride {
+                                variant,
+                                boarding_stop,
+                                alighting_stop,
+                                stops,
+                                ..
+                            } = leg
+                            else {
                                 return None;
                             };
-                            scheduled_wait(variant)
+                            scheduled_wait(variant, boarding_stop, alighting_stop, *stops)
                         }),
                 ),
             }
