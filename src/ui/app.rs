@@ -11070,7 +11070,15 @@ fn JourneyDetailScreen(
                                     *stops,
                                     3,
                                 );
+                                // Seed the dedupe set with the leg's own route:
+                                // multi-variant services (e.g. 973 has four
+                                // pack variants) otherwise list the ridden
+                                // route itself as a "同段可搭" alternative.
                                 let mut seen = HashSet::new();
+                                seen.insert((
+                                    *operator,
+                                    api::journey::route_label(*operator, route).to_owned(),
+                                ));
                                 let mut siblings = api::journey::sibling_routes(
                                         boarding_stop,
                                         alighting_stop,
