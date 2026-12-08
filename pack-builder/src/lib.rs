@@ -1136,6 +1136,10 @@ mod tests {
                 dups.push((stop.operator, stop.id.clone()));
             }
         }
-        panic!("dups: {:?}", dups.iter().take(5).collect::<Vec<_>>());
+        assert!(
+            dups.is_empty(),
+            "duplicate stops in pack: {:?}",
+            dups.iter().take(5).collect::<Vec<_>>()
+        );
     }
 }
