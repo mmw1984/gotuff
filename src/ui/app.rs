@@ -11444,9 +11444,27 @@ fn WalkNavigationScreen(
     let plan = active_plan();
     let path_len = api::journey::walk_path_length(&plan.path).max(1.0);
     let walked = travelled().min(path_len);
-    let remaining_metres = (path_len - walked).max(0.0);
-    let remaining_minutes = (plan.total_minutes * (1.0 - walked / path_len)).max(0.0);
-    let percent = (walked / path_len * 100.0).clamp(0.0, 100.0);
+    // Arrival is a straight-line check while the remaining distance follows
+    // the street path — near the destination the walker can arrive with
+    // route metres still on the clock (a circuitous footbridge approach).
+    // Once arrived, the ETA card must not keep quoting those stale metres
+    // against the arrival banner.
+    let is_arrived = arrived();
+    let remaining_metres = if is_arrived {
+        0.0
+    } else {
+        (path_len - walked).max(0.0)
+    };
+    let remaining_minutes = if is_arrived {
+        0.0
+    } else {
+        (plan.total_minutes * (1.0 - walked / path_len)).max(0.0)
+    };
+    let percent = if is_arrived {
+        100.0
+    } else {
+        (walked / path_len * 100.0).clamp(0.0, 100.0)
+    };
     let progress = percent / 100.0;
     let eta = (hkt_now() + chrono::Duration::seconds((remaining_minutes * 60.0).round() as i64))
         .format("%H:%M")
