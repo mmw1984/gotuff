@@ -89,8 +89,22 @@ struct Stops {
     by_operator: HashMap<Operator, StopServices>,
 }
 
-static ROUTES: LazyLock<Vec<Route>> =
-    LazyLock::new(|| unpack(include_bytes!("../../data/route-index.json.gz")));
+static ROUTES: LazyLock<Vec<Route>> = LazyLock::new(|| {
+    let mut routes: Vec<Route> = unpack(include_bytes!("../../data/route-index.json.gz"));
+    // The bundled catalogue snapshot carries the same fare-advice noise the
+    // live feed sometimes serves — strip it at load time too.
+    for route in &mut routes {
+        for field in [
+            &mut route.destination_en,
+            &mut route.origin_en,
+            &mut route.destination,
+            &mut route.origin,
+        ] {
+            gmb::strip_fare_noise(field);
+        }
+    }
+    routes
+});
 type GmbVariants = HashMap<&'static str, HashMap<&'static str, Vec<gmb::RouteVariant>>>;
 static GMB_VARIANTS: LazyLock<GmbVariants> = LazyLock::new(|| {
     let mut variants = BTreeMap::<_, BTreeMap<_, _>>::new();
