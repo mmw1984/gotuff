@@ -5055,7 +5055,7 @@ fn SearchScreen(
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
-                                                    "{route.origin} ⇔ {route.destination}"
+                                                    "{i18n::display_name(lang, &route.origin, &route.origin_en)} ⇔ {i18n::display_name(lang, &route.destination, &route.destination_en)}"
                                                 }
                                             }
                                         }
