@@ -5991,10 +5991,10 @@ fn FerryDetail(
         async move {
             if let Ok(piers) = api::ferry::piers().await {
                 if let Some(pier) = piers.iter().find(|pier| pier.stop_id == pier_lookup) {
-                    let name = if pier.stop_name_zh.is_empty() {
-                        pier.stop_name.clone()
-                    } else {
+                    let name = if lang == Lang::ZhHk && !pier.stop_name_zh.is_empty() {
                         pier.stop_name_zh.clone()
+                    } else {
+                        pier.stop_name.clone()
                     };
                     pier_name.set(name);
                 }
@@ -6039,7 +6039,8 @@ fn FerryDetail(
             if lang == Lang::ZhHk && !dep.route_name_zh.is_empty() {
                 dep.route_name_zh.clone()
             } else {
-                dep.route_name.clone()
+                // Rows title-case the all-caps feed spelling — match them.
+                crate::i18n::display_en(&dep.route_name).into_owned()
             }
         }
         None => destination.clone(),
