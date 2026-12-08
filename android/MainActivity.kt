@@ -88,6 +88,13 @@ class MainActivity : WryActivity() {
     override fun onWebViewCreate(webView: WebView) {
         // --- android17 hooks begin ---
         super.onWebViewCreate(webView)
+        // App-shell page, not a document: the WebView's own pinch zoom must
+        // stay off or a two-finger touch anywhere outside the map scales the
+        // whole UI like a webpage. MapLibre implements its own pinch with
+        // touch events, so map zoom is unaffected.
+        webView.settings.setSupportZoom(false)
+        webView.settings.builtInZoomControls = false
+        webView.settings.displayZoomControls = false
         try {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         } catch (_: Throwable) { }
