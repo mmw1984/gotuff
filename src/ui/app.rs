@@ -11076,6 +11076,15 @@ fn JourneyDetailScreen(
                                 // (specials) while the regular service still
                                 // runs — or vice versa.
                                 let own_label = api::journey::route_label(*operator, route).to_owned();
+                                let close_boarding_ids: HashSet<String> = api::journey::nearest_stops(
+                                    boarding_stop.coordinates,
+                                    50.0,
+                                    8,
+                                )
+                                .into_iter()
+                                .filter(|(stop, _)| stop.operator == *operator)
+                                .map(|(stop, _)| stop.id.clone())
+                                .collect();
                                 let mut dep_minutes: Vec<u16> = api::journey::departures_for_leg(
                                     variant,
                                     boarding_stop,
@@ -11090,16 +11099,19 @@ fn JourneyDetailScreen(
                                         continue;
                                     }
                                     // The sibling match radius reaches 250 m:
-                                    // without an exact-stop check a variant
-                                    // boarding two poles away would lend its
-                                    // departures to this stop's list, and the
-                                    // rider watches that bus leave from the
-                                    // wrong stop.
-                                    if !pattern
-                                        .stop_ids
-                                        .iter()
-                                        .any(|id| id == &boarding_stop.id)
-                                    {
+                                    // a variant boarding two poles away would
+                                    // lend its departures to this stop's list,
+                                    // and the rider watches that bus leave
+                                    // from the wrong stop. But exact-id
+                                    // matching is too strict as well: feeds
+                                    // file the same physical stop under
+                                    // duplicate records (277X at Wah Ming),
+                                    // so anything within ~50 m counts as this
+                                    // stop — its departure times are the same.
+                                    if !pattern.stop_ids.iter().any(|id| {
+                                        id == &boarding_stop.id
+                                            || close_boarding_ids.contains(id.as_str())
+                                    }) {
                                         continue;
                                     }
                                     dep_minutes.extend(api::journey::departures_for_leg(
