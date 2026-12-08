@@ -3966,4 +3966,18 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn transitous_tst_tsw_subway_itineraries_convert() {
+        let raw: super::super::transitous::PlanResponse =
+            serde_json::from_str(include_str!("fixtures/transitous_tst_tsw.json")).unwrap();
+        let requested_at = chrono::Utc::now();
+        for (index, itin) in raw.itineraries.iter().enumerate() {
+            let modes: Vec<&str> = itin.legs.iter().map(|l| l.mode.as_str()).collect();
+            let converted = convert_transitous_itinerary(itin.clone(), requested_at);
+            eprintln!("itin{index} modes={modes:?} converted={}", converted.is_some());
+        }
+    }
+
 }
+
+

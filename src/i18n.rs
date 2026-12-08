@@ -54,7 +54,7 @@ translations! {
     NoArrivalData => "暫時未有到站資料", "No arrival data available";
     NoScheduleData => "暫時未有班次資料", "No schedules available";
     Arriving => "開出", "Leaving now";
-    ArrivingNow => "到站", "Now";
+    ArrivingNow => "Now", "Now";
     FullRoute => "睇完整路線", "Full route";
     CollapseRoute => "收起路線", "Collapse route";
 
