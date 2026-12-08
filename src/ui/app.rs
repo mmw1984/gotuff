@@ -9669,6 +9669,99 @@ fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
     )
 }
 
+/// Upcoming departure minutes for a bus bookmark, merged across both
+/// operators on joint routes. A bookmark pins one company, but either
+/// operator's feed only covers its own departures — the partner often
+/// operates every upcoming sailing on a cross-harbour route, and a
+/// single-operator lookup then sat on "no data" while buses were in fact
+/// on their way. The counterpart's stop id comes from the joint alias
+/// table (the operators number the same physical stop differently).
+async fn bus_favourite_minutes(
+    route: &str,
+    company: &str,
+    direction: &str,
+    service_type: &str,
+    stop_id: &str,
+) -> Vec<i64> {
+    use crate::api::catalog::{self, Operator};
+    let mut minutes: Vec<i64> = Vec::new();
+    let joint = catalog::routes()
+        .iter()
+        .any(|row| row.id == route && !row.joint_direction.is_empty());
+    if company == "KMB" {
+        if let Ok(etas) = kmb::stop_eta(stop_id, route, service_type).await {
+            minutes.extend(
+                api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                    .into_iter()
+                    .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+            );
+        }
+        if joint {
+            let ctb_stop = catalog::joint_stop_alias()
+                .iter()
+                .find(|(_, kmb_id)| kmb_id.as_str() == stop_id)
+                .map(|(ctb_id, _)| ctb_id.clone());
+            let ctb_direction = catalog::routes()
+                .iter()
+                .find(|row| {
+                    row.operator == Operator::Kmb
+                        && row.id == route
+                        && row.direction == direction
+                        && row.service_type() == service_type
+                })
+                .map(|row| row.joint_direction.clone())
+                .filter(|direction| !direction.is_empty());
+            if let (Some(ctb_stop), Some(ctb_direction)) = (ctb_stop, ctb_direction) {
+                if let Ok(ctb_etas) = ctb::etas(&ctb_stop, route).await {
+                    minutes.extend(
+                        api::filter_direction(ctb_etas, &ctb_direction, |eta| {
+                            eta.dir.as_deref()
+                        })
+                        .into_iter()
+                        .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+                    );
+                }
+            }
+        }
+    } else {
+        if let Ok(etas) = ctb::etas(stop_id, route).await {
+            minutes.extend(
+                api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                    .into_iter()
+                    .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+            );
+        }
+        if joint {
+            let kmb_stop = catalog::joint_stop_alias().get(stop_id).cloned();
+            let kmb_direction = catalog::routes()
+                .iter()
+                .find(|row| {
+                    row.operator == Operator::Ctb
+                        && row.id == route
+                        && row.direction == direction
+                        && row.service_type() == service_type
+                })
+                .map(|row| row.joint_direction.clone())
+                .filter(|direction| !direction.is_empty());
+            if let (Some(kmb_stop), Some(kmb_direction)) = (kmb_stop, kmb_direction) {
+                if let Ok(kmb_etas) = kmb::stop_eta(&kmb_stop, route, service_type).await {
+                    minutes.extend(
+                        api::filter_direction(kmb_etas, &kmb_direction, |eta| {
+                            eta.dir.as_deref()
+                        })
+                        .into_iter()
+                        .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+                    );
+                }
+            }
+        }
+    }
+    minutes.sort_unstable();
+    minutes.dedup();
+    minutes.truncate(2);
+    minutes
+}
+
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
 /// keeps the slot honest when the feed has nothing.
 async fn favourite_etas(item: &Favourite, lang: Lang) -> Vec<String> {
@@ -9681,43 +9774,19 @@ async fn favourite_etas(item: &Favourite, lang: Lang) -> Vec<String> {
             service_type,
             stop_id,
             ..
-        } if company == "KMB" => kmb::stop_eta(stop_id, route, service_type)
-            .await
-            .ok()
-            .map(|etas| {
-                let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
-                    .into_iter()
-                    .take(2)
-                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
-                    .collect::<Vec<_>>();
-                if labels.is_empty() {
-                    fallback()
-                } else {
-                    labels
-                }
-            })
-            .unwrap_or_else(fallback),
-        Favourite::Bus {
-            route,
-            direction,
-            stop_id,
-            ..
-        } => ctb::etas(stop_id, route)
-            .await
-            .ok()
-            .map(|etas| {
-                let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
-                    .into_iter()
-                    .take(2)
-                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
-                    .collect::<Vec<_>>();
-                if labels.is_empty() {
-                    fallback()
-                } else {
-                    labels
-                }
-            })
-            .unwrap_or_else(fallback),
+        } => {
+            let minutes =
+                bus_favourite_minutes(route, company, direction, service_type, stop_id).await;
+            let labels = minutes
+                .into_iter()
+                .map(|minutes| i18n::format_minutes(lang, Some(minutes)))
+                .collect::<Vec<_>>();
+            if labels.is_empty() {
+                fallback()
+            } else {
+                labels
+            }
+        }
         Favourite::Minibus {
             route_id,
             route_seq,
