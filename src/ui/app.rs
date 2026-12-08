@@ -1194,6 +1194,10 @@ pub fn App() -> Element {
     let mut amenity_walk_error = use_signal(|| false);
     let nearby_rows = use_signal(Vec::<api::nearby::NearbyDeparture>::new);
     let mut nearby_refresh_task = use_signal(|| None::<Task>);
+    // False until the first live fetch commits — the empty-sheet message is
+    // gated on this so cold start never flashes "no departures, tap to retry"
+    // while the first batch is still in flight.
+    let nearby_published = use_signal(|| false);
     let mut nearby_retry = use_signal(|| 0_u64);
     let mut nearby_sheet_expanded = use_signal(|| false);
     // Latest live batches with the location they were fetched at — reused
@@ -1386,6 +1390,7 @@ pub fn App() -> Element {
         let mut nearby_rows = nearby_rows;
         let mut nearby_live = nearby_live;
         let mut nearby_boost = nearby_boost;
+        let mut nearby_published = nearby_published;
         let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
         // Live batches survive a rebuild at the same spot (sheet toggle,
         // retry) so widening coverage never blanks numbers already shown;
@@ -1437,6 +1442,7 @@ pub fn App() -> Element {
                 // sheet should settle once with the complete live picture.
                 nearby_live.set((lat, lon, batches.clone()));
                 nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
+                nearby_published.set(true);
                 if let Ok(recent) = store::STORE.recent_routes().await {
                     nearby_boost.set(recent.into_iter().collect());
                 }
@@ -2853,7 +2859,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                     span {}
                                 }
                                 div { class: "nearby-list",
-                                    if departures.is_empty() {
+                                    if departures.is_empty() && nearby_published() {
                                         div { class: "nearby-message",
                                             span { "{text(language(), Text::NoNearbyDepartures)}" }
                                             button {
