@@ -93,7 +93,7 @@ pub struct Built {
     pub segments: Vec<Vec<u16>>,
     pub headways: Vec<Headway>,
     pub calendar: Calendar,
-    pattern_sources: Vec<(String, String)>,
+    pattern_sources: Vec<(String, String, Vec<String>)>,
 }
 
 fn operator(agency: &str) -> Result<Operator> {
@@ -149,7 +149,7 @@ type CatalogStopRow = (String, String, String, f64, f64);
 /// [(seq, stop_index)…]]` — the operator namespace a stop belongs to.
 type CatalogSequenceRow = (String, String, String, String, Vec<(u32, usize)>);
 
-type CatalogStopEntry = (String, f64, f64, String);
+type CatalogStopEntry = (String, f64, f64, String, bool);
 
 struct CatalogStops {
     /// operator prefix -> (native id, lat, lon, lowercase english name)
@@ -170,13 +170,33 @@ fn load_catalog() -> CatalogStops {
         .expect("bundled route-stops archive");
     let (stops, sequences): (Vec<CatalogStopRow>, Vec<CatalogSequenceRow>) =
         serde_json::from_slice(&json).expect("route-stops json");
-    let mut by_operator: std::collections::HashMap<String, Vec<(String, f64, f64, String)>> =
+    let mut by_operator: std::collections::HashMap<String, Vec<CatalogStopEntry>> =
         std::collections::HashMap::new();
     let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
     let mut by_route: std::collections::HashMap<(String, String), Vec<CatalogStopEntry>> =
         std::collections::HashMap::new();
     let mut seen_route: std::collections::HashSet<(String, String, usize)> =
         std::collections::HashSet::new();
+    // Terminus bays sit metres apart with identical names; only the fact
+    // that one of them starts or ends a catalog sequence tells the
+    // boarding bay from the alighting one.
+    let mut endpoints: std::collections::HashSet<(String, String, usize)> =
+        std::collections::HashSet::new();
+    for (operator, route, _, _, stop_refs) in &sequences {
+        if let Some(prefix) = match operator.as_str() {
+            "KMB" => Some("KMB"),
+            "CTB" => Some("CTB"),
+            "GMB" => Some("GMB"),
+            _ => None,
+        } {
+            if let Some((_, first)) = stop_refs.first() {
+                endpoints.insert((prefix.to_owned(), route.clone(), *first));
+            }
+            if let Some((_, last)) = stop_refs.last() {
+                endpoints.insert((prefix.to_owned(), route.clone(), *last));
+            }
+        }
+    }
     for (operator, route, _, _, stop_refs) in &sequences {
         let prefix = match operator.as_str() {
             "KMB" => "KMB",
@@ -187,11 +207,14 @@ fn load_catalog() -> CatalogStops {
         let key = (prefix.to_owned(), route.clone());
         for (_, index) in stop_refs {
             if let Some(row) = stops.get(*index) {
+                let is_endpoint =
+                    endpoints.contains(&(prefix.to_owned(), route.clone(), *index));
                 let entry: CatalogStopEntry = (
                     row.0.clone(),
                     row.3,
                     row.4,
                     row.2.to_lowercase(),
+                    is_endpoint,
                 );
                 if seen.insert((prefix.to_owned(), *index)) {
                     by_operator
@@ -224,6 +247,7 @@ fn native_stop_id(
     lat: f64,
     lon: f64,
     name_en: &str,
+    prefer_endpoint: bool,
 ) -> Option<String> {
     let prefix = match operator {
         Operator::Kmb => "KMB",
@@ -239,8 +263,8 @@ fn native_stop_id(
         _ => catalog.by_operator.get(prefix)?,
     };
     let wanted = name_en.to_lowercase();
-    let mut best: Option<(&String, f64, bool)> = None;
-    for (id, clat, clon, cname) in candidates {
+    let mut best: Option<(&String, f64, bool, bool)> = None;
+    for (id, clat, clon, cname, is_endpoint) in candidates {
         let distance = haversine_metres(lat, lon, *clat, *clon);
         if distance > 80.0 {
             continue;
@@ -251,18 +275,49 @@ fn native_stop_id(
         let head = wanted.split(',').next().unwrap_or("").trim();
         let chead = cname.split(',').next().unwrap_or("").trim();
         let name_hit = !head.is_empty() && !chead.is_empty() && (chead == head || chead.contains(head) || head.contains(chead));
+        // Boarding at a terminus must land on the bay that actually starts
+        // the route — the alighting bay beside it is otherwise just as
+        // close and carries the same name.
+        let endpoint_hit = !prefer_endpoint || *is_endpoint;
+        let rank = (endpoint_hit, name_hit);
         let better = match best {
             None => true,
-            Some((_, best_d, best_hit)) => {
-                (name_hit && !best_hit)
-                    || (name_hit == best_hit && distance < best_d)
+            Some((_, best_d, best_hit, best_endpoint)) => {
+                let best_rank = (best_endpoint, best_hit);
+                rank > best_rank || (rank == best_rank && distance < best_d)
             }
         };
         if better {
-            best = Some((id, distance, name_hit));
+            best = Some((id, distance, name_hit, endpoint_hit));
         }
     }
-    best.map(|(id, _, _)| id.clone())
+    best.map(|(id, _, _, _)| id.clone())
+}
+
+
+/// Tram stop catalog: (code, lowercase english name, lat, lon) per direction.
+/// The live tram API only accepts these letter codes, and the feed's
+/// renumbered integer ids must be rewritten onto them for
+/// `upcoming_departures` to resolve a leg's boarding stop.
+fn load_tram_stops() -> (Vec<(String, f64, f64)>, Vec<(String, f64, f64)>) {
+    let json: serde_json::Value =
+        serde_json::from_str(include_str!("../../data/tram_stops.json")).expect("tram stops json");
+    let parse = |key: &str| -> Vec<(String, f64, f64)> {
+        json[key]
+            .as_array()
+            .unwrap_or(&vec![])
+            .iter()
+            .filter_map(|row| {
+                let arr = row.as_array()?;
+                Some((
+                    arr[0].as_str()?.to_owned(),
+                    arr[3].as_f64()?,
+                    arr[4].as_f64()?,
+                ))
+            })
+            .collect()
+    };
+    (parse("eastbound"), parse("westbound"))
 }
 
 /// The feed mashes every operator's variant of a joint stop into one
@@ -430,6 +485,7 @@ pub fn build_gtfs(
     let mut trip_patterns = HashMap::new();
     let mut used_stops = HashSet::new();
     let catalog_stops = load_catalog();
+    let (tram_east, tram_west) = load_tram_stops();
     let mut native_cache: std::collections::HashMap<(Operator, String, String), Option<String>> =
         std::collections::HashMap::new();
     let mut native_hits = 0usize;
@@ -448,11 +504,52 @@ pub fn build_gtfs(
             .nth(1)
             .ok_or("TD trip has no direction component")?
             .to_owned();
-        let route_short = route.route_short_name.clone();
+        // GMB catalog sequences key by the etagmb numeric route id, which
+        // the feed carries verbatim as its own route_id — the display
+        // number ("69") would never match and collapses the scope to every
+        // minibus stop in the catalogue.
+        let route_short = if operator == Operator::Gmb {
+            trip.route_id.clone()
+        } else {
+            route.route_short_name.clone()
+        };
+        // Tram direction comes from the trip id's direction component:
+        // "2" runs eastbound, "1" westbound (net longitude is unreliable —
+        // Happy Valley short workings drift either way). Stops then match
+        // within that direction's catalog only — the opposite direction's
+        // pole across the street is otherwise just as close.
+        let tram_direction_east = if operator == Operator::Tram {
+            match direction.as_str() {
+                "2" => Some(true),
+                "1" => Some(false),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let first_seq = visits.first().map(|row| row.stop_sequence).unwrap_or(0);
+        let last_seq = visits.last().map(|row| row.stop_sequence).unwrap_or(0);
         let ids: Vec<String> = visits
             .iter()
             .map(|row| {
                 let gtfs_id = row.stop_id.clone();
+                if operator == Operator::Tram {
+                    if let (Some(east), Some(stop)) = (tram_direction_east, stops.get(&row.stop_id)) {
+                        let candidates = if east { &tram_east } else { &tram_west };
+                        let mut best: Option<(&String, f64)> = None;
+                        for (code, clat, clon) in candidates {
+                            let distance =
+                                haversine_metres(stop.stop_lat, stop.stop_lon, *clat, *clon);
+                            if distance < 80.0 && best.map_or(true, |(_, bd)| distance < bd) {
+                                best = Some((code, distance));
+                            }
+                        }
+                        if let Some((code, _)) = best {
+                            return code.clone();
+                        }
+                    }
+                    return gtfs_id;
+                }
                 let cache_key = (operator, route_short.clone(), gtfs_id.clone());
                 if let Some(cached) = native_cache.get(&cache_key) {
                     if cached.is_some() {
@@ -462,6 +559,7 @@ pub fn build_gtfs(
                     }
                     return cached.clone().unwrap_or(gtfs_id);
                 }
+                let position_endpoints = row.stop_sequence == first_seq || row.stop_sequence == last_seq;
                 let rewritten = stops
                     .get(&row.stop_id)
                     .and_then(|stop| {
@@ -472,6 +570,7 @@ pub fn build_gtfs(
                             stop.stop_lat,
                             stop.stop_lon,
                             &stop.stop_name,
+                            position_endpoints,
                         )
                     })
                     .map(|native| {
@@ -524,11 +623,14 @@ pub fn build_gtfs(
                             .checked_sub(time_seconds(&first.departure_time)?)
                             .unwrap_or(0);
                         if total > 0 {
-                            let leg_distances: Vec<f64> = ids
+                            // Distances must come from the raw GTFS rows —
+                            // `ids` are already rewritten onto the catalog
+                            // namespace and never resolve in `stops`.
+                            let leg_distances: Vec<f64> = visits
                                 .windows(2)
                                 .map(|pair| {
-                                    let a = stops.get(&pair[0]);
-                                    let b = stops.get(&pair[1]);
+                                    let a = stops.get(&pair[0].stop_id);
+                                    let b = stops.get(&pair[1].stop_id);
                                     match (a, b) {
                                         (Some(a), Some(b)) => {
                                             haversine_metres(a.stop_lat, a.stop_lon, b.stop_lat, b.stop_lon)
@@ -579,7 +681,11 @@ pub fn build_gtfs(
                 }
             }
             segments.push(seconds);
-            pattern_sources.push((trip.route_id.clone(), direction.clone()));
+            pattern_sources.push((
+                trip.route_id.clone(),
+                direction.clone(),
+                visits.iter().map(|row| row.stop_id.clone()).collect(),
+            ));
             network.routes.push(RoutePattern {
                 operator,
                 // Ferries, trams and the Peak Tram publish no short name —
@@ -746,23 +852,30 @@ pub fn gtfs_fares(en: impl Read + Seek, built: &Built, start: NaiveDate) -> Resu
     }
     let mut section_fares = Vec::new();
     for (pattern, source) in built.network.routes.iter().zip(&built.pattern_sources) {
-        let Some(matrix) = fares.get(source) else {
+        let Some(matrix) = fares.get(&(source.0.clone(), source.1.clone())) else {
             continue;
         };
+        // `origin`/`destination` in the fare matrix are raw GTFS ids while
+        // pattern stops are rewritten onto the catalog namespace — verify
+        // against the original ids captured when the pattern was built.
+        let original_ids = &source.2;
         let mut sections = Vec::new();
         let mut overrides = Vec::new();
-        for (on, from) in pattern.stop_ids.iter().enumerate() {
+        for (on, _) in pattern.stop_ids.iter().enumerate() {
             let values: Vec<_> = pattern
                 .stop_ids
                 .iter()
                 .enumerate()
                 .skip(on + 1)
-                .map(|(off, to)| {
+                .map(|(off, _)| {
                     (
                         off,
                         matrix
                             .get(&(on, off))
-                            .filter(|(origin, destination, _)| origin == from && destination == to)
+                            .filter(|(origin, destination, _)| {
+                                original_ids.get(on) == Some(origin)
+                                    && original_ids.get(off) == Some(destination)
+                            })
                             .map(|(_, _, price)| *price),
                     )
                 })
@@ -1008,4 +1121,21 @@ pub fn add_rail(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_duplicate_tram_stops() {
+        let bytes = std::fs::read("../data/transit.pack").expect("pack");
+        let pack = hk_planner::pack::TransitPack::from_bytes(&bytes).expect("parse");
+        let mut seen = std::collections::HashSet::new();
+        let mut dups = Vec::new();
+        for stop in &pack.network().stops {
+            if !seen.insert((stop.operator, stop.id.clone())) {
+                dups.push((stop.operator, stop.id.clone()));
+            }
+        }
+        panic!("dups: {:?}", dups.iter().take(5).collect::<Vec<_>>());
+    }
 }

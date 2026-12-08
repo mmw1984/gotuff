@@ -346,10 +346,22 @@ fn add_tram(network: &mut Network) {
     let data: serde_json::Value =
         serde_json::from_str(include_str!("../../data/tram_stops.json")).unwrap();
     let mut stops = HashMap::new();
+    // The pack now carries GTFS tram stops rewritten onto these same letter
+    // codes — re-adding them would collide in the graph build.
+    let existing: std::collections::HashSet<&str> = network
+        .stops
+        .iter()
+        .filter(|stop| stop.operator == Operator::Tram)
+        .map(|stop| stop.id.as_str())
+        .collect();
     for (variant, key) in [("EB", "eastbound"), ("WB", "westbound")] {
         let mut stop_ids = Vec::new();
         for row in data[key].as_array().unwrap() {
             let code = row[0].as_str().unwrap().to_owned();
+            if existing.contains(code.as_str()) {
+                stop_ids.push(code);
+                continue;
+            }
             stops.entry(code.clone()).or_insert_with(|| Stop {
                 operator: Operator::Tram,
                 id: code.clone(),
