@@ -159,6 +159,10 @@ struct CatalogStops {
     /// identical names and near-identical coordinates — only the route's
     /// own stop list can tell the correct bay apart.
     by_route: std::collections::HashMap<(String, String), Vec<CatalogStopEntry>>,
+    /// (operator prefix, route, direction) -> stops of that direction only.
+    /// GMB numbers its directions the same way in both datasets, so the
+    /// return trip must not pool the outbound direction's stops.
+    by_route_direction: std::collections::HashMap<(String, String, String), Vec<CatalogStopEntry>>,
 }
 
 fn load_catalog() -> CatalogStops {
@@ -197,7 +201,13 @@ fn load_catalog() -> CatalogStops {
             }
         }
     }
-    for (operator, route, _, _, stop_refs) in &sequences {
+    let mut by_route_direction: std::collections::HashMap<
+        (String, String, String),
+        Vec<CatalogStopEntry>,
+    > = std::collections::HashMap::new();
+    let mut seen_direction: std::collections::HashSet<(String, String, String, usize)> =
+        std::collections::HashSet::new();
+    for (operator, route, direction, _, stop_refs) in &sequences {
         let prefix = match operator.as_str() {
             "KMB" => "KMB",
             "CTB" => "CTB",
@@ -205,6 +215,7 @@ fn load_catalog() -> CatalogStops {
             _ => continue,
         };
         let key = (prefix.to_owned(), route.clone());
+        let dkey = (prefix.to_owned(), route.clone(), direction.clone());
         for (_, index) in stop_refs {
             if let Some(row) = stops.get(*index) {
                 let is_endpoint =
@@ -223,7 +234,13 @@ fn load_catalog() -> CatalogStops {
                         .push(entry.clone());
                 }
                 if seen_route.insert((prefix.to_owned(), route.clone(), *index)) {
-                    by_route.entry(key.clone()).or_default().push(entry);
+                    by_route.entry(key.clone()).or_default().push(entry.clone());
+                }
+                if seen_direction.insert((prefix.to_owned(), route.clone(), direction.clone(), *index)) {
+                    by_route_direction
+                        .entry(dkey.clone())
+                        .or_default()
+                        .push(entry);
                 }
             }
         }
@@ -231,6 +248,7 @@ fn load_catalog() -> CatalogStops {
     CatalogStops {
         by_operator,
         by_route,
+        by_route_direction,
     }
 }
 
@@ -244,6 +262,7 @@ fn native_stop_id(
     catalog: &CatalogStops,
     operator: Operator,
     route: &str,
+    direction: &str,
     lat: f64,
     lon: f64,
     name_en: &str,
@@ -262,6 +281,18 @@ fn native_stop_id(
         Some(list) if !list.is_empty() => list,
         _ => catalog.by_operator.get(prefix)?,
     };
+    // GMB shares the direction numbering across both datasets (verified on
+    // route 2000410 endpoints) — the return trip must not pool outbound
+    // stops, or a roadside pole resolves to the opposite direction's id.
+    let directional: Option<&Vec<CatalogStopEntry>> = if operator == Operator::Gmb {
+        catalog
+            .by_route_direction
+            .get(&(prefix.to_owned(), route.to_owned(), direction.to_owned()))
+            .filter(|list| !list.is_empty())
+    } else {
+        None
+    };
+    let candidates = directional.unwrap_or(candidates);
     let wanted = name_en.to_lowercase();
     let mut best: Option<(&String, f64, bool, bool)> = None;
     for (id, clat, clon, cname, is_endpoint) in candidates {
@@ -486,7 +517,7 @@ pub fn build_gtfs(
     let mut used_stops = HashSet::new();
     let catalog_stops = load_catalog();
     let (tram_east, tram_west) = load_tram_stops();
-    let mut native_cache: std::collections::HashMap<(Operator, String, String), Option<String>> =
+    let mut native_cache: std::collections::HashMap<(Operator, String, String, String, bool), Option<String>> =
         std::collections::HashMap::new();
     let mut native_hits = 0usize;
     let mut native_misses = 0usize;
@@ -513,16 +544,27 @@ pub fn build_gtfs(
         } else {
             route.route_short_name.clone()
         };
-        // Tram direction comes from the trip id's direction component:
-        // "2" runs eastbound, "1" westbound (net longitude is unreliable —
-        // Happy Valley short workings drift either way). Stops then match
-        // within that direction's catalog only — the opposite direction's
-        // pole across the street is otherwise just as close.
-        let tram_direction_east = if operator == Operator::Tram {
-            match direction.as_str() {
-                "2" => Some(true),
-                "1" => Some(false),
-                _ => None,
+        // Tram direction: a long haul's net longitude is authoritative
+        // (the Happy Valley services number some eastbound trips "1"), while
+        // short loop workings with no real displacement fall back to the
+        // trip id's direction component ("2" eastbound, "1" westbound).
+        let tram_direction_east = if operator == Operator::Tram && visits.len() > 1 {
+            let first = visits.first().and_then(|row| stops.get(&row.stop_id));
+            let last = visits.last().and_then(|row| stops.get(&row.stop_id));
+            let displacement = match (first, last) {
+                (Some(first), Some(last)) => last.stop_lon - first.stop_lon,
+                _ => 0.0,
+            };
+            if displacement > 0.015 {
+                Some(true)
+            } else if displacement < -0.015 {
+                Some(false)
+            } else {
+                match direction.as_str() {
+                    "2" => Some(true),
+                    "1" => Some(false),
+                    _ => None,
+                }
             }
         } else {
             None
@@ -550,7 +592,14 @@ pub fn build_gtfs(
                     }
                     return gtfs_id;
                 }
-                let cache_key = (operator, route_short.clone(), gtfs_id.clone());
+                let position_endpoints = row.stop_sequence == first_seq || row.stop_sequence == last_seq;
+                let cache_key = (
+                    operator,
+                    route_short.clone(),
+                    direction.clone(),
+                    gtfs_id.clone(),
+                    position_endpoints,
+                );
                 if let Some(cached) = native_cache.get(&cache_key) {
                     if cached.is_some() {
                         native_hits += 1;
@@ -559,7 +608,6 @@ pub fn build_gtfs(
                     }
                     return cached.clone().unwrap_or(gtfs_id);
                 }
-                let position_endpoints = row.stop_sequence == first_seq || row.stop_sequence == last_seq;
                 let rewritten = stops
                     .get(&row.stop_id)
                     .and_then(|stop| {
@@ -567,6 +615,7 @@ pub fn build_gtfs(
                             &catalog_stops,
                             operator,
                             &route_short,
+                            &direction,
                             stop.stop_lat,
                             stop.stop_lon,
                             &stop.stop_name,

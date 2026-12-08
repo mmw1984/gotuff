@@ -9,7 +9,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{Coordinates, JourneyDataSource, Network, Operator, RoutePattern, Stop};
 
-pub const SCHEMA_VERSION: u16 = 1;
+// v2: stop ids on the catalog namespace (upstream renumbered theirs) and
+// tram stops rewritten onto letter codes — older builds append their own
+// tram catalog on top and would crash the graph build on the duplicates.
+pub const SCHEMA_VERSION: u16 = 2;
 const OPERATORS: &[Operator] = &[
     Operator::Kmb,
     Operator::Citybus,
