@@ -8328,13 +8328,16 @@ async fn fetch_route_etas(
             let direction = route.direction.as_str();
             let etas = kmb::stop_eta(&stop.id, &route.route, &route.service_type).await?;
             if !route.joint {
-                return Ok(
+                let mut displays: Vec<_> =
                     api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                         .into_iter()
-                        .take(3)
                         .map(|eta| eta_display(eta.eta.as_deref(), lang))
-                        .collect(),
-                );
+                        .collect();
+                // The API answers in insertion order, not chronologically —
+                // mixed service types interleave and display out of order.
+                displays.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+                displays.truncate(3);
+                return Ok(displays);
             }
             let mut merged: Vec<EtaDisplay> =
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
@@ -8403,13 +8406,14 @@ async fn fetch_route_etas(
             let etas = ctb::etas(&stop.id, &route.route).await?;
             let direction = if route.direction == "I" { "I" } else { "O" };
             if !route.joint {
-                return Ok(
+                let mut displays: Vec<_> =
                     api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                         .into_iter()
-                        .take(3)
                         .map(|eta| eta_display(eta.eta.as_deref(), lang))
-                        .collect(),
-                );
+                        .collect();
+                displays.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+                displays.truncate(3);
+                return Ok(displays);
             }
             let mut merged: Vec<EtaDisplay> =
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
@@ -8474,11 +8478,13 @@ async fn fetch_route_etas(
         }
         RouteSelection::Gmb { choice, .. } => {
             let etas = gmb::eta(&choice.route_id, &choice.route_seq, &stop.sequence).await?;
-            Ok(etas
+            let mut displays: Vec<_> = etas
                 .into_iter()
-                .take(3)
                 .map(|eta| eta_display(eta.eta.as_deref(), lang))
-                .collect())
+                .collect();
+            displays.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+            displays.truncate(3);
+            Ok(displays)
         }
         RouteSelection::Rail {
             code,
