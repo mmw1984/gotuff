@@ -11967,7 +11967,7 @@ mod tests {
     #[test]
     fn route_minutes_are_formatted_for_the_map_sheet() {
         assert_eq!(format_route_minutes(0, Lang::En), "Now");
-        assert_eq!(format_route_minutes(0, Lang::ZhHk), "到站");
+        assert_eq!(format_route_minutes(0, Lang::ZhHk), "Now");
         assert_eq!(format_route_minutes(7, Lang::En), "7m");
         assert_eq!(format_route_minutes(60, Lang::En), "1h00m");
         assert_eq!(format_route_minutes(70, Lang::En), "1h10m");
@@ -11978,7 +11978,7 @@ mod tests {
         assert_eq!(eta_num_class("Now", true, Some(0)), "wrc-eta-num live");
         assert_eq!(eta_num_class("7m", true, Some(7)), "wrc-eta-num live");
         assert_eq!(eta_num_class("即將開出", true, None), "wrc-eta-num live text");
-        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "到站");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "Now");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(0)), "Now");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(3)), "3 分鐘");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(3)), "3 min");
@@ -12026,13 +12026,13 @@ mod tests {
             route_code: None,
             tram_no: None,
         };
-        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "到站");
+        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "Now");
 
         let departing = crate::api::tram::Departure {
             estimated_dep_time: Some("2026-11-26T22:00:00+08:00".into()),
             ..departure
         };
-        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "到站");
+        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "Now");
     }
 
     #[test]
