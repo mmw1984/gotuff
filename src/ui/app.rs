@@ -895,7 +895,20 @@ fn nearest_stop_id(stops: &[RouteStop], location: Option<(f64, f64)>) -> Option<
 
 /// Estimated minutes from `from` to each later stop, from straight-line
 /// distance plus a fixed dwell per stop (fitted to Wheels' route timeline).
+/// Cruise speed and station dwell per mode for the timeline projection.
+/// The bus figures (4.7 m/s, 60s) model urban bus-stop spacing; applying
+/// them to heavy rail doubled the projected journey — Tiu Keng Leng to
+/// Whampoa read as 73 minutes against a real-world half hour.
 fn stop_offsets(stops: &[RouteStop], from: usize) -> Vec<Option<i64>> {
+    stop_offsets_at_pace(stops, from, BUS_METRES_PER_SECOND, STOP_DWELL_SECONDS)
+}
+
+fn stop_offsets_at_pace(
+    stops: &[RouteStop],
+    from: usize,
+    metres_per_second: f64,
+    dwell_seconds: f64,
+) -> Vec<Option<i64>> {
     let mut seconds = 0.0;
     let mut previous = stops.get(from).and_then(|stop| stop.lat.zip(stop.lon));
     stops
@@ -906,10 +919,10 @@ fn stop_offsets(stops: &[RouteStop], from: usize) -> Vec<Option<i64>> {
                 return None;
             }
             let point = stop.lat.zip(stop.lon);
-            seconds += STOP_DWELL_SECONDS;
+            seconds += dwell_seconds;
             if let (Some((lat, lon)), Some((next_lat, next_lon))) = (previous, point) {
                 seconds += api::nearby::haversine_distance(lat, lon, next_lat, next_lon)
-                    / BUS_METRES_PER_SECOND;
+                    / metres_per_second;
             }
             previous = point.or(previous);
             Some((seconds / 60.0).round() as i64)
@@ -7073,8 +7086,16 @@ fn RouteDetail(
     let selected_index = selected_id
         .as_deref()
         .and_then(|id| stops.iter().position(|stop| stop.id == id));
+    let (pace, dwell) = match &route {
+        // Urban metro averages ~40km/h between stations once acceleration
+        // is priced in, with dwells well under a minute; light rail runs
+        // street-tram speeds with short stops.
+        RouteSelection::Rail { light_rail: true, .. } => (7.0, 30.0),
+        RouteSelection::Rail { .. } => (11.0, 35.0),
+        _ => (BUS_METRES_PER_SECOND, STOP_DWELL_SECONDS),
+    };
     let offsets = selected_index
-        .map(|index| stop_offsets(&stops, index))
+        .map(|index| stop_offsets_at_pace(&stops, index, pace, dwell))
         .unwrap_or_default();
     let render_stop = {
         let selected_id = selected_id.clone();
