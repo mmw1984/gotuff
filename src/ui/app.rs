@@ -9818,8 +9818,17 @@ fn resolve_joint_counterpart_stop(
     };
     let own_en = normalize(&own_stop.name_en);
     let own_tc = normalize(&own_stop.name_tc);
-    let mut best_named: Option<(f64, String)> = None;
-    let mut best_close: Option<(f64, String)> = None;
+    // Operators suffix the same physical stop differently — Citybus
+    // appends the road ("Hong Fu House Cheung Hong Estate, Chung Mei
+    // Road") where KMB stops at the estate name — so a shared name is
+    // equality or a decent-length prefix either way round.
+    let name_match = |a: &str, b: &str| {
+        !a.is_empty()
+            && !b.is_empty()
+            && (a == b
+                || (a.len().min(b.len()) >= 5 && (a.starts_with(b) || b.starts_with(a))))
+    };
+    let mut candidates: Vec<(f64, bool, String)> = Vec::new();
     for row in catalog::routes().iter().filter(|row| {
         row.operator == other && row.id == route && row.direction == counterpart_direction
     }) {
@@ -9839,28 +9848,29 @@ fn resolve_joint_counterpart_stop(
             if distance > 250.0 {
                 continue;
             }
-            // Operators suffix the same physical stop differently — Citybus
-            // appends the road ("Hong Fu House Cheung Hong Estate, Chung Mei
-            // Road") where KMB stops at the estate name — so a shared name is
-            // equality or a decent-length prefix either way round.
-            let name_match = |a: &str, b: &str| {
-                !a.is_empty()
-                    && !b.is_empty()
-                    && (a == b
-                        || (a.len().min(b.len()) >= 5 && (a.starts_with(b) || b.starts_with(a))))
-            };
             let shared_name = name_match(&normalize(&stop.name_en), &own_en)
                 || name_match(&normalize(&stop.name_tc), &own_tc);
-            if shared_name {
-                if best_named.as_ref().is_none_or(|(d, _)| distance < *d) {
-                    best_named = Some((distance, stop.id.clone()));
-                }
-            } else if distance <= 80.0 && best_close.as_ref().is_none_or(|(d, _)| distance < *d) {
-                best_close = Some((distance, stop.id.clone()));
-            }
+            candidates.push((distance, shared_name, stop.id.clone()));
         }
     }
-    best_named.or(best_close).map(|(_, id)| id)
+    // Distance tiers dominate; the name signal only breaks ties inside a
+    // tier. A weak prefix hit further out (Shun Lee Estate vs Lee Ming
+    // House, 170m) must never beat the co-located terminus at 0m.
+    let nearest = |pool: &mut Vec<(f64, bool, String)>| {
+        pool.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        pool.first().map(|(_, _, id)| id.clone())
+    };
+    let mut pole: Vec<(f64, bool, String)> =
+        candidates.iter().filter(|c| c.0 <= 80.0).cloned().collect();
+    if !pole.is_empty() {
+        return nearest(&mut pole);
+    }
+    let mut named: Vec<(f64, bool, String)> =
+        candidates.into_iter().filter(|c| c.1).collect();
+    nearest(&mut named)
 }
 
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
@@ -11785,6 +11795,20 @@ mod tests {
             crate::api::catalog::Operator::Ctb, "O",
         );
         assert_eq!(back.as_deref(), Some("D0BE5E470FE2AD0B"));
+        // The co-located terminus must beat a further-out prefix hit:
+        // Lee Ming House Shun Lee Estate extends the Shun Lee Estate name
+        // but sits 170m away, while the true pair shares the exact
+        // terminus coordinates.
+        let terminus = super::resolve_joint_counterpart_stop(
+            "619", "I", "1", "001664",
+            crate::api::catalog::Operator::Ctb, "I",
+        );
+        assert_eq!(terminus.as_deref(), Some("ECCCAB1120D6B6C6"));
+        let terminus_back = super::resolve_joint_counterpart_stop(
+            "619", "I", "1", "ECCCAB1120D6B6C6",
+            crate::api::catalog::Operator::Kmb, "I",
+        );
+        assert_eq!(terminus_back.as_deref(), Some("001664"));
     }
 
     #[test]
