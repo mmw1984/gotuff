@@ -9790,36 +9790,67 @@ fn resolve_joint_counterpart_stop(
     counterpart_direction: &str,
 ) -> Option<String> {
     use crate::api::catalog::Operator;
-    let (other, counterpart_service) = match own {
-        Operator::Kmb => (Operator::Ctb, "1"),
-        _ => (Operator::Kmb, service_type),
+    let other = match own {
+        Operator::Kmb => Operator::Ctb,
+        _ => Operator::Kmb,
     };
     let mine: Vec<(u32, &catalog::Stop)> =
         catalog::route_stops(own, route, direction, service_type)?.collect();
-    let own_stop = mine.iter().find(|(_, stop)| stop.id == stop_id)?;
-    let theirs: Vec<(u32, &catalog::Stop)> =
-        catalog::route_stops(other, route, counterpart_direction, counterpart_service)?.collect();
-    let by_coords = (own_stop.1.lat.is_finite() && own_stop.1.lon.is_finite())
-        .then(|| {
-            theirs
-                .iter()
-                .filter(|(_, stop)| stop.lat.is_finite() && stop.lon.is_finite())
-                .min_by(|(_, a), (_, b)| {
-                    let da = (a.lat - own_stop.1.lat).hypot(a.lon - own_stop.1.lon);
-                    let db = (b.lat - own_stop.1.lat).hypot(b.lon - own_stop.1.lon);
-                    da.total_cmp(&db)
-                })
-                .filter(|(_, stop)| {
-                    api::shape::haversine_m(
-                        (own_stop.1.lat, own_stop.1.lon),
-                        (stop.lat, stop.lon),
-                    ) <= 250.0
-                })
-        })
-        .flatten();
-    by_coords
-        .or_else(|| theirs.iter().find(|(seq, _)| *seq == own_stop.0))
-        .map(|(_, stop)| stop.id.clone())
+    let own_stop = mine.iter().find(|(_, stop)| stop.id == stop_id)?.1;
+    if !own_stop.lat.is_finite() || !own_stop.lon.is_finite() {
+        return None;
+    }
+    // The operators number their variants independently — a KMB service
+    // type 1 can be the CTB service type 2 — so no single counterpart
+    // service type is ever right, and sequence numbers only align inside
+    // one. Every variant's stops form the candidate pool and coordinates
+    // alone decide: a sequence fallback across variants can pair the
+    // boarding point with a stop some sailings skip entirely.
+    // Nearby but distinct stops crowd the same corridor (Yan Shing Court
+    // vs King Shing Court), so distance alone is not enough evidence: a
+    // shared stop name is the pairing signal, and a bare coordinate match
+    // only counts inside same-pole range.
+    let normalize = |name: &str| {
+        name.chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let own_en = normalize(&own_stop.name_en);
+    let own_tc = normalize(&own_stop.name_tc);
+    let mut best_named: Option<(f64, String)> = None;
+    let mut best_close: Option<(f64, String)> = None;
+    for row in catalog::routes().iter().filter(|row| {
+        row.operator == other && row.id == route && row.direction == counterpart_direction
+    }) {
+        let Some(stops) =
+            catalog::route_stops(other, route, counterpart_direction, &row.service_type())
+        else {
+            continue;
+        };
+        for (_, stop) in stops {
+            if !stop.lat.is_finite() || !stop.lon.is_finite() {
+                continue;
+            }
+            let distance = api::shape::haversine_m(
+                (own_stop.lat, own_stop.lon),
+                (stop.lat, stop.lon),
+            );
+            if distance > 250.0 {
+                continue;
+            }
+            let shared_name = (!own_en.is_empty() && normalize(&stop.name_en) == own_en)
+                || (!own_tc.is_empty() && normalize(&stop.name_tc) == own_tc);
+            if shared_name {
+                if best_named.as_ref().is_none_or(|(d, _)| distance < *d) {
+                    best_named = Some((distance, stop.id.clone()));
+                }
+            } else if distance <= 80.0 && best_close.as_ref().is_none_or(|(d, _)| distance < *d) {
+                best_close = Some((distance, stop.id.clone()));
+            }
+        }
+    }
+    best_named.or(best_close).map(|(_, id)| id)
 }
 
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
