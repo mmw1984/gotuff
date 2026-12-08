@@ -10305,17 +10305,26 @@ fn open_favourite(
 fn journey_leg_label(operator: api::journey::Operator, route: &str, lang: Lang) -> Cow<'_, str> {
     use api::journey::Operator;
     let label = api::journey::route_label(operator, route);
-    if !label.is_empty() {
-        return Cow::Borrowed(label);
+    // Ferries, trams and the Peak Tram have no public route number — the GTFS
+    // feed only carries the English long name ("TSIM SHA TSUI - CENTRAL"). In
+    // a Chinese UI that English string is noise: the leg already names the
+    // piers/stops in Chinese below, so the pill speaks the operator instead.
+    let foreign = matches!(
+        operator,
+        Operator::Ferry | Operator::Tram | Operator::PeakTram
+    ) && lang == Lang::ZhHk
+        && label.chars().all(|ch| ch.is_ascii());
+    if label.is_empty() || foreign {
+        return Cow::Borrowed(match operator {
+            Operator::Ferry => text(lang, Text::Ferry),
+            Operator::Tram | Operator::PeakTram => text(lang, Text::Tram),
+            Operator::Mtr => text(lang, Text::Mtr),
+            Operator::LightRail => text(lang, Text::LightRail),
+            Operator::Gmb => text(lang, Text::GreenMinibus),
+            _ => label,
+        });
     }
-    Cow::Borrowed(match operator {
-        Operator::Ferry => text(lang, Text::Ferry),
-        Operator::Tram => text(lang, Text::Tram),
-        Operator::Mtr => text(lang, Text::Mtr),
-        Operator::LightRail => text(lang, Text::LightRail),
-        Operator::Gmb => text(lang, Text::GreenMinibus),
-        _ => label,
-    })
+    Cow::Borrowed(label)
 }
 
 fn journey_operator_colour(operator: api::journey::Operator, route: &str) -> &'static str {
