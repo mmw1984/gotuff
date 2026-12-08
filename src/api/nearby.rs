@@ -1610,10 +1610,6 @@ mod tests {
     use super::*;
 
     #[test]
-
-    #[test]
-
-    #[test]
     fn citybus_requests_every_nearby_stop_route_pair() {
         let requests = std::cell::RefCell::new(std::collections::BTreeSet::new());
         let fetch = async |stop: &str, route: &str| {

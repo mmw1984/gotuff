@@ -138,8 +138,8 @@ translations! {
     OnboardingTagline => "香港交通，一目瞭然。", "Hong Kong transit at a glance.";
     OnboardingSelectLanguage => "選擇語言", "Select language";
     OnboardingNext => "繼續", "Next";
-    OnboardingSwipeTitle => "滑動切換", "Swipe between views";
-    OnboardingSwipeBody => "喺主畫面左右滑動，切換附近車站同收藏路線。", "Swipe left or right on the home screen to switch between nearby stops and favourites.";
+    OnboardingSwipeTitle => "滑動切換", "Swipe to switch";
+    OnboardingSwipeBody => "喺班次卡上左右滑動，切換往返方向。", "Swipe left or right on a departure card to switch directions.";
     OnboardingSwipeAlt => "左右滑動手勢示意圖", "Illustration of a horizontal swipe gesture";
     OnboardingGotIt => "知道了", "Got it";
     OnboardingDisclaimerTitle => "免責聲明", "Disclaimer";
