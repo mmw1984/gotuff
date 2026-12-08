@@ -4569,7 +4569,7 @@ fn NearbyRows(
                                     span {
                                         class: "nearby-line-pill",
                                         style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                        span { "{row.route}" }
+                                        span { "{i18n::display_name(lang, &row.route, &row.route_en)}" }
                                     }
                                 }
                             },

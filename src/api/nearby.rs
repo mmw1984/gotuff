@@ -57,6 +57,10 @@ pub enum DepartureKind {
 pub struct NearbyDeparture {
     pub kind: DepartureKind,
     pub route: String,
+    /// English route label for the few modes whose "route" is a name rather
+    /// than a number — ferries publish bilingual long names, and rows in
+    /// English mode should not carry the Chinese one.
+    pub route_en: String,
     pub colour: String,
     pub destination: String,
     pub destination_en: String,
@@ -285,6 +289,7 @@ fn bus_rows(stop: &NearbyStop, distance_m: f64, etas: Vec<StopEta>) -> Vec<Nearb
             },
             route: eta.route,
             colour: "#e8262a".into(),
+            route_en: String::new(),
             destination: eta.dest_tc,
             destination_en: eta.dest_en,
             stop_name: stop.name_tc.clone(),
@@ -382,6 +387,7 @@ fn train_rows(
                 },
                 route: line.code.clone(),
                 colour: line.colour.clone(),
+                route_en: String::new(),
                 destination: names
                     .get(&train.dest)
                     .cloned()
@@ -531,6 +537,7 @@ fn ctb_rows(
                 },
                 route: route.into(),
                 colour: "#e8b500".into(),
+                route_en: String::new(),
                 destination: eta.dest_tc.unwrap_or_default(),
                 destination_en: eta.dest_en.unwrap_or_default(),
                 stop_name: stop.name_tc.clone(),
@@ -573,6 +580,7 @@ fn gmb_rows(
                 },
                 route: service.route.clone(),
                 colour: "#34C759".into(),
+                route_en: String::new(),
                 destination: service.destination.clone(),
                 destination_en: service.destination_en.clone(),
                 stop_name: stop.name_tc.clone(),
@@ -743,6 +751,7 @@ fn lrt_rows(
                     },
                     route: route.route_no,
                     colour: "#d3a809".into(),
+                    route_en: String::new(),
                     destination: route.dest_ch,
                     destination_en: route.dest_en,
                     stop_name: station.chinese.clone(),
@@ -888,6 +897,7 @@ async fn ferries(
                     departure.route_name_zh.clone()
                 },
                 colour: "#0077BE".into(),
+                route_en: departure.route_name.clone(),
                 destination: if departure.destination_zh.is_empty() {
                     departure.destination.clone()
                 } else {
@@ -984,6 +994,7 @@ async fn trams(
             },
             route: "電車".into(),
             colour: TRAM_COLOUR.into(),
+            route_en: String::new(),
             destination: next.destination_tc.clone(),
             destination_en: next.destination_en.clone(),
             stop_name: name,
@@ -1072,6 +1083,7 @@ fn bundled_departures_with_schedule(
                     kind,
                     route: route.number().to_owned(),
                     colour: colour.to_owned(),
+                    route_en: String::new(),
                     destination: route.destination.clone(),
                     destination_en: route.destination_en.clone(),
                     stop_name: stop.name_tc.clone(),
@@ -1109,6 +1121,7 @@ fn bundled_departures_with_schedule(
                     },
                     route: line_code.to_owned(),
                     colour: mtr::line_colour(line_code).to_owned(),
+                    route_en: String::new(),
                     destination: terminus_station
                         .map(|station| station.name_zh.to_owned())
                         .unwrap_or_else(|| mtr::line_name(line_code).to_owned()),
@@ -1138,6 +1151,7 @@ fn bundled_departures_with_schedule(
                 },
                 route: route.to_owned(),
                 colour: "#d3a809".to_owned(),
+                route_en: String::new(),
                 destination: station.name_zh.to_owned(),
                 destination_en: station.name_en.to_owned(),
                 stop_name: station.name_zh.to_owned(),
@@ -1176,6 +1190,7 @@ pub struct NearbyPage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NearbyRow {
     pub route: String,
+    pub route_en: String,
     pub colour: String,
     pub joint_colour: Option<String>,
     pub stop_name: String,
@@ -1319,6 +1334,7 @@ pub fn into_rows(rows: Vec<NearbyDeparture>) -> Vec<NearbyRow> {
             out.push(NearbyRow {
                 route: row.route.clone(),
                 colour: row.colour.clone(),
+                route_en: row.route_en.clone(),
                 joint_colour: None,
                 stop_name: row.stop_name.clone(),
                 stop_name_en: row.stop_name_en.clone(),
