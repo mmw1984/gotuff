@@ -10304,6 +10304,15 @@ fn open_favourite(
 /// the localized operator name rather than rendering a bare dash.
 fn journey_leg_label(operator: api::journey::Operator, route: &str, lang: Lang) -> Cow<'_, str> {
     use api::journey::Operator;
+    // `route_label` names MTR lines in Chinese for Wheels parity; in an
+    // English UI the line's English name is the readable label instead.
+    if operator == Operator::Mtr && lang != Lang::ZhHk {
+        if let Some(line) = crate::api::rail_data::mtr_line(route) {
+            if !line.name_en.is_empty() {
+                return Cow::Borrowed(line.name_en);
+            }
+        }
+    }
     let label = api::journey::route_label(operator, route);
     // Ferries, trams and the Peak Tram have no public route number — the GTFS
     // feed only carries the English long name ("TSIM SHA TSUI - CENTRAL"). In
