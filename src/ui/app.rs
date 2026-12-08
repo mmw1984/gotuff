@@ -9697,10 +9697,6 @@ async fn bus_favourite_minutes(
             );
         }
         if joint {
-            let ctb_stop = catalog::joint_stop_alias()
-                .iter()
-                .find(|(_, kmb_id)| kmb_id.as_str() == stop_id)
-                .map(|(ctb_id, _)| ctb_id.clone());
             let ctb_direction = catalog::routes()
                 .iter()
                 .find(|row| {
@@ -9711,6 +9707,16 @@ async fn bus_favourite_minutes(
                 })
                 .map(|row| row.joint_direction.clone())
                 .filter(|direction| !direction.is_empty());
+            let ctb_stop = ctb_direction.as_deref().and_then(|ctb_direction| {
+                resolve_joint_counterpart_stop(
+                    route,
+                    direction,
+                    service_type,
+                    stop_id,
+                    Operator::Kmb,
+                    ctb_direction,
+                )
+            });
             if let (Some(ctb_stop), Some(ctb_direction)) = (ctb_stop, ctb_direction) {
                 if let Ok(ctb_etas) = ctb::etas(&ctb_stop, route).await {
                     minutes.extend(
@@ -9732,7 +9738,6 @@ async fn bus_favourite_minutes(
             );
         }
         if joint {
-            let kmb_stop = catalog::joint_stop_alias().get(stop_id).cloned();
             let kmb_direction = catalog::routes()
                 .iter()
                 .find(|row| {
@@ -9743,6 +9748,16 @@ async fn bus_favourite_minutes(
                 })
                 .map(|row| row.joint_direction.clone())
                 .filter(|direction| !direction.is_empty());
+            let kmb_stop = kmb_direction.as_deref().and_then(|kmb_direction| {
+                resolve_joint_counterpart_stop(
+                    route,
+                    direction,
+                    service_type,
+                    stop_id,
+                    Operator::Ctb,
+                    kmb_direction,
+                )
+            });
             if let (Some(kmb_stop), Some(kmb_direction)) = (kmb_stop, kmb_direction) {
                 if let Ok(kmb_etas) = kmb::stop_eta(&kmb_stop, route, service_type).await {
                     minutes.extend(
@@ -9757,9 +9772,54 @@ async fn bus_favourite_minutes(
         }
     }
     minutes.sort_unstable();
-    minutes.dedup();
     minutes.truncate(2);
     minutes
+}
+
+/// The stop the partner operator uses for the same boarding point on a joint
+/// route. The alias table cannot answer this: it keeps one entry per Citybus
+/// stop across every route and its sequence pairing breaks when variants
+/// skip stops. Matching inside the same route, direction and service type —
+/// by coordinates first, then by sequence number — mirrors the detail page.
+fn resolve_joint_counterpart_stop(
+    route: &str,
+    direction: &str,
+    service_type: &str,
+    stop_id: &str,
+    own: crate::api::catalog::Operator,
+    counterpart_direction: &str,
+) -> Option<String> {
+    use crate::api::catalog::Operator;
+    let (other, counterpart_service) = match own {
+        Operator::Kmb => (Operator::Ctb, "1"),
+        _ => (Operator::Kmb, service_type),
+    };
+    let mine: Vec<(u32, &catalog::Stop)> =
+        catalog::route_stops(own, route, direction, service_type)?.collect();
+    let own_stop = mine.iter().find(|(_, stop)| stop.id == stop_id)?;
+    let theirs: Vec<(u32, &catalog::Stop)> =
+        catalog::route_stops(other, route, counterpart_direction, counterpart_service)?.collect();
+    let by_coords = (own_stop.1.lat.is_finite() && own_stop.1.lon.is_finite())
+        .then(|| {
+            theirs
+                .iter()
+                .filter(|(_, stop)| stop.lat.is_finite() && stop.lon.is_finite())
+                .min_by(|(_, a), (_, b)| {
+                    let da = (a.lat - own_stop.1.lat).hypot(a.lon - own_stop.1.lon);
+                    let db = (b.lat - own_stop.1.lat).hypot(b.lon - own_stop.1.lon);
+                    da.total_cmp(&db)
+                })
+                .filter(|(_, stop)| {
+                    api::shape::haversine_m(
+                        (own_stop.1.lat, own_stop.1.lon),
+                        (stop.lat, stop.lon),
+                    ) <= 250.0
+                })
+        })
+        .flatten();
+    by_coords
+        .or_else(|| theirs.iter().find(|(seq, _)| *seq == own_stop.0))
+        .map(|(_, stop)| stop.id.clone())
 }
 
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
