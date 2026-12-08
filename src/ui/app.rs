@@ -11089,6 +11089,19 @@ fn JourneyDetailScreen(
                                     {
                                         continue;
                                     }
+                                    // The sibling match radius reaches 250 m:
+                                    // without an exact-stop check a variant
+                                    // boarding two poles away would lend its
+                                    // departures to this stop's list, and the
+                                    // rider watches that bus leave from the
+                                    // wrong stop.
+                                    if !pattern
+                                        .stop_ids
+                                        .iter()
+                                        .any(|id| id == &boarding_stop.id)
+                                    {
+                                        continue;
+                                    }
                                     dep_minutes.extend(api::journey::departures_for_leg(
                                         &pattern.variant,
                                         boarding_stop,
