@@ -5,14 +5,17 @@ const { test } = require('node:test');
 const css = readFileSync(`${__dirname}/main.css`, 'utf8');
 const rule = selector => css.split(`${selector} {`)[1].split('}')[0];
 
-test('nearby rows stack number, destination and stop like Wheels', () => {
-  // Wheels rows are a vertical stack: route number on its own line, then
-  // destination and stop name left-aligned underneath — not a two-column
-  // number + description split.
+test('nearby rows stack number, destination and stop beside a non-overlapping ETA column', () => {
+  // Wheels rows stack route number above destination and stop name on the
+  // left while reserving an auto-sized ETA column on the right so long
+  // destinations and wide arrival labels ("Now") never overlap or clip.
   assert.match(rule('.nearby-row'), /flex-direction: column;/);
-  assert.match(rule('.nearby-page'), /flex-direction: column;/);
-  assert.match(rule('.nearby-eta'), /position: absolute;/);
-  assert.match(rule('.nearby-eta'), /right: 0;/);
+  assert.match(rule('.nearby-page'), /display: grid;/);
+  assert.match(rule('.nearby-page'), /grid-template-columns: minmax\(0, 1fr\) auto;/);
+  assert.match(rule('.nearby-page'), /flex: 0 0 100%;/);
+  assert.match(rule('.nearby-eta'), /grid-column: 2;/);
+  assert.match(rule('.nearby-eta'), /grid-row: 1 \/ -1;/);
+  assert.match(rule('.nearby-eta.live .nearby-eta-wrap'), /padding-inline: 16px;/);
   assert.match(rule('.nearby-route-number'), /white-space: nowrap;/);
   assert.doesNotMatch(rule('.nearby-route-number'), /overflow:\s*hidden|text-overflow:\s*ellipsis/);
   assert.match(rule('.nearby-description'), /min-width: 0;/);

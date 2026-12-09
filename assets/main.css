@@ -703,13 +703,22 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 
 .nearby-page {
   position: relative;
-  display: flex;
-  min-width: 100%;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-  padding-right: 58px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: center;
+  flex: 0 0 100%;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   scroll-snap-align: start;
+}
+
+.nearby-page > :not(.nearby-eta) {
+  grid-column: 1;
+  min-width: 0;
 }
 
 .nearby-page-dots {
@@ -854,14 +863,12 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 }
 
 .nearby-eta {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  grid-column: 2;
+  grid-row: 1 / -1;
+  align-self: center;
   display: flex;
-  /* Digits centre in 58px; the wider "Now" arrival word expands leftward
-     instead of clipping against the card edge. */
-  min-width: 58px;
+  min-width: 64px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -870,16 +877,29 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 
 .nearby-eta-wrap {
   position: relative;
-  display: flex;
+  display: inline-flex;
+  align-items: flex-start;
 }
 
-/* Wheels: fixed position in the ETA column — anchored to the container
-   (right: 0 of the row) so wider content like "Now" cannot push it off-edge. */
+/* Reserve symmetric room around live digits so the signal icon sits cleanly at
+   the top-right shoulder without overlapping 2-digit numbers or shifting digits
+   off-centre over the unit label. "Now" has no unit label below it, so only
+   reserve the trailing icon slot to maximise room for long destinations. */
+.nearby-eta.live .nearby-eta-wrap {
+  padding-inline: 16px;
+}
+
+.nearby-eta.live.arriving .nearby-eta-wrap {
+  padding-left: 0;
+  padding-right: 16px;
+}
+
 .nearby-signal {
   position: absolute;
-  top: calc(50% - 20px);
+  top: -3px;
   right: 0;
   display: flex;
+  pointer-events: none;
   animation: nearby-signal-pulse 1.8s ease-in-out infinite;
 }
 
@@ -894,8 +914,8 @@ html[data-route-geometry-state="loading"] .app-shell.shell-has-route::after {
 }
 
 .nearby-signal .asset-mask-icon {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 
 .nearby-eta strong {
@@ -7808,7 +7828,7 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   }
 
   .nearby-page {
-    padding-right: 50px;
+    column-gap: 10px;
   }
 
   .nearby-route-number {
@@ -7824,7 +7844,7 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   }
 
   .nearby-eta {
-    width: 50px;
+    min-width: 56px;
   }
 
   .nearby-eta strong {
@@ -8113,7 +8133,7 @@ html[data-route-design="unified"] .timeline-earlier-toggle {
   }
 
   .nearby-eta {
-    width: 46px;
+    min-width: 54px;
   }
 
   .nearby-eta strong {

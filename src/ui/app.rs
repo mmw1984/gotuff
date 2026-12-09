@@ -4606,15 +4606,15 @@ fn NearbyRows(
                                         }
                                         strong { "{i18n::display_name(lang, &page.stop_name, &page.stop_name_en)}" }
                                     }
-                                    div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
+                                    div {
+                                        class: match (page.scheduled, page.minutes) {
+                                            (true, Some(m)) if m <= 0 => "nearby-eta scheduled arriving",
+                                            (true, _) => "nearby-eta scheduled",
+                                            (false, Some(m)) if m <= 0 => "nearby-eta live arriving",
+                                            (false, Some(_)) => "nearby-eta live",
+                                            (false, None) => "nearby-eta",
+                                        },
                                         if let Some(minutes) = page.minutes {
-                                            if !page.scheduled {
-                                                span {
-                                                    class: "nearby-signal",
-                                                    style: "color: {row_colour};",
-                                                    AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
-                                                }
-                                            }
                                             div { class: "nearby-eta-wrap",
                                                 strong {
                                                 class: "nearby-eta-num",
@@ -4644,7 +4644,14 @@ fn NearbyRows(
                                                         }
                                                     }
                                                 }
-                                            }
+                                                }
+                                                if !page.scheduled {
+                                                    span {
+                                                        class: "nearby-signal",
+                                                        style: "color: {row_colour};",
+                                                        AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
+                                                    }
+                                                }
                                             }
                                             if minutes > 0 {
                                                 span { "{text(lang, Text::MinutesUnit)}" }
