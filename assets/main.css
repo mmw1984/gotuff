@@ -1207,8 +1207,8 @@ body.nav-exiting-search .search-screen.search-under {
   position: absolute;
   inset: 0;
   background: var(--search-pill-fill);
+  box-shadow: var(--search-pill-shadow);
   pointer-events: none;
-  will-change: clip-path;
 }
 
 .search-morph-pill-label {
@@ -1236,9 +1236,11 @@ html:not([data-search-anim="b"]) .search-screen.search-fresh:not([data-search-mo
   pointer-events: none;
 }
 
-/* The morphing surface is one empty fill layer clipped with one composited
-   clip-path animation. Never animate inset/border-radius here: those force
-   main-thread layout and paint on every frame. */
+/* The morphing surface is the morph-pill fill (an empty pseudo-element
+   animating inset/border-radius/box-shadow on the main thread) so the pill
+   gradient, shadow, and rounded corners stay accurate on every frame. A
+   composited clip-path slices the full-screen gradient, clips box-shadow,
+   and can drop round radii on interpolated frames. */
 html:not([data-search-anim="b"]) .search-screen.search-fresh .search-morph-pill-mask::before {
   animation: search-pill-fill-open 480ms var(--search-morph-curve) both;
   animation-play-state: var(--search-open-play-state, running);
@@ -1288,13 +1290,13 @@ html:not([data-search-anim="b"]) .search-screen.search-closing .search-morph-pil
 }
 
 @keyframes search-pill-fill-open {
-  from { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
-  to { clip-path: inset(0 round var(--search-to-radius, 28px)); }
+  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
+  to { inset: 0; border-radius: var(--search-to-radius, 28px); box-shadow: var(--search-card-shadow); }
 }
 
 @keyframes search-pill-fill-close {
-  from { clip-path: inset(0 round var(--search-to-radius, 28px)); }
-  to { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
+  from { inset: 0; border-radius: var(--search-to-radius, 28px); box-shadow: var(--search-card-shadow); }
+  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
 }
 
 @keyframes search-pill-label-open {
@@ -1455,6 +1457,10 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-keypad-clip {
   animation: search-b-bubble-open 460ms var(--search-morph-curve) both;
 }
 
+html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-mask::before {
+  animation: search-b-bubble-open-inset 460ms var(--search-morph-curve) both;
+}
+
 html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-anchor {
   animation-duration: 460ms;
 }
@@ -1467,6 +1473,10 @@ html[data-search-anim="b"] .search-screen.search-fresh .search-morph-pill-label 
    as the surface uncovers them. The keys follow the same curve as the clip. */
 html[data-search-anim="b"] .search-screen.search-closing .search-keypad-clip {
   animation: search-b-bubble-close 300ms var(--search-morph-curve) both;
+}
+
+html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-mask::before {
+  animation: search-b-bubble-close-inset 300ms var(--search-morph-curve) both;
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-morph-pill-anchor {
@@ -1518,25 +1528,27 @@ html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .ro
   box-shadow: none;
 }
 
-/* The bubble's fill and keypad contents share the same composited clip-path
-   rect. Keeping the fill full-screen and clipping it avoids animating inset,
-   border-radius or box-shadow on the main thread. */
+/* The bubble's fill lives on its own empty element: its inset/border-radius/
+   box-shadow animate on the main thread so the pill gradient, rounded corners,
+   and shadow render on every frame. A composited clip-path slices the
+   full-screen gradient, clips box-shadow, and can drop round radii on
+   interpolated frames. The clip element above it keeps the clip-path animation
+   purely to clip the keypad contents to the same rect. */
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-keypad-fill {
   position: absolute;
-  inset: 0;
   z-index: 2;
   display: block;
   background: var(--search-pill-fill);
+  box-shadow: var(--search-bubble-shadow);
   pointer-events: none;
-  will-change: clip-path;
 }
 
 html[data-search-anim="b"] .search-screen.search-fresh .search-keypad-fill {
-  animation: search-b-bubble-open 460ms var(--search-morph-curve) both;
+  animation: search-b-bubble-open-inset 460ms var(--search-morph-curve) both;
 }
 
 html[data-search-anim="b"] .search-screen.search-closing .search-keypad-fill {
-  animation: search-b-bubble-close 300ms var(--search-morph-curve) both;
+  animation: search-b-bubble-close-inset 300ms var(--search-morph-curve) both;
 }
 
 html[data-search-anim="b"] .search-screen:is(.search-fresh, .search-closing) .search-keypad-clip {
@@ -1619,6 +1631,27 @@ html[data-search-anim="b"] .search-screen.search-closing .route-keypad {
       var(--search-bubble-side) round 24px);
   }
   to { clip-path: inset(var(--search-pill-insets) round var(--search-from-radius, 36px)); }
+}
+
+/* Same rects as the clip-path keyframes, but animated through inset +
+   border-radius + box-shadow for .search-keypad-fill so the gradient fill,
+   rounded corners, and shadow render on every frame. */
+@keyframes search-b-bubble-open-inset {
+  from { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
+  to { inset: var(--search-bubble-insets); border-radius: 24px; box-shadow: var(--search-bubble-shadow); }
+}
+
+@keyframes search-b-bubble-close-inset {
+  from {
+    inset:
+      calc(var(--search-bubble-top) + var(--search-drag-delta, 0px))
+      var(--search-bubble-side)
+      calc(var(--search-bubble-bottom) - var(--search-drag-delta, 0px))
+      var(--search-bubble-side);
+    border-radius: 24px;
+    box-shadow: var(--search-bubble-shadow);
+  }
+  to { inset: var(--search-pill-insets); border-radius: var(--search-from-radius, 36px); box-shadow: var(--search-pill-shadow); }
 }
 
 @keyframes search-b-shell-out {

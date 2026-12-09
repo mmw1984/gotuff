@@ -25,8 +25,8 @@ test('compositing hints never name layout-only inset', () => {
   assert.doesNotMatch(css, /will-change:\s*inset\b/);
 });
 
-test('search morph keyframes stay off layout and shadow paint properties', () => {
-  const keyframes = [];
+test('search morph fills preserve gradient, rounded corners, and shadow; keypad press stays composited', () => {
+  const keyframes = new Map();
   for (const match of css.matchAll(/@keyframes\s+([\w-]+)\s*\{/g)) {
     let depth = 1;
     let end = match.index + match[0].length;
@@ -35,17 +35,25 @@ test('search morph keyframes stay off layout and shadow paint properties', () =>
       if (css[end] === '}') depth -= 1;
       end += 1;
     }
-    keyframes.push([match[1], css.slice(match.index + match[0].length, end - 1)]);
+    keyframes.set(match[1], css.slice(match.index + match[0].length, end - 1));
   }
-  const searchFrames = keyframes.filter(([name]) => name.startsWith('search-'));
-  assert.ok(searchFrames.length > 0);
-  for (const [name, body] of searchFrames) {
-    assert.doesNotMatch(body, /^\s*(inset|border-radius|box-shadow)\s*:/m, `${name} must not animate layout/paint-heavy geometry`);
+  for (const name of [
+    'search-pill-fill-open',
+    'search-pill-fill-close',
+    'search-b-bubble-open-inset',
+    'search-b-bubble-close-inset',
+  ]) {
+    const body = keyframes.get(name);
+    assert.ok(body, `missing @keyframes ${name}`);
+    assert.match(body, /\binset\s*:/, `${name} must animate inset so gradient fills the morphing rect`);
+    assert.match(body, /\bborder-radius\s*:/, `${name} must animate border-radius so corners stay rounded`);
+    assert.match(body, /\bbox-shadow\s*:/, `${name} must animate box-shadow so the pill/bubble shadow stays visible`);
   }
-  assert.match(css, /\.search-keypad-fill \{\s*animation: search-b-bubble-open/);
-  const keypadHit = keyframes.find(([name]) => name === 'keypad-key-hit');
+  assert.match(css, /\.search-keypad-fill \{\s*animation: search-b-bubble-open-inset/);
+  assert.match(css, /\.search-keypad-fill \{\s*animation: search-b-bubble-close-inset/);
+  const keypadHit = keyframes.get('keypad-key-hit');
   assert.ok(keypadHit);
-  assert.doesNotMatch(keypadHit[1], /^\s*(inset|border-radius|box-shadow|background(?:-color)?)\s*:/m);
+  assert.doesNotMatch(keypadHit, /^\s*(inset|border-radius|box-shadow|background(?:-color)?)\s*:/m);
   assert.match(css, /\.route-keypad button::before \{[^}]*opacity: 0/);
   assert.match(css, /\.route-keypad button:active::before \{\s*animation: keypad-key-hit-fill/);
 });

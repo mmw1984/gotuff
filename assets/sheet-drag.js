@@ -15,10 +15,10 @@
     // in the layer it returns to. `__hkMorphPending` is consumed by the next
     // push; `__hkMorphStack[depth]` is consumed by the matching Back.
     const morphRadius = (rect) => (rect.height <= 44 ? rect.height / 2 : 14);
-    window.__hkMorphVars = (prefix, rect, radius) => {
+    window.__hkMorphVars = (prefix, rect, radius, boundsRect) => {
         const shell =
             document.querySelector(".app-shell") || document.documentElement;
-        const sr = shell.getBoundingClientRect();
+        const sr = boundsRect || shell.getBoundingClientRect();
         const s = document.documentElement.style;
         s.setProperty(prefix + "-shell-width", sr.right - sr.left + "px");
         s.setProperty(prefix + "-top", rect.top - sr.top + "px");
@@ -689,7 +689,16 @@
             if (pill) {
                 if (document.documentElement.dataset.searchAnim !== "b") {
                     const rect = pill.getBoundingClientRect();
-                    window.__hkMorphVars("--search-from", rect, rect.height / 2);
+                    const searchEl = root.querySelector(":scope > .search-screen");
+                    const searchRect = searchEl?.getBoundingClientRect?.();
+                    const shellRect = root.getBoundingClientRect();
+                    const barRect = (pill.offsetParent || pill.parentElement)?.getBoundingClientRect?.();
+                    const bounds = searchRect && searchRect.width > 0
+                        ? searchRect
+                        : barRect && barRect.width > 0
+                            ? { top: shellRect.top, bottom: shellRect.bottom, left: barRect.left, right: barRect.right }
+                            : shellRect;
+                    window.__hkMorphVars("--search-from", rect, rect.height / 2, bounds);
                 }
                 const sheet = root.querySelector(".nearby-sheet");
                 if (sheet) {
