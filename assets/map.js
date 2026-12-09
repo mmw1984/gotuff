@@ -752,6 +752,7 @@
     wasDetail = detail;
   };
   const shellObserver = new MutationObserver(() => {
+    syncDirectStateClasses(document.querySelector?.(".app-shell"));
     if (shellObserverFrame === null) {
       shellObserverFrame = requestAnimationFrame(syncShellState);
     }

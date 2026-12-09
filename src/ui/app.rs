@@ -2061,8 +2061,14 @@ pub fn App() -> Element {
                         // Frame pressure is a boost on top of the hardware/thermal
                         // baseline, not an absolute tier: repeated stalls on a
                         // device already in low tier must still reach critical.
+                        // On a healthy baseline device (baseTier === 0), cap
+                        // transient frame pressure at balanced (1) so normal
+                        // web/WASM/map frames do not disable search morphs.
                         const baseTier = Math.max(hardwareTier, thermalTier, resourceTier);
-                        const measuredTier = Math.min(3, baseTier + framePressureTier);
+                        const effectiveFramePressure = baseTier === 0
+                            ? Math.min(1, framePressureTier)
+                            : framePressureTier;
+                        const measuredTier = Math.min(3, baseTier + effectiveFramePressure);
                         const controller = window.__hkPerfTierController || (
                             window.__hkPerfTierController = {
                                 tier: measuredTier,
@@ -2591,12 +2597,22 @@ pub fn App() -> Element {
     const w = p.offsetWidth;
     const h = p.offsetHeight;
     const shell = document.querySelector('.app-shell') || document.body;
-    const sr = shell.getBoundingClientRect();
+    const searchEl = document.querySelector('.search-screen');
+    const searchRect = searchEl && searchEl.getBoundingClientRect().width > 0
+        ? searchEl.getBoundingClientRect()
+        : null;
+    const shellRect = shell.getBoundingClientRect();
+    const sr = searchRect || {
+        top: shellRect.top,
+        bottom: shellRect.bottom,
+        left: br.left,
+        right: br.right,
+    };
     const s = document.documentElement.style;
-    s.setProperty('--search-from-top', top + 'px');
+    s.setProperty('--search-from-top', (top - sr.top) + 'px');
     s.setProperty('--search-from-right', (sr.right - left - w) + 'px');
     s.setProperty('--search-from-bottom', (sr.bottom - top - h) + 'px');
-    s.setProperty('--search-from-left', left + 'px');
+    s.setProperty('--search-from-left', (left - sr.left) + 'px');
     s.setProperty('--search-from-radius', (h / 2) + 'px');
     const sys = window.HkAndroid?.cornerRadiusPx?.() || 0;
     if (sys > 0) s.setProperty('--search-to-radius', sys + 'px');
