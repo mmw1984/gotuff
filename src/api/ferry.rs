@@ -599,8 +599,6 @@ mod tests {
     }
 
     #[test]
-
-    #[test]
     fn real_piers_and_weekday_departures() {
         let data = Dataset::parse(files()).unwrap();
         assert_eq!(data.piers.len(), 4);

@@ -946,6 +946,20 @@ pub async fn eta(route_id: &str, route_seq: &str, stop_seq: &str) -> Result<Vec<
     Ok(response.data.eta)
 }
 
+/// Some GMB feed entries append fare-payment advice to the English terminus
+/// name ("Wong Chuk Hang Station  Please inquire with the operator about the
+/// payment arrangement of the two-way fare on this route."). That sentence is
+/// operator noise, not part of the place name — strip it wherever it appears.
+pub(crate) fn strip_fare_noise(field: &mut String) {
+    const NOISE: &str = "Please inquire with the operator";
+    if let Some(index) = field.find(NOISE) {
+        field.truncate(index);
+        while field.ends_with(' ') {
+            field.pop();
+        }
+    }
+}
+
 fn route_detail(response: RouteResponse) -> Result<Vec<RouteVariant>, String> {
     let variants = response
         .data
@@ -954,7 +968,17 @@ fn route_detail(response: RouteResponse) -> Result<Vec<RouteVariant>, String> {
             route_id: route.route_id,
             route_code: route.route_code,
             description_tc: route.description_tc,
-            directions: route.directions,
+            directions: route
+                .directions
+                .into_iter()
+                .map(|mut direction| {
+                    strip_fare_noise(&mut direction.dest_en);
+                    strip_fare_noise(&mut direction.orig_en);
+                    strip_fare_noise(&mut direction.dest_tc);
+                    strip_fare_noise(&mut direction.orig_tc);
+                    direction
+                })
+                .collect(),
         })
         .collect::<Vec<_>>();
     if variants.is_empty() {
@@ -971,6 +995,16 @@ fn encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_fare_noise() {
+        let mut noisy = "Wong Chuk Hang Station  Please inquire with the operator about the payment arrangement of the two-way fare on this route.".to_owned();
+        strip_fare_noise(&mut noisy);
+        assert_eq!(noisy, "Wong Chuk Hang Station");
+        let mut clean = "East Tsim Sha Tsui(Circular)".to_owned();
+        strip_fare_noise(&mut clean);
+        assert_eq!(clean, "East Tsim Sha Tsui(Circular)");
+    }
 
     #[test]
     fn parses_minibus_data() {

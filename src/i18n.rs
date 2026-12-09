@@ -54,7 +54,7 @@ translations! {
     NoArrivalData => "暫時未有到站資料", "No arrival data available";
     NoScheduleData => "暫時未有班次資料", "No schedules available";
     Arriving => "開出", "Leaving now";
-    ArrivingNow => "到站", "Now";
+    ArrivingNow => "Now", "Now";
     FullRoute => "睇完整路線", "Full route";
     CollapseRoute => "收起路線", "Collapse route";
 
@@ -138,8 +138,8 @@ translations! {
     OnboardingTagline => "香港交通，一目瞭然。", "Hong Kong transit at a glance.";
     OnboardingSelectLanguage => "選擇語言", "Select language";
     OnboardingNext => "繼續", "Next";
-    OnboardingSwipeTitle => "滑動切換", "Swipe between views";
-    OnboardingSwipeBody => "喺主畫面左右滑動，切換附近車站同收藏路線。", "Swipe left or right on the home screen to switch between nearby stops and favourites.";
+    OnboardingSwipeTitle => "滑動切換", "Swipe to switch";
+    OnboardingSwipeBody => "喺班次卡上左右滑動，切換往返方向。", "Swipe left or right on a departure card to switch directions.";
     OnboardingSwipeAlt => "左右滑動手勢示意圖", "Illustration of a horizontal swipe gesture";
     OnboardingGotIt => "知道了", "Got it";
     OnboardingDisclaimerTitle => "免責聲明", "Disclaimer";
@@ -449,6 +449,31 @@ pub fn display_en(name: &str) -> Cow<'_, str> {
 /// English data rendered in title case for display.
 pub fn display_name<'a>(lang: Lang, zh: &'a str, en: &'a str) -> Cow<'a, str> {
     display_en(name(lang, zh, en))
+}
+
+/// The green-minibus data feed publishes variant descriptions in Chinese
+/// only (正常班次 / 特別班次 / 繁忙時段班次…). The vocabulary is a small
+/// fixed set — translate the known shapes in English mode, keep any suffix
+/// the feed adds, and fall back to the raw text for anything new.
+pub fn gmb_variant_description(lang: Lang, description: &str) -> Cow<'_, str> {
+    if lang == Lang::ZhHk {
+        return Cow::Borrowed(description);
+    }
+    let trimmed = description.trim();
+    for (zh, en) in [
+        ("正常班次", "Regular"),
+        ("特別班次", "Special"),
+        ("繁忙時段班次", "Peak hours"),
+    ] {
+        if let Some(suffix) = trimmed.strip_prefix(zh) {
+            let suffix = suffix.trim();
+            if suffix.is_empty() {
+                return Cow::Borrowed(en);
+            }
+            return Cow::Owned(format!("{en} {suffix}"));
+        }
+    }
+    Cow::Borrowed(description)
 }
 
 /// Tokens that keep their all-caps form in title-cased names.

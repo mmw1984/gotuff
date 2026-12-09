@@ -700,6 +700,7 @@ mod tests {
         assert_eq!(gmb_window("KLN", "unknown", noon), ServiceWindow::Unknown);
     }
 
+
     #[test]
     fn real_pack_maps_bundled_catalog_routes() {
         let pack = pack();
@@ -718,5 +719,38 @@ mod tests {
         assert!(index
             .routes
             .contains_key(&(PackOperator::Gmb, "HKI-1".to_owned())));
+    }
+
+    #[test]
+    fn real_pack_stop_windows_match_catalog_stops() {
+        // The whole stop-id chain end to end: a catalog KMB route queried
+        // at its own terminus during service hours must resolve to an
+        // active pack pattern — this is what upstream's stop-renumbering
+        // broke. 1A's Sau Mau Ping terminus, mid-day mid-week.
+        let route = catalog::routes()
+            .iter()
+            .find(|row| {
+                row.operator == catalog::Operator::Kmb && row.id == "1A" && row.direction == "O"
+            })
+            .expect("catalog 1A outbound");
+        let (_, terminus) = catalog::route_stops(catalog::Operator::Kmb, "1A", "O", "1")
+            .and_then(|mut stops| stops.next())
+            .expect("1A origin");
+        // Noon HKT on the first Wednesday inside the pack calendar.
+        let noon = pack()
+            .calendar()
+            .start
+            .and_hms_opt(4, 0, 0)
+            .unwrap()
+            .and_utc()
+            + chrono::Duration::days(2);
+        assert!(
+            matches!(
+                service_window_at(route, &terminus.id, noon),
+                ServiceWindow::Active { .. }
+            ),
+            "1A at its origin must be active mid-day: {:?}",
+            service_window_at(route, &terminus.id, noon)
+        );
     }
 }

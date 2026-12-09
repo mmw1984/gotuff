@@ -445,7 +445,14 @@ fn populate_cached_destination_tc(
     if let Some(cache) = cache.try_lock() {
         if let Some(directory) = &*cache {
             populate_destination_tc(rows, &directory.stops);
+            return;
         }
+    }
+    // The network stop directory has not loaded yet (or never will, offline):
+    // fall back to the bundled copy so destinations are not left showing the
+    // English placeholder the mobile feed ships in the tc field.
+    if let Ok(stops) = bundled_stops() {
+        populate_destination_tc(rows, &stops);
     }
 }
 
@@ -988,25 +995,31 @@ mod tests {
     fn cold_or_busy_metadata_cache_does_not_block_predictions() {
         let cache = Mutex::new(None);
         let mut rows = actual();
+        // Cold network cache: the bundled stop directory fills the Chinese
+        // name instead of leaving the English placeholder behind.
         populate_cached_destination_tc(&mut rows, &cache);
-        assert_eq!(rows[0].destination_tc, rows[0].destination_en);
+        assert_eq!(rows[0].destination_tc, "石塘咀總站");
         let mut guard = cache.try_lock().unwrap();
         *guard = Some(Arc::new(StopDirectory {
             stops: Arc::new(vec![Stop {
                 code: "WST".to_owned(),
                 name_en: "Shek Tong Tsui".to_owned(),
-                name_tc: "石塘咀總站".to_owned(),
+                name_tc: "測試站".to_owned(),
                 lat: 22.0,
                 lon: 114.0,
             }]),
             eastbound: Arc::new(Vec::new()),
             westbound: Arc::new(Vec::new()),
         }));
-        populate_cached_destination_tc(&mut rows, &cache);
-        assert_eq!(rows[0].destination_tc, rows[0].destination_en);
-        drop(guard);
+        rows[0].destination_tc = rows[0].destination_en.clone();
+        // Busy cache (lock held): the bundled fallback still resolves.
         populate_cached_destination_tc(&mut rows, &cache);
         assert_eq!(rows[0].destination_tc, "石塘咀總站");
+        rows[0].destination_tc = rows[0].destination_en.clone();
+        drop(guard);
+        // Loaded network cache wins over the bundled copy.
+        populate_cached_destination_tc(&mut rows, &cache);
+        assert_eq!(rows[0].destination_tc, "測試站");
     }
 
     #[test]

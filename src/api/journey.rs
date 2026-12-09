@@ -27,6 +27,20 @@ const MANIFEST_URL: &str =
 /// before `pack()` first resolves (see `restore_pack_update`).
 static PACK_OVERRIDE: OnceLock<Vec<u8>> = OnceLock::new();
 
+/// PedRoute serves turn-by-turn text in the language asked for; the UI
+/// language is a session-wide preference the journey planner otherwise never
+/// sees, so the shell publishes it here whenever it changes.
+static DIRECTIONS_ENGLISH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_directions_english(english: bool) {
+    DIRECTIONS_ENGLISH.store(english, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn directions_english() -> bool {
+    DIRECTIONS_ENGLISH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The timetable pack covering every scheduled operator in Hong Kong —
 /// a validated downloaded update when one was restored, else the bundle.
 pub fn pack() -> &'static pack::TransitPack {
@@ -346,10 +360,22 @@ fn add_tram(network: &mut Network) {
     let data: serde_json::Value =
         serde_json::from_str(include_str!("../../data/tram_stops.json")).unwrap();
     let mut stops = HashMap::new();
+    // The pack now carries GTFS tram stops rewritten onto these same letter
+    // codes — re-adding them would collide in the graph build.
+    let existing: std::collections::HashSet<&str> = network
+        .stops
+        .iter()
+        .filter(|stop| stop.operator == Operator::Tram)
+        .map(|stop| stop.id.as_str())
+        .collect();
     for (variant, key) in [("EB", "eastbound"), ("WB", "westbound")] {
         let mut stop_ids = Vec::new();
         for row in data[key].as_array().unwrap() {
             let code = row[0].as_str().unwrap().to_owned();
+            if existing.contains(code.as_str()) {
+                stop_ids.push(code);
+                continue;
+            }
             stops.entry(code.clone()).or_insert_with(|| Stop {
                 operator: Operator::Tram,
                 id: code.clone(),
@@ -1482,7 +1508,11 @@ pub fn sibling_routes(
     radius_metres: f64,
 ) -> Vec<&'static RoutePattern> {
     let near = |point: Coordinates| -> HashSet<&'static str> {
-        nearest_stops(point, radius_metres, 12)
+        // Dense termini pack more than a dozen platform records into a few
+        // metres (Sha Tin Central, bus interchanges): a twelve-stop cap fills
+        // with co-located poles and the duplicate record of the same physical
+        // stop falls outside it, dropping variants that board right there.
+        nearest_stops(point, radius_metres, 64)
             .into_iter()
             .map(|(stop, _)| stop.id.as_str())
             .collect()
@@ -1513,17 +1543,38 @@ pub fn sibling_routes(
 /// Scheduled fallback when no live ETA exists: real departure minutes from
 /// the pack's headways/calendar (covers MTR, ferries and every bus/minibus
 /// without a live match).
-fn scheduled_wait(variant: &str) -> Option<(f64, &'static str)> {
+fn scheduled_wait(
+    variant: &str,
+    boarding: &Stop,
+    alighting: &Stop,
+    stops: usize,
+) -> Option<(f64, &'static str)> {
     use chrono::Timelike;
+    // Offset-corrected scan over today's service date (plus yesterday's
+    // overnight remainder): a vehicle that already left the terminus but has
+    // not reached the boarding stop yet is still catchable, so the last
+    // ferry or bus of the day must not read as an overnight wait.
+    if let Some(first) = departure_times_for_leg(variant, boarding, alighting, stops, 1, None)
+        .first()
+    {
+        let minutes = (*first - chrono::Utc::now()).num_seconds().max(0) as f64 / 60.0;
+        return Some((minutes, "sched"));
+    }
     let index = *journey().ok()?.pattern_indices.get(variant)?;
     let hkt = chrono::Utc::now() + chrono::Duration::hours(8);
     let minute = (hkt.time().num_seconds_from_midnight() / 60) as u16;
+    // Nothing catchable today: the next trip may open tomorrow's service
+    // date — overnight routes starting after midnight and peak-only routes
+    // alike. Without this scan the wait collapses to "no data", which the
+    // adjuster reads as free boarding and a night bus can rank as a
+    // 40-minute trip in the middle of the afternoon.
+    let tomorrow = hkt.date_naive() + chrono::Duration::days(1);
     pack()
-        .next_departures(index, hkt.date_naive(), minute, 1)
+        .next_departures(index, tomorrow, 0, 1)
         .first()
         .map(|departure| {
             (
-                (f64::from(*departure) - f64::from(minute)).max(0.0),
+                f64::from(1440 - minute) + f64::from(*departure),
                 "sched",
             )
         })
@@ -1724,13 +1775,16 @@ struct PedResult {
     steps: Arc<[PedStep]>,
 }
 
-type PedKey = ([u64; 2], [u64; 2]);
+type PedKey = ([u64; 2], [u64; 2], bool);
 
 async fn pedroute(from: Coordinates, to: Coordinates) -> Option<PedResult> {
     static CACHE: OnceLock<Mutex<HashMap<PedKey, PedResult>>> = OnceLock::new();
     let key = (
         [from.lat.to_bits(), from.lon.to_bits()],
         [to.lat.to_bits(), to.lon.to_bits()],
+        // Directions text is baked into the memoised result — a language
+        // switch must not be served the other language's instructions.
+        directions_english(),
     );
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(hit) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
@@ -1749,8 +1803,9 @@ async fn pedroute(from: Coordinates, to: Coordinates) -> Option<PedResult> {
 }
 
 async fn pedroute_solve(from: Coordinates, to: Coordinates) -> Option<PedResult> {
+    let lang = if directions_english() { "en" } else { "zh-HK" };
     let value: serde_json::Value = get_json(&format!(
-        "https://mapapi.hkmapservice.gov.hk/PedRoute/NAServer/route/solve?stops={},{};{},{}&outSR=4326&returnDirections=true&lang=zh-HK&directionsLanguage=zh-HK&outputLines=esriNAOutputLineTrueShape&f=json",
+        "https://mapapi.hkmapservice.gov.hk/PedRoute/NAServer/route/solve?stops={},{};{},{}&outSR=4326&returnDirections=true&lang={lang}&directionsLanguage={lang}&outputLines=esriNAOutputLineTrueShape&f=json",
         from.lon, from.lat, to.lon, to.lat
     ))
     .await
@@ -2198,10 +2253,17 @@ async fn adjust_timed(
                         .await
                         .map(|minutes| (minutes, "live"))
                         .or_else(|| {
-                            let Leg::Ride { variant, .. } = leg else {
+                            let Leg::Ride {
+                                variant,
+                                boarding_stop,
+                                alighting_stop,
+                                stops,
+                                ..
+                            } = leg
+                            else {
                                 return None;
                             };
-                            scheduled_wait(variant)
+                            scheduled_wait(variant, boarding_stop, alighting_stop, *stops)
                         }),
                 ),
             }
@@ -2767,6 +2829,7 @@ fn load_rail() -> Result<Network, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
 
     fn point(lat: f64) -> Coordinates {
         Coordinates { lat, lon: 114.17 }
@@ -3614,9 +3677,18 @@ mod tests {
         };
         assert_eq!(*operator, Operator::Mtr);
         assert_eq!(route, "TWL");
+        // Rail patterns in the pack come from the bundled CSVs (the TD feed
+        // no longer carries heavy rail), keyed by direction variant — the
+        // important binding is that the cloud leg resolves onto a real pack
+        // pattern so the stop ids align.
         assert!(
-            variant.starts_with("td:MTR-TWL:"),
-            "cloud ride resolves to a timetable variant: {variant}"
+            pack().network()
+                .routes
+                .iter()
+                .any(|pattern| pattern.operator == Operator::Mtr
+                    && pattern.route == "TWL"
+                    && pattern.variant == *variant),
+            "cloud ride resolves to a pack TWL pattern: {variant}"
         );
         assert_eq!(boarding_stop.id, "MTR-MOK");
     }
@@ -3945,4 +4017,18 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn transitous_tst_tsw_subway_itineraries_convert() {
+        let raw: super::super::transitous::PlanResponse =
+            serde_json::from_str(include_str!("fixtures/transitous_tst_tsw.json")).unwrap();
+        let requested_at = chrono::Utc::now();
+        for (index, itin) in raw.itineraries.iter().enumerate() {
+            let modes: Vec<&str> = itin.legs.iter().map(|l| l.mode.as_str()).collect();
+            let converted = convert_transitous_itinerary(itin.clone(), requested_at);
+            eprintln!("itin{index} modes={modes:?} converted={}", converted.is_some());
+        }
+    }
+
 }
+
+

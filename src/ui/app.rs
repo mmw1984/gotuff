@@ -895,7 +895,20 @@ fn nearest_stop_id(stops: &[RouteStop], location: Option<(f64, f64)>) -> Option<
 
 /// Estimated minutes from `from` to each later stop, from straight-line
 /// distance plus a fixed dwell per stop (fitted to Wheels' route timeline).
+/// Cruise speed and station dwell per mode for the timeline projection.
+/// The bus figures (4.7 m/s, 60s) model urban bus-stop spacing; applying
+/// them to heavy rail doubled the projected journey — Tiu Keng Leng to
+/// Whampoa read as 73 minutes against a real-world half hour.
 fn stop_offsets(stops: &[RouteStop], from: usize) -> Vec<Option<i64>> {
+    stop_offsets_at_pace(stops, from, BUS_METRES_PER_SECOND, STOP_DWELL_SECONDS)
+}
+
+fn stop_offsets_at_pace(
+    stops: &[RouteStop],
+    from: usize,
+    metres_per_second: f64,
+    dwell_seconds: f64,
+) -> Vec<Option<i64>> {
     let mut seconds = 0.0;
     let mut previous = stops.get(from).and_then(|stop| stop.lat.zip(stop.lon));
     stops
@@ -906,10 +919,10 @@ fn stop_offsets(stops: &[RouteStop], from: usize) -> Vec<Option<i64>> {
                 return None;
             }
             let point = stop.lat.zip(stop.lon);
-            seconds += STOP_DWELL_SECONDS;
+            seconds += dwell_seconds;
             if let (Some((lat, lon)), Some((next_lat, next_lon))) = (previous, point) {
                 seconds += api::nearby::haversine_distance(lat, lon, next_lat, next_lon)
-                    / BUS_METRES_PER_SECOND;
+                    / metres_per_second;
             }
             previous = point.or(previous);
             Some((seconds / 60.0).round() as i64)
@@ -1181,6 +1194,10 @@ pub fn App() -> Element {
     let mut amenity_walk_error = use_signal(|| false);
     let nearby_rows = use_signal(Vec::<api::nearby::NearbyDeparture>::new);
     let mut nearby_refresh_task = use_signal(|| None::<Task>);
+    // False until the first live fetch commits — the empty-sheet message is
+    // gated on this so cold start never flashes "no departures, tap to retry"
+    // while the first batch is still in flight.
+    let nearby_published = use_signal(|| false);
     let mut nearby_retry = use_signal(|| 0_u64);
     let mut nearby_sheet_expanded = use_signal(|| false);
     // Latest live batches with the location they were fetched at — reused
@@ -1214,6 +1231,13 @@ pub fn App() -> Element {
     let splash_fading = use_signal(|| false);
     let main_css_ready = use_signal(|| false);
     let mut warm_search = use_signal(|| None::<bool>);
+
+    // PedRoute turn-by-turn text is fetched deep in the journey layer, which
+    // never sees UI state — publish the language there whenever it changes so
+    // walking instructions match the UI tongue.
+    use_effect(move || {
+        api::journey::set_directions_english(language() == Lang::En);
+    });
 
     use_effect(move || {
         if !main_css_ready()
@@ -1373,6 +1397,7 @@ pub fn App() -> Element {
         let mut nearby_rows = nearby_rows;
         let mut nearby_live = nearby_live;
         let mut nearby_boost = nearby_boost;
+        let mut nearby_published = nearby_published;
         let bundled = api::nearby::bundled_departures_within(lat, lon, 500.0, stop_limit);
         // Live batches survive a rebuild at the same spot (sheet toggle,
         // retry) so widening coverage never blanks numbers already shown;
@@ -1424,6 +1449,7 @@ pub fn App() -> Element {
                 // sheet should settle once with the complete live picture.
                 nearby_live.set((lat, lon, batches.clone()));
                 nearby_rows.set(api::nearby::with_live_departures(&bundled, &batches));
+                nearby_published.set(true);
                 if let Ok(recent) = store::STORE.recent_routes().await {
                     nearby_boost.set(recent.into_iter().collect());
                 }
@@ -2840,7 +2866,7 @@ if (window.__hkMeasurePill !== measurePill) {
                                     span {}
                                 }
                                 div { class: "nearby-list",
-                                    if departures.is_empty() {
+                                    if departures.is_empty() && nearby_published() {
                                         div { class: "nearby-message",
                                             span { "{text(language(), Text::NoNearbyDepartures)}" }
                                             button {
@@ -4550,7 +4576,7 @@ fn NearbyRows(
                                     span {
                                         class: "nearby-line-pill",
                                         style: "background-image: linear-gradient(180deg, currentcolor 0%, {row_colour_dark} 100%);",
-                                        span { "{row.route}" }
+                                        span { "{i18n::display_name(lang, &row.route, &row.route_en)}" }
                                     }
                                 }
                             },
@@ -4565,14 +4591,14 @@ fn NearbyRows(
                                     }
                                     div { class: if page.scheduled { "nearby-eta scheduled" } else { "nearby-eta" },
                                         if let Some(minutes) = page.minutes {
-                                            div { class: "nearby-eta-wrap",
-                                                if !page.scheduled {
-                                                    span {
-                                                        class: "nearby-signal",
-                                                        style: "color: {row_colour};",
-                                                        AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
-                                                    }
+                                            if !page.scheduled {
+                                                span {
+                                                    class: "nearby-signal",
+                                                    style: "color: {row_colour};",
+                                                    AssetMaskIcon { src: asset!("/assets/icons/live.svg").to_string() }
                                                 }
+                                            }
+                                            div { class: "nearby-eta-wrap",
                                                 strong {
                                                 class: "nearby-eta-num",
                                                 if minutes <= 0 {
@@ -5036,7 +5062,7 @@ fn SearchScreen(
                                             span { class: "result-detail",
                                                 strong { "{label}" }
                                                 span { class: "result-direction",
-                                                    "{route.origin} ⇔ {route.destination}"
+                                                    "{i18n::display_name(lang, &route.origin, &route.origin_en)} ⇔ {i18n::display_name(lang, &route.destination, &route.destination_en)}"
                                                 }
                                             }
                                         }
@@ -5965,10 +5991,10 @@ fn FerryDetail(
         async move {
             if let Ok(piers) = api::ferry::piers().await {
                 if let Some(pier) = piers.iter().find(|pier| pier.stop_id == pier_lookup) {
-                    let name = if pier.stop_name_zh.is_empty() {
-                        pier.stop_name.clone()
-                    } else {
+                    let name = if lang == Lang::ZhHk && !pier.stop_name_zh.is_empty() {
                         pier.stop_name_zh.clone()
+                    } else {
+                        pier.stop_name.clone()
                     };
                     pier_name.set(name);
                 }
@@ -6013,7 +6039,8 @@ fn FerryDetail(
             if lang == Lang::ZhHk && !dep.route_name_zh.is_empty() {
                 dep.route_name_zh.clone()
             } else {
-                dep.route_name.clone()
+                // Rows title-case the all-caps feed spelling — match them.
+                crate::i18n::display_en(&dep.route_name).into_owned()
             }
         }
         None => destination.clone(),
@@ -7073,8 +7100,16 @@ fn RouteDetail(
     let selected_index = selected_id
         .as_deref()
         .and_then(|id| stops.iter().position(|stop| stop.id == id));
+    let (pace, dwell) = match &route {
+        // Urban metro averages ~40km/h between stations once acceleration
+        // is priced in, with dwells well under a minute; light rail runs
+        // street-tram speeds with short stops.
+        RouteSelection::Rail { light_rail: true, .. } => (7.0, 30.0),
+        RouteSelection::Rail { .. } => (11.0, 35.0),
+        _ => (BUS_METRES_PER_SECOND, STOP_DWELL_SECONDS),
+    };
     let offsets = selected_index
-        .map(|index| stop_offsets(&stops, index))
+        .map(|index| stop_offsets_at_pace(&stops, index, pace, dwell))
         .unwrap_or_default();
     let render_stop = {
         let selected_id = selected_id.clone();
@@ -7539,7 +7574,7 @@ fn RouteDetail(
                                                 haptic(Haptic::Light);
                                                 on_swap.call(selection.clone());
                                             },
-                                            "{i18n::gmb_alternative(lang, &target.description, &target.destination)}"
+                                            "{i18n::gmb_alternative(lang, &i18n::gmb_variant_description(lang, &target.description), &i18n::display_name(lang, &target.destination, &target.destination_en))}"
                                         }
                                     }
                                 }
@@ -8328,13 +8363,16 @@ async fn fetch_route_etas(
             let direction = route.direction.as_str();
             let etas = kmb::stop_eta(&stop.id, &route.route, &route.service_type).await?;
             if !route.joint {
-                return Ok(
+                let mut displays: Vec<_> =
                     api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                         .into_iter()
-                        .take(3)
                         .map(|eta| eta_display(eta.eta.as_deref(), lang))
-                        .collect(),
-                );
+                        .collect();
+                // The API answers in insertion order, not chronologically —
+                // mixed service types interleave and display out of order.
+                displays.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+                displays.truncate(3);
+                return Ok(displays);
             }
             let mut merged: Vec<EtaDisplay> =
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
@@ -8403,13 +8441,14 @@ async fn fetch_route_etas(
             let etas = ctb::etas(&stop.id, &route.route).await?;
             let direction = if route.direction == "I" { "I" } else { "O" };
             if !route.joint {
-                return Ok(
+                let mut displays: Vec<_> =
                     api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
                         .into_iter()
-                        .take(3)
                         .map(|eta| eta_display(eta.eta.as_deref(), lang))
-                        .collect(),
-                );
+                        .collect();
+                displays.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+                displays.truncate(3);
+                return Ok(displays);
             }
             let mut merged: Vec<EtaDisplay> =
                 api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
@@ -8474,11 +8513,13 @@ async fn fetch_route_etas(
         }
         RouteSelection::Gmb { choice, .. } => {
             let etas = gmb::eta(&choice.route_id, &choice.route_seq, &stop.sequence).await?;
-            Ok(etas
+            let mut displays: Vec<_> = etas
                 .into_iter()
-                .take(3)
                 .map(|eta| eta_display(eta.eta.as_deref(), lang))
-                .collect())
+                .collect();
+            displays.sort_by_key(|eta| eta.minutes.unwrap_or(i64::MAX));
+            displays.truncate(3);
+            Ok(displays)
         }
         RouteSelection::Rail {
             code,
@@ -9663,6 +9704,210 @@ fn favourite_mode_label(item: &Favourite, lang: Lang) -> &'static str {
     )
 }
 
+/// Upcoming departure minutes for a bus bookmark, merged across both
+/// operators on joint routes. A bookmark pins one company, but either
+/// operator's feed only covers its own departures — the partner often
+/// operates every upcoming sailing on a cross-harbour route, and a
+/// single-operator lookup then sat on "no data" while buses were in fact
+/// on their way. The counterpart's stop id comes from the joint alias
+/// table (the operators number the same physical stop differently).
+async fn bus_favourite_minutes(
+    route: &str,
+    company: &str,
+    direction: &str,
+    service_type: &str,
+    stop_id: &str,
+) -> Vec<i64> {
+    use crate::api::catalog::{self, Operator};
+    let mut minutes: Vec<i64> = Vec::new();
+    let joint = catalog::routes()
+        .iter()
+        .any(|row| row.id == route && !row.joint_direction.is_empty());
+    if company == "KMB" {
+        if let Ok(etas) = kmb::stop_eta(stop_id, route, service_type).await {
+            minutes.extend(
+                api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                    .into_iter()
+                    .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+            );
+        }
+        if joint {
+            let ctb_direction = catalog::routes()
+                .iter()
+                .find(|row| {
+                    row.operator == Operator::Kmb
+                        && row.id == route
+                        && row.direction == direction
+                        && row.service_type() == service_type
+                })
+                .map(|row| row.joint_direction.clone())
+                .filter(|direction| !direction.is_empty());
+            let ctb_stop = ctb_direction.as_deref().and_then(|ctb_direction| {
+                resolve_joint_counterpart_stop(
+                    route,
+                    direction,
+                    service_type,
+                    stop_id,
+                    Operator::Kmb,
+                    ctb_direction,
+                )
+            });
+            if let (Some(ctb_stop), Some(ctb_direction)) = (ctb_stop, ctb_direction) {
+                if let Ok(ctb_etas) = ctb::etas(&ctb_stop, route).await {
+                    minutes.extend(
+                        api::filter_direction(ctb_etas, &ctb_direction, |eta| {
+                            eta.dir.as_deref()
+                        })
+                        .into_iter()
+                        .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+                    );
+                }
+            }
+        }
+    } else {
+        if let Ok(etas) = ctb::etas(stop_id, route).await {
+            minutes.extend(
+                api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
+                    .into_iter()
+                    .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+            );
+        }
+        if joint {
+            let kmb_direction = catalog::routes()
+                .iter()
+                .find(|row| {
+                    row.operator == Operator::Ctb
+                        && row.id == route
+                        && row.direction == direction
+                        && row.service_type() == service_type
+                })
+                .map(|row| row.joint_direction.clone())
+                .filter(|direction| !direction.is_empty());
+            let kmb_stop = kmb_direction.as_deref().and_then(|kmb_direction| {
+                resolve_joint_counterpart_stop(
+                    route,
+                    direction,
+                    service_type,
+                    stop_id,
+                    Operator::Ctb,
+                    kmb_direction,
+                )
+            });
+            if let (Some(kmb_stop), Some(kmb_direction)) = (kmb_stop, kmb_direction) {
+                if let Ok(kmb_etas) = kmb::stop_eta(&kmb_stop, route, service_type).await {
+                    minutes.extend(
+                        api::filter_direction(kmb_etas, &kmb_direction, |eta| {
+                            eta.dir.as_deref()
+                        })
+                        .into_iter()
+                        .filter_map(|eta| api::minutes_until(eta.eta.as_deref())),
+                    );
+                }
+            }
+        }
+    }
+    minutes.sort_unstable();
+    minutes.truncate(2);
+    minutes
+}
+
+/// The stop the partner operator uses for the same boarding point on a joint
+/// route. The alias table cannot answer this: it keeps one entry per Citybus
+/// stop across every route and its sequence pairing breaks when variants
+/// skip stops. Matching inside the same route, direction and service type —
+/// by coordinates first, then by sequence number — mirrors the detail page.
+fn resolve_joint_counterpart_stop(
+    route: &str,
+    direction: &str,
+    service_type: &str,
+    stop_id: &str,
+    own: crate::api::catalog::Operator,
+    counterpart_direction: &str,
+) -> Option<String> {
+    use crate::api::catalog::Operator;
+    let other = match own {
+        Operator::Kmb => Operator::Ctb,
+        _ => Operator::Kmb,
+    };
+    let mine: Vec<(u32, &catalog::Stop)> =
+        catalog::route_stops(own, route, direction, service_type)?.collect();
+    let own_stop = mine.iter().find(|(_, stop)| stop.id == stop_id)?.1;
+    if !own_stop.lat.is_finite() || !own_stop.lon.is_finite() {
+        return None;
+    }
+    // The operators number their variants independently — a KMB service
+    // type 1 can be the CTB service type 2 — so no single counterpart
+    // service type is ever right, and sequence numbers only align inside
+    // one. Every variant's stops form the candidate pool and coordinates
+    // alone decide: a sequence fallback across variants can pair the
+    // boarding point with a stop some sailings skip entirely.
+    // Nearby but distinct stops crowd the same corridor (Yan Shing Court
+    // vs King Shing Court), so distance alone is not enough evidence: a
+    // shared stop name is the pairing signal, and a bare coordinate match
+    // only counts inside same-pole range.
+    let normalize = |name: &str| {
+        name.chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let own_en = normalize(&own_stop.name_en);
+    let own_tc = normalize(&own_stop.name_tc);
+    // Operators suffix the same physical stop differently — Citybus
+    // appends the road ("Hong Fu House Cheung Hong Estate, Chung Mei
+    // Road") where KMB stops at the estate name — so a shared name is
+    // equality or a decent-length prefix either way round.
+    let name_match = |a: &str, b: &str| {
+        !a.is_empty()
+            && !b.is_empty()
+            && (a == b
+                || (a.len().min(b.len()) >= 5 && (a.starts_with(b) || b.starts_with(a))))
+    };
+    let mut candidates: Vec<(f64, bool, String)> = Vec::new();
+    for row in catalog::routes().iter().filter(|row| {
+        row.operator == other && row.id == route && row.direction == counterpart_direction
+    }) {
+        let Some(stops) =
+            catalog::route_stops(other, route, counterpart_direction, &row.service_type())
+        else {
+            continue;
+        };
+        for (_, stop) in stops {
+            if !stop.lat.is_finite() || !stop.lon.is_finite() {
+                continue;
+            }
+            let distance = api::shape::haversine_m(
+                (own_stop.lat, own_stop.lon),
+                (stop.lat, stop.lon),
+            );
+            if distance > 250.0 {
+                continue;
+            }
+            let shared_name = name_match(&normalize(&stop.name_en), &own_en)
+                || name_match(&normalize(&stop.name_tc), &own_tc);
+            candidates.push((distance, shared_name, stop.id.clone()));
+        }
+    }
+    // Distance tiers dominate; the name signal only breaks ties inside a
+    // tier. A weak prefix hit further out (Shun Lee Estate vs Lee Ming
+    // House, 170m) must never beat the co-located terminus at 0m.
+    let nearest = |pool: &mut Vec<(f64, bool, String)>| {
+        pool.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        pool.first().map(|(_, _, id)| id.clone())
+    };
+    let mut pole: Vec<(f64, bool, String)> =
+        candidates.iter().filter(|c| c.0 <= 80.0).cloned().collect();
+    if !pole.is_empty() {
+        return nearest(&mut pole);
+    }
+    let mut named: Vec<(f64, bool, String)> =
+        candidates.into_iter().filter(|c| c.1).collect();
+    nearest(&mut named)
+}
+
 /// Up to two upcoming departures for a bookmark card; a lone fallback label
 /// keeps the slot honest when the feed has nothing.
 async fn favourite_etas(item: &Favourite, lang: Lang) -> Vec<String> {
@@ -9675,43 +9920,19 @@ async fn favourite_etas(item: &Favourite, lang: Lang) -> Vec<String> {
             service_type,
             stop_id,
             ..
-        } if company == "KMB" => kmb::stop_eta(stop_id, route, service_type)
-            .await
-            .ok()
-            .map(|etas| {
-                let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
-                    .into_iter()
-                    .take(2)
-                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
-                    .collect::<Vec<_>>();
-                if labels.is_empty() {
-                    fallback()
-                } else {
-                    labels
-                }
-            })
-            .unwrap_or_else(fallback),
-        Favourite::Bus {
-            route,
-            direction,
-            stop_id,
-            ..
-        } => ctb::etas(stop_id, route)
-            .await
-            .ok()
-            .map(|etas| {
-                let labels = api::filter_direction(etas, direction, |eta| eta.dir.as_deref())
-                    .into_iter()
-                    .take(2)
-                    .map(|eta| i18n::format_minutes(lang, api::minutes_until(eta.eta.as_deref())))
-                    .collect::<Vec<_>>();
-                if labels.is_empty() {
-                    fallback()
-                } else {
-                    labels
-                }
-            })
-            .unwrap_or_else(fallback),
+        } => {
+            let minutes =
+                bus_favourite_minutes(route, company, direction, service_type, stop_id).await;
+            let labels = minutes
+                .into_iter()
+                .map(|minutes| i18n::format_minutes(lang, Some(minutes)))
+                .collect::<Vec<_>>();
+            if labels.is_empty() {
+                fallback()
+            } else {
+                labels
+            }
+        }
         Favourite::Minibus {
             route_id,
             route_seq,
@@ -10085,6 +10306,74 @@ fn open_favourite(
 
 /// Line colour for a journey leg, matching the operator colours used by the
 /// rest of the app (nearby rows, search results).
+/// Picker/detail label for a ride leg. `route_label` is empty for operators
+/// whose GTFS feed publishes no short name (every ferry, tram and the Peak
+/// Tram) — the bundled pack is built from short names only — so fall back to
+/// the localized operator name rather than rendering a bare dash.
+fn journey_leg_label(operator: api::journey::Operator, route: &str, lang: Lang) -> Cow<'_, str> {
+    use api::journey::Operator;
+    // `route_label` names MTR lines in Chinese for Wheels parity; in an
+    // English UI the line's English name is the readable label instead.
+    if operator == Operator::Mtr && lang != Lang::ZhHk {
+        if let Some(line) = crate::api::rail_data::mtr_line(route) {
+            if !line.name_en.is_empty() {
+                return Cow::Borrowed(line.name_en);
+            }
+        }
+    }
+    let label = api::journey::route_label(operator, route);
+    // Ferries, trams and the Peak Tram have no public route number — the GTFS
+    // feed only carries the English long name ("TSIM SHA TSUI - CENTRAL"). In
+    // a Chinese UI that English string is noise: the leg already names the
+    // piers/stops in Chinese below, so the pill speaks the operator instead.
+    let foreign = matches!(
+        operator,
+        Operator::Ferry | Operator::Tram | Operator::PeakTram
+    ) && lang == Lang::ZhHk
+        && label.chars().all(|ch| ch.is_ascii());
+    // Trams are the exception: the GTFS long name is the service's terminus
+    // pairing ("SHAU KEI WAN - KENNEDY TOWN ($2 FOR JOYYOU …)"), which is how
+    // riders tell apart the six overlapping services — translate it rather
+    // than dropping it.
+    if foreign && operator == Operator::Tram {
+        if let Some(pairing) = tram_termini_tc(label) {
+            return Cow::Owned(pairing);
+        }
+    }
+    if label.is_empty() || foreign {
+        return Cow::Borrowed(match operator {
+            Operator::Ferry => text(lang, Text::Ferry),
+            Operator::Tram | Operator::PeakTram => text(lang, Text::Tram),
+            Operator::Mtr => text(lang, Text::Mtr),
+            Operator::LightRail => text(lang, Text::LightRail),
+            Operator::Gmb => text(lang, Text::GreenMinibus),
+            _ => label,
+        });
+    }
+    Cow::Borrowed(label)
+}
+
+/// The GTFS tram routes are the six fixed terminus pairings; their long names
+/// carry fare-promotion noise ("… ($2 FOR JOYYOU CARD HOLDER AGED 60 TO 64)").
+/// Translate the pairing into the terminus names riders see on the tram itself.
+fn tram_termini_tc(label: &str) -> Option<String> {
+    let base = label.split('(').next()?.trim();
+    let (from, to) = base.split_once(" - ")?;
+    let terminus = |name: &str| -> Option<&'static str> {
+        Some(match name.trim() {
+            "KENNEDY TOWN" => "堅尼地城",
+            "SHEK TONG TSUI" => "石塘咀",
+            "WESTERN MARKET" => "上環(西港城)",
+            "CAUSEWAY BAY" => "銅鑼灣",
+            "HAPPY VALLEY" => "跑馬地",
+            "NORTH POINT" => "北角",
+            "SHAU KEI WAN" => "筲箕灣",
+            _ => return None,
+        })
+    };
+    Some(format!("{} - {}", terminus(from)?, terminus(to)?))
+}
+
 fn journey_operator_colour(operator: api::journey::Operator, route: &str) -> &'static str {
     use api::journey::Operator;
     match operator {
@@ -10479,7 +10768,7 @@ fn JourneyScreen(
                                                                     span {
                                                                         class: "journey-leg-route",
                                                                         style: "--operator-color: {journey_operator_colour(*operator, route)};",
-                                                                        "{api::journey::route_label(*operator, route)}"
+                                                                        "{journey_leg_label(*operator, route, lang)}"
                                                                     }
                                                                     if let Some(wait) = wait {
                                                                         span {
@@ -10542,7 +10831,7 @@ fn JourneyScreen(
                                                                             key: "sib-{leg_index}",
                                                                             class: "journey-sibling-route",
                                                                             style: "--operator-color: {journey_operator_colour(*operator, route)};",
-                                                                            "{api::journey::route_label(*operator, route)}"
+                                                                            "{journey_leg_label(*operator, route, lang)}"
                                                                         }
                                                                     }
                                                                 }
@@ -10791,20 +11080,79 @@ fn JourneyDetailScreen(
                                 ..
                             } => {
                                 let adjust = &option.adjusts[leg_index];
-                                let deps = api::journey::departures_for_leg(
+                                let sibling_patterns = api::journey::sibling_routes(
+                                    boarding_stop,
+                                    alighting_stop,
+                                    variant,
+                                    250.0,
+                                );
+                                // Departure times merge every same-label variant
+                                // serving this pass: riders think in route
+                                // numbers, and the graph edge can bind to a
+                                // variant whose own trips are done for the day
+                                // (specials) while the regular service still
+                                // runs — or vice versa.
+                                let own_label = api::journey::route_label(*operator, route).to_owned();
+                                let close_boarding_ids: HashSet<String> = api::journey::nearest_stops(
+                                    boarding_stop.coordinates,
+                                    10.0,
+                                    8,
+                                )
+                                .into_iter()
+                                .filter(|(stop, _)| stop.operator == *operator)
+                                .map(|(stop, _)| stop.id.clone())
+                                .collect();
+                                let mut dep_minutes: Vec<u16> = api::journey::departures_for_leg(
                                     variant,
                                     boarding_stop,
                                     alighting_stop,
                                     *stops,
                                     3,
                                 );
-                                let mut seen = HashSet::new();
-                                let mut siblings = api::journey::sibling_routes(
+                                for pattern in &sibling_patterns {
+                                    if pattern.operator != *operator
+                                        || route_label_key(pattern) != own_label
+                                    {
+                                        continue;
+                                    }
+                                    // The sibling match radius reaches 250 m:
+                                    // a variant boarding two poles away would
+                                    // lend its departures to this stop's list,
+                                    // and the rider watches that bus leave
+                                    // from the wrong stop. But exact-id
+                                    // matching is too strict as well: feeds
+                                    // file the same physical stop under
+                                    // duplicate records (277X at Wah Ming:
+                                    // same name, same coordinates). Keep the
+                                    // radius tiny: at 50 m the opposite-side
+                                    // pole across the road qualifies, and on
+                                    // circular routes its loop-around pass
+                                    // then lends bogus times to this stop.
+                                    if !pattern.stop_ids.iter().any(|id| {
+                                        id == &boarding_stop.id
+                                            || close_boarding_ids.contains(id.as_str())
+                                    }) {
+                                        continue;
+                                    }
+                                    dep_minutes.extend(api::journey::departures_for_leg(
+                                        &pattern.variant,
                                         boarding_stop,
                                         alighting_stop,
-                                        variant,
-                                        250.0,
-                                    )
+                                        *stops,
+                                        3,
+                                    ));
+                                }
+                                dep_minutes.sort_unstable();
+                                dep_minutes.dedup();
+                                dep_minutes.truncate(3);
+                                let deps = dep_minutes;
+                                // Seed the dedupe set with the leg's own route:
+                                // multi-variant services (e.g. 973 has four
+                                // pack variants) otherwise list the ridden
+                                // route itself as a "同段可搭" alternative.
+                                let mut seen = HashSet::new();
+                                seen.insert((*operator, own_label.clone()));
+                                let mut siblings = sibling_patterns
                                     .into_iter()
                                     .filter_map(|pattern| {
                                         let next = api::journey::departures_for_leg(
@@ -10848,7 +11196,7 @@ fn JourneyDetailScreen(
                                             div { class: "journey-detail-route",
                                                 strong {
                                                     style: "--operator-color: {journey_operator_colour(*operator, route)};",
-                                                    "{api::journey::route_label(*operator, route)}"
+                                                    "{journey_leg_label(*operator, route, lang)}"
                                                 }
                                                 if let Some(wait) = adjust.wait {
                                                     span {
@@ -10881,7 +11229,7 @@ fn JourneyDetailScreen(
                                                             span {
                                                                 class: "journey-leg-route",
                                                                 style: "--operator-color: {journey_operator_colour(pattern.operator, &pattern.route)};",
-                                                                "{api::journey::route_label(pattern.operator, &pattern.route)}"
+                                                                "{journey_leg_label(pattern.operator, &pattern.route, lang)}"
                                                             }
                                                             if let Some(next) = next {
                                                                 span { class: "journey-wait sched", "{next}′" }
@@ -11113,9 +11461,27 @@ fn WalkNavigationScreen(
     let plan = active_plan();
     let path_len = api::journey::walk_path_length(&plan.path).max(1.0);
     let walked = travelled().min(path_len);
-    let remaining_metres = (path_len - walked).max(0.0);
-    let remaining_minutes = (plan.total_minutes * (1.0 - walked / path_len)).max(0.0);
-    let percent = (walked / path_len * 100.0).clamp(0.0, 100.0);
+    // Arrival is a straight-line check while the remaining distance follows
+    // the street path — near the destination the walker can arrive with
+    // route metres still on the clock (a circuitous footbridge approach).
+    // Once arrived, the ETA card must not keep quoting those stale metres
+    // against the arrival banner.
+    let is_arrived = arrived();
+    let remaining_metres = if is_arrived {
+        0.0
+    } else {
+        (path_len - walked).max(0.0)
+    };
+    let remaining_minutes = if is_arrived {
+        0.0
+    } else {
+        (plan.total_minutes * (1.0 - walked / path_len)).max(0.0)
+    };
+    let percent = if is_arrived {
+        100.0
+    } else {
+        (walked / path_len * 100.0).clamp(0.0, 100.0)
+    };
     let progress = percent / 100.0;
     let eta = (hkt_now() + chrono::Duration::seconds((remaining_minutes * 60.0).round() as i64))
         .format("%H:%M")
@@ -11576,6 +11942,58 @@ pub(crate) fn LiveEtaIcon() -> Element {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn joint_948_road_suffix_pairs() {
+        let resolved = super::resolve_joint_counterpart_stop(
+            "948", "O", "1", "D0BE5E470FE2AD0B",
+            crate::api::catalog::Operator::Kmb, "O",
+        );
+        // Citybus suffixes the road name where KMB does not; the stops are
+        // one pole apart and must pair in both directions.
+        assert_eq!(resolved.as_deref(), Some("003114"));
+        let back = super::resolve_joint_counterpart_stop(
+            "948", "O", "1", "003114",
+            crate::api::catalog::Operator::Ctb, "O",
+        );
+        assert_eq!(back.as_deref(), Some("D0BE5E470FE2AD0B"));
+        // The co-located terminus must beat a further-out prefix hit:
+        // Lee Ming House Shun Lee Estate extends the Shun Lee Estate name
+        // but sits 170m away, while the true pair shares the exact
+        // terminus coordinates.
+        let terminus = super::resolve_joint_counterpart_stop(
+            "619", "I", "1", "001664",
+            crate::api::catalog::Operator::Ctb, "I",
+        );
+        assert_eq!(terminus.as_deref(), Some("ECCCAB1120D6B6C6"));
+        let terminus_back = super::resolve_joint_counterpart_stop(
+            "619", "I", "1", "ECCCAB1120D6B6C6",
+            crate::api::catalog::Operator::Kmb, "I",
+        );
+        assert_eq!(terminus_back.as_deref(), Some("001664"));
+    }
+
+    #[test]
+    fn tram_termini_pairing_translates_to_chinese() {
+        use crate::api::journey::Operator;
+        use crate::i18n::Lang;
+        let label = super::journey_leg_label(
+            Operator::Tram,
+            "SHAU KEI WAN - KENNEDY TOWN ($2 FOR JOYYOU CARD HOLDER AGED 60 TO 64)",
+            Lang::ZhHk,
+        );
+        assert_eq!(label, "筲箕灣 - 堅尼地城");
+        // Unknown pairings fall back to the operator name.
+        let unknown = super::journey_leg_label(Operator::Tram, "SOMETHING ELSE", Lang::ZhHk);
+        assert_eq!(unknown, "電車");
+        // English UI keeps the feed's long name.
+        let en = super::journey_leg_label(
+            Operator::Tram,
+            "SHAU KEI WAN - KENNEDY TOWN ($2 FOR JOYYOU CARD HOLDER AGED 60 TO 64)",
+            Lang::En,
+        );
+        assert!(en.contains("SHAU KEI WAN"));
+    }
+
+    #[test]
     fn walk_arrival_requires_a_precise_fix_and_clears_false_latches() {
         assert_eq!(
             super::walk_arrival_state(false, 10.0, Some(50.0)),
@@ -11704,7 +12122,7 @@ mod tests {
     #[test]
     fn route_minutes_are_formatted_for_the_map_sheet() {
         assert_eq!(format_route_minutes(0, Lang::En), "Now");
-        assert_eq!(format_route_minutes(0, Lang::ZhHk), "到站");
+        assert_eq!(format_route_minutes(0, Lang::ZhHk), "Now");
         assert_eq!(format_route_minutes(7, Lang::En), "7m");
         assert_eq!(format_route_minutes(60, Lang::En), "1h00m");
         assert_eq!(format_route_minutes(70, Lang::En), "1h10m");
@@ -11715,7 +12133,7 @@ mod tests {
         assert_eq!(eta_num_class("Now", true, Some(0)), "wrc-eta-num live");
         assert_eq!(eta_num_class("7m", true, Some(7)), "wrc-eta-num live");
         assert_eq!(eta_num_class("即將開出", true, None), "wrc-eta-num live text");
-        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "到站");
+        assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(0)), "Now");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(0)), "Now");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::ZhHk, Some(3)), "3 分鐘");
         assert_eq!(crate::i18n::format_minutes(crate::i18n::Lang::En, Some(3)), "3 min");
@@ -11763,13 +12181,13 @@ mod tests {
             route_code: None,
             tram_no: None,
         };
-        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "到站");
+        assert_eq!(tram_route_eta_label(&departure, super::Lang::ZhHk), "Now");
 
         let departing = crate::api::tram::Departure {
             estimated_dep_time: Some("2026-11-26T22:00:00+08:00".into()),
             ..departure
         };
-        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "到站");
+        assert_eq!(tram_route_eta_label(&departing, super::Lang::ZhHk), "Now");
     }
 
     #[test]
