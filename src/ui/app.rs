@@ -1967,6 +1967,7 @@ pub fn App() -> Element {
                         if (!window.__hkLongTaskObserver && typeof PerformanceObserver === 'function') {
                             window.__hkLongTaskTimes = [];
                             window.__hkLongTaskObserver = new PerformanceObserver((list) => {
+                                if (typeof performance !== 'undefined' && performance.now() < 6000) return;
                                 const now = Date.now();
                                 const times = window.__hkLongTaskTimes || [];
                                 for (const entry of list.getEntries()) {
