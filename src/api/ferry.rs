@@ -27,6 +27,32 @@ const BASE: &str = "https://static.data.gov.hk/td/pt-headway-en/";
 const ZH_BASE: &str = "https://static.data.gov.hk/td/pt-headway-tc/";
 static DATA: Mutex<Option<Arc<Dataset>>> = Mutex::new(None);
 
+/// GTFS merges the berths of one pier as "A (West Berth)|A (East Berth)".
+/// Drops operator tags and the trailing berth note, then joins what differs.
+pub fn clean_pier_name(raw: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for part in raw.split('|') {
+        let mut name = part.replace("<BR>", " ");
+        while let (Some(open), Some(close)) = (name.find('['), name.find(']')) {
+            if close < open {
+                break;
+            }
+            name.replace_range(open..=close, "");
+        }
+        let mut name = name.trim().to_owned();
+        if name.ends_with(')') || name.ends_with('）') {
+            if let Some(open) = name.rfind(|c| c == '(' || c == '（') {
+                name.truncate(open);
+            }
+        }
+        let name = name.trim().to_owned();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(" / ")
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Pier {
     pub stop_id: String,
@@ -203,7 +229,7 @@ async fn dataset() -> Result<Arc<Dataset>, String> {
     }
     for row in reader(&stops_zh).deserialize::<Pier>() {
         if let Ok(row) = row {
-            parsed.piers_zh.insert(row.stop_id, row.stop_name);
+            parsed.piers_zh.insert(row.stop_id, clean_pier_name(&row.stop_name));
         }
     }
     let piers: Vec<Pier> = parsed
@@ -339,6 +365,8 @@ impl Dataset {
                 {
                     return Err("GTFS 碼頭座標錯誤".to_owned());
                 }
+                let mut row = row;
+                row.stop_name = clean_pier_name(&row.stop_name);
                 piers.push(row);
             }
         }
@@ -573,6 +601,21 @@ impl Dataset {
             *count <= limit
         });
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod pier_name_tests {
+    use super::clean_pier_name;
+
+    #[test]
+    fn merges_berths_of_one_pier() {
+        assert_eq!(
+            clean_pier_name("民光街中環六號碼頭 (西面泊位）|民光街中環六號碼頭 (東面泊位）"),
+            "民光街中環六號碼頭"
+        );
+        assert_eq!(clean_pier_name("Central Pier 5"), "Central Pier 5");
+        assert_eq!(clean_pier_name("[CTB] A|[KMB] B"), "A / B");
     }
 }
 

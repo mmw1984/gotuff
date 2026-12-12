@@ -6131,6 +6131,8 @@ fn FerryDetail(
                                 span { class: "ferry-sailing-count",
                                     if dep.minutes_until <= 0 {
                                         {text(lang, Text::Arriving)}
+                                    } else if dep.minutes_until >= 60 {
+                                        "{format_route_minutes(dep.minutes_until, lang)}"
                                     } else {
                                         "{dep.minutes_until} {text(lang, Text::MinutesUnit)}"
                                     }
