@@ -13,7 +13,7 @@ class UnpinRouteReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION = "com.mmw1984.hktransit.UNPIN_ROUTE"
-        const val ACTION_REFRESH = "com.mmw1984.hktransit.REFRESH_PINNED_ROUTE"
+        const val ACTION = "com.marcow.gotuff.UNPIN_ROUTE"
+        const val ACTION_REFRESH = "com.marcow.gotuff.REFRESH_PINNED_ROUTE"
     }
 }

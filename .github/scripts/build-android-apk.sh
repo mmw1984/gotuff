@@ -6,7 +6,7 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 build_root="$repo_root/target/android-release"
-output="$repo_root/dist/hk-transit-arm64-v8a-release.apk"
+output="$repo_root/dist/gotuff-arm64-v8a-release.apk"
 build_tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-37.0.0}"
 
 # dx 0.7.10 reads its signing config alongside Cargo.toml. Add it to a
@@ -71,7 +71,7 @@ if ! grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging" ||
   exit 1
 fi
 
-signing_copy="$build_root/dist/hk-transit-arm64-v8a-release.apk"
+signing_copy="$build_root/dist/gotuff-arm64-v8a-release.apk"
 cp "$apk" "$signing_copy"
 # Devin cloud sessions can use the same stable signature as GitHub Actions by
 # injecting matching ANDROID_KEYSTORE_* secrets; CI signs in the workflow step.

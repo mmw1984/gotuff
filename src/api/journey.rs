@@ -21,7 +21,7 @@ const PACK_BYTES: &[u8] = include_bytes!("../../data/transit.pack");
 const BUNDLED_PACK_DATE: &str = "2026-11-21";
 
 const MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/mmw1984/hk-transit-app/main/data/transit-manifest.json";
+    "https://raw.githubusercontent.com/mmw1984/gotuff/main/data/transit-manifest.json";
 
 /// A pack downloaded by a previous update check, applied at next launch
 /// before `pack()` first resolves (see `restore_pack_update`).

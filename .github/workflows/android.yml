@@ -19,7 +19,7 @@ concurrency:
 env:
   RUST_VERSION: "1.100.0"
   CARGO_NET_RETRY: "5"
-  APK_ARTIFACT: hk-transit-android-arm64-v8a-release
+  APK_ARTIFACT: gotuff-android-arm64-v8a-release
 
 jobs:
   checks:
@@ -129,11 +129,11 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
           ANDROID_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_ALIAS || '' }}
           ANDROID_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_PASSWORD || '' }}
-        run: bash .github/scripts/sign-android-apk.sh dist/hk-transit-arm64-v8a-release.apk
+        run: bash .github/scripts/sign-android-apk.sh dist/gotuff-arm64-v8a-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APK_ARTIFACT }}
-          path: dist/hk-transit-arm64-v8a-release.apk
+          path: dist/gotuff-arm64-v8a-release.apk
           if-no-files-found: error
           compression-level: 0
 
@@ -155,7 +155,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          apk=hk-transit-arm64-v8a-release.apk
+          apk=gotuff-arm64-v8a-release.apk
           if gh release view -- "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload --clobber -- "$RELEASE_TAG" "$apk"
           else

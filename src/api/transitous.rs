@@ -8,7 +8,7 @@ use hk_planner::Coordinates;
 use serde::Deserialize;
 
 const BASE: &str = "https://api.transitous.org/api/v6";
-const USER_AGENT: &str = "KongGo/0.1 (+https://github.com/mmw1984/hk-transit-app)";
+const USER_AGENT: &str = "goTuff/0.1 (+https://github.com/mmw1984/gotuff)";
 
 fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {

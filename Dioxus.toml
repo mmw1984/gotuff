@@ -1,5 +1,5 @@
 [application]
-name = "港行 KongGo"
+name = "goTuff"
 default_platform = "android"
 out_dir = "dist"
 asset_dir = "assets"
@@ -18,8 +18,8 @@ target_sdk = 37
 "android.permission.VIBRATE" = { description = "使用輕觸震動回饋" }
 
 [web.app]
-title = "港行 KongGo"
+title = "goTuff"
 
 [bundle]
-identifier = "com.mmw1984.hktransit"
+identifier = "com.marcow.gotuff"
 publisher = "mmw1984"

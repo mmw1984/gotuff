@@ -141,7 +141,7 @@ pub fn OnboardingFlow(on_finish: EventHandler<()>) -> Element {
                             }
                             div {
                                 class: "onboarding-brand",
-                                h1 { class: "onboarding-title", "港行" }
+                                h1 { class: "onboarding-title", "goTuff" }
                                 div { class: "onboarding-subtitle", "KONGGO" }
                             }
                             p {

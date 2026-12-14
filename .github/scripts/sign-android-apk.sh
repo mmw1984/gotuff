@@ -30,7 +30,7 @@ elif (( ${#missing[@]} )); then
 fi
 
 umask 077
-signing_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hktransit-signing.XXXXXX")
+signing_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gotuff-signing.XXXXXX")
 trap 'rm -rf -- "$signing_dir"' EXIT
 printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$signing_dir/release.jks"
 unset ANDROID_KEYSTORE_BASE64

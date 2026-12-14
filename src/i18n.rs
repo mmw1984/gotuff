@@ -37,7 +37,7 @@ macro_rules! translations {
 translations! {
     Back => "返回", "Back";
     BrandMark => "行", "HK";
-    AppName => "港行 HK Transit", "HK Transit";
+    AppName => "goTuff", "goTuff";
     AppSubtitle => "香港實時交通", "Real-time Hong Kong transit";
     Live => "即時", "Live";
     Bus => "巴士", "Bus";
@@ -147,7 +147,7 @@ translations! {
     OnboardingStart => "開始使用", "Start using";
 
     HomeMark => "港", "HK";
-    BrandShort => "港行", "HK Transit";
+    BrandShort => "goTuff", "goTuff";
     Locate => "定位", "Locate";
     Metro => "地鐵", "MTR";
     GreenVan => "綠van", "GMB";

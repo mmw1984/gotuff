@@ -18,7 +18,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewStartUpConfig
 import java.util.concurrent.Executors
 
-typealias BuildConfig = com.mmw1984.hktransit.BuildConfig
+typealias BuildConfig = com.marcow.gotuff.BuildConfig
 
 class MainActivity : WryActivity() {
     companion object {
