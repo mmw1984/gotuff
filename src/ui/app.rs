@@ -11737,7 +11737,7 @@ fn Splash(fading: bool, lang: Lang) -> Element {
                 circle { cx: "54", cy: "50", r: "5", fill: "white" }
             }
             strong { style: "font-size: 30px; font-weight: 700; letter-spacing: 0.04em;", "{text(lang, Text::BrandShort)}" }
-            span { style: "margin-top: 7px; font-size: 10px; font-weight: 600; letter-spacing: 0.22em;", "KONGGO" }
+            span { style: "margin-top: 7px; font-size: 10px; font-weight: 600; letter-spacing: 0.22em;", "HK TRANSIT" }
         }
     }
 }
