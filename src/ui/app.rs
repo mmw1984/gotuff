@@ -115,12 +115,12 @@ static THERMAL_HEADROOM_STATE: GlobalSignal<Option<f64>> = Signal::global(|| Non
 
 fn live_source_label(lang: Lang) -> String {
     match LIVE_PREF() {
-        Some(LiveSource::Wheels) => "Wheels".to_owned(),
+        Some(LiveSource::Wheels) => "goTuff".to_owned(),
         Some(LiveSource::Eta) => "ETA".to_owned(),
         // Auto mode still names the feed actually drawing markers so the pill
         // never describes a source that isn't on the map.
         None => match LIVE_SOURCE() {
-            LiveSource::Wheels => i18n::live_source_label(lang, "Wheels"),
+            LiveSource::Wheels => i18n::live_source_label(lang, "goTuff"),
             LiveSource::Eta => i18n::live_source_label(lang, "ETA"),
         },
     }
@@ -7338,7 +7338,7 @@ fn RouteDetail(
                         div { class: "live-source-menu", role: "listbox",
                             for (value, label) in [
                                 (None, text(lang, Text::AutoSource)),
-                                (Some(LiveSource::Wheels), "Wheels"),
+                                (Some(LiveSource::Wheels), "goTuff"),
                                 (Some(LiveSource::Eta), "ETA"),
                             ] {
                                 button {
