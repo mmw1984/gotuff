@@ -23,7 +23,7 @@ typealias BuildConfig = com.marcow.gotuff.BuildConfig
 class MainActivity : WryActivity() {
     companion object {
         private const val SPLASH_MAX_MS = 1500L
-        private val SPLASH_BG = Color.parseColor("#10272B")
+        private val SPLASH_BG = Color.parseColor("#F7F0E4")
     }
 
     // --- android17 hooks begin ---

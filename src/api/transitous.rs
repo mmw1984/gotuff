@@ -1,6 +1,6 @@
 //! Transitous (hosted MOTIS) multimodal routing client.
 //!
-//! The public service is a best-effort community API. KongGo uses it as the
+//! The public service is a best-effort community API. goTuff uses it as the
 //! cloud planner only, keeps the bundled pack as an offline fallback, and
 //! continues correcting waits against the official Hong Kong ETA feeds.
 

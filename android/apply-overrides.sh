@@ -65,7 +65,7 @@ wrapper = root / 'gradle/wrapper/gradle-wrapper.properties'
 wrapper.write_text(re.sub(r'gradle-[\d.]+-bin.zip', 'gradle-9.3.1-bin.zip', wrapper.read_text()))
 for res_dir in root.glob('app/**/src/main/res/values'):
     (res_dir / 'strings.xml').write_text(
-        '<resources>\n    <string name="app_name">港行 KongGo</string>\n</resources>\n'
+        '<resources>\n    <string name="app_name">goTuff</string>\n</resources>\n'
     )
 activity = root / 'app/src/main/kotlin/dev/dioxus/main/MainActivity.kt'
 if local_debug and activity.exists():
